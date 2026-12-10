@@ -621,3 +621,25 @@ fn resource_peak_only_goes_up() {
     bump_peak(&mut cpu, f64::INFINITY);
     assert_eq!(cpu, Some(78.2));
 }
+
+#[test]
+fn var_node_state_only_marks_reported_missing_names() {
+    let mut node = NodeState::master("s".to_string(), String::new(), 1);
+    node.prepare_ok = Some(false);
+    node.error = Some("目标不可达".to_string());
+    node.missing_vars.clear();
+    // 准备因非变量原因失败时，不能把所有变量都标成缺失
+    let state = super::var_node_state(&node, &["TOKEN".to_string()]);
+    assert_eq!(state.state, "unknown");
+    assert!(state.detail.unwrap_or_default().contains("目标不可达"));
+
+    // 只有回执里明确列出的变量才算缺失
+    node.missing_vars = vec!["TOKEN".to_string()];
+    let state = super::var_node_state(&node, &["TOKEN".to_string()]);
+    assert_eq!(state.state, "missing");
+
+    // 回执缺的是别的变量时，TOKEN 仍然是未知，而不是缺失
+    node.missing_vars = vec!["OTHER".to_string()];
+    let state = super::var_node_state(&node, &["TOKEN".to_string()]);
+    assert_eq!(state.state, "unknown");
+}

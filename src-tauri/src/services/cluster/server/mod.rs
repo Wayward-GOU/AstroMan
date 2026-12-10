@@ -2470,6 +2470,34 @@ impl MasterSession {
             .try_state()
             .map(|state| state.settings().stress_os_env_allow)
             .unwrap_or_default();
+        let var_policy =
+            crate::util::normalize_var_policy(self.local_config.var_policy.as_deref()).to_string();
+        // 池绑定注入的变量名：`*` 展开为池列名，指定列绑定取 target。
+        // 体检必须把它们从「环境变量缺失」里排除，否则 {{token}} 会被误报。
+        let mut pool_targets: HashMap<String, String> = HashMap::new();
+        // 池是否可用：存在且至少有一个启用条目，否则即使绑定了也注入不了值
+        let mut pool_ready: HashMap<String, (bool, usize)> = HashMap::new();
+        if let Ok(conn) = self.db.get() {
+            for binding in &self.local_config.pool_bindings {
+                let pool = binding.pool.trim();
+                if pool.is_empty() {
+                    continue;
+                }
+                pool_ready
+                    .entry(pool.to_string())
+                    .or_insert_with(|| pool_availability(&conn, pool));
+                if binding.column.trim() == "*" {
+                    for column in crate::services::pool::pool_columns(&conn, pool).unwrap_or_default()
+                    {
+                        pool_targets.entry(column).or_insert_with(|| pool.to_string());
+                    }
+                } else if !binding.target.trim().is_empty() {
+                    pool_targets
+                        .entry(binding.target.trim().to_string())
+                        .or_insert_with(|| pool.to_string());
+                }
+            }
+        }
 
         let state = self.state.lock();
         let nodes: Vec<VarAuditNode> = state
@@ -2492,6 +2520,42 @@ impl MasterSession {
             map
         };
 
+        // 池注入的变量独立成行：不再按环境变量判缺失，并顺带暴露池为空 / 不存在
+        let make_pool_item = |name: &String| -> Option<VarAuditItem> {
+            let pool = pool_targets.get(name)?.clone();
+            let binding = self.local_config.pool_bindings.iter().find(|binding| {
+                binding.pool.trim() == pool
+                    && (binding.column.trim() == "*" || binding.target.trim() == name.as_str())
+            });
+            let mode = match binding.map(|binding| binding.mode.as_str()).unwrap_or("") {
+                "per_vu" => "每 VU 固定",
+                "per_request" => "逐请求轮换",
+                "random" => "随机",
+                _ => "默认策略",
+            };
+            let refresh = binding
+                .filter(|binding| binding.refresh_on_401)
+                .map(|_| "，401 时自动切换")
+                .unwrap_or("");
+            let (exists, count) = pool_ready.get(&pool).copied().unwrap_or((true, 0));
+            let ready = exists && count > 0;
+            let message = if !exists {
+                format!("池「{pool}」不存在，运行期无法注入")
+            } else if count == 0 {
+                format!("池「{pool}」没有启用条目，运行时会因池为空失败")
+            } else {
+                format!("由池「{pool}」按{mode}注入{refresh}（可用条目 {count} 条）")
+            };
+            Some(VarAuditItem {
+                name: name.clone(),
+                kind: "pool".to_string(),
+                master_has_value: ready,
+                source: if ready { "pool" } else { "none" }.to_string(),
+                message: Some(message),
+                node_states: probe_state(std::slice::from_ref(name)),
+            })
+        };
+
         let mut items: Vec<VarAuditItem> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
 
@@ -2500,20 +2564,25 @@ impl MasterSession {
                 continue;
             }
             seen.push(name.clone());
+            if let Some(item) = make_pool_item(name) {
+                items.push(item);
+                continue;
+            }
             let has = master_env
                 .as_ref()
                 .map(|(vars, _)| vars.contains_key(name))
                 .unwrap_or(false);
+            let missing_message = if var_policy == "local_wins" {
+                "主节点环境没有；将从节点本机同名变量补齐，本机也没有才会拦截".to_string()
+            } else {
+                "主节点环境里没有这个变量；从节点会按缺失拦截".to_string()
+            };
             items.push(VarAuditItem {
                 name: name.clone(),
                 kind: "user".to_string(),
                 master_has_value: has,
                 source: if has { "env" } else { "none" }.to_string(),
-                message: if has {
-                    None
-                } else {
-                    Some("主节点环境里没有这个变量；从节点会按缺失拦截".to_string())
-                },
+                message: if has { None } else { Some(missing_message) },
                 node_states: probe_state(std::slice::from_ref(name)),
             });
         }
@@ -2523,6 +2592,11 @@ impl MasterSession {
                 continue;
             }
             seen.push(name.clone());
+            // {{secret:token}} 也可能由池注入，不能因为不在环境里就报缺失
+            if let Some(item) = make_pool_item(name) {
+                items.push(item);
+                continue;
+            }
             let has = master_env
                 .as_ref()
                 .map(|(vars, _)| vars.contains_key(name))
@@ -2558,34 +2632,21 @@ impl MasterSession {
         }
 
         for name in &classified.pools {
-            let binding = self
-                .local_config
-                .pool_bindings
-                .iter()
-                .find(|binding| binding.target == *name);
-            let message = match binding {
-                Some(binding) => {
-                    let mode = match binding.mode.as_str() {
-                        "per_vu" => "每 VU 固定",
-                        "per_request" => "逐请求轮换",
-                        "random" => "随机",
-                        _ => "默认策略",
-                    };
-                    let refresh = if binding.refresh_on_401 {
-                        "，401 时自动切换"
-                    } else {
-                        ""
-                    };
-                    Some(format!("由池「{}」按{mode}注入{refresh}", binding.pool))
-                }
-                None => Some("未绑定数据池，运行时会按缺少变量处理".to_string()),
-            };
+            if seen.contains(name) {
+                continue;
+            }
+            seen.push(name.clone());
+            // {{pool:x}} 的 x 是被注入的变量名：先按列名 / target 找绑定
+            if let Some(item) = make_pool_item(name) {
+                items.push(item);
+                continue;
+            }
             items.push(VarAuditItem {
                 name: name.clone(),
                 kind: "pool".to_string(),
-                master_has_value: binding.is_some(),
-                source: if binding.is_some() { "pool" } else { "none" }.to_string(),
-                message,
+                master_has_value: false,
+                source: "none".to_string(),
+                message: Some("未绑定数据池，运行时会按缺少变量处理".to_string()),
                 node_states: probe_state(std::slice::from_ref(name)),
             });
         }
@@ -3494,6 +3555,23 @@ pub(crate) fn shared_config(
     Ok((value, required_vars))
 }
 
+/// 池体检状态：是否存在、有多少启用条目（只查计数，不读取任何值）
+fn pool_availability(conn: &rusqlite::Connection, name: &str) -> (bool, usize) {
+    match crate::services::pool::pool_id_by_name(conn, name) {
+        Ok(Some(id)) => {
+            let count = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM data_pool_items WHERE pool_id = ?1 AND enabled = 1",
+                    params![id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0);
+            (true, count.max(0) as usize)
+        }
+        _ => (false, 0),
+    }
+}
+
 /// 变量体检中的单节点状态：优先看 PrepareAck 的缺失清单，其次看准备结果
 fn var_node_state(node: &NodeState, names: &[String]) -> super::protocol::VarAuditNodeState {
     use super::protocol::VarAuditNodeState;
@@ -3513,8 +3591,11 @@ fn var_node_state(node: &NodeState, names: &[String]) -> super::protocol::VarAud
             detail: None,
         },
         Some(false) => VarAuditNodeState {
-            state: "missing".to_string(),
-            detail: node.error.clone(),
+            state: "unknown".to_string(),
+            detail: node
+                .error
+                .clone()
+                .or_else(|| Some("节点准备失败，无法确认该变量".to_string())),
         },
         None if node.status == "rejected" => VarAuditNodeState {
             state: "unknown".to_string(),

@@ -2760,9 +2760,10 @@ onBeforeUnmount(() => {
                 <span class="nt">数据池</span>
                 <span>
                   合计约 {{ fmtMb(poolEstimate.bytes) }}（{{ fmtInt(poolEstimate.items) }} 条 /
-                  {{ poolEstimate.pools }} 个池），单节点切片上限 {{ fmtMb(poolSliceLimit) }}。
+                  {{ poolEstimate.pools }} 个池），单节点切片上限 {{ fmtMb(poolSliceLimit) }}；
+                  实际按参与节点切分，节点越少单节点承载越多。
                   <template v-if="poolEstimate.bytes > poolSliceLimit">
-                    当前体量已超过单节点上限，建议增加从节点分摊或精简池条目。
+                    若参与节点较少，可能超过单节点上限，建议增加从节点分摊或精简池条目。
                   </template>
                 </span>
               </div>

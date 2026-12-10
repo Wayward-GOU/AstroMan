@@ -130,9 +130,10 @@ describe('buildClassicReportHtml · 经典报告版式', () => {
     expect(html).toContain('width:1600px')
   })
 
-  it('工作模式区分单接口与多接口压测', () => {
+  it('工作模式使用参考报告的四行信息，多接口显示全部接口', () => {
     const single = buildClassicReportHtml(makeDetail(10))
-    expect(single).toContain('单接口压测')
+    expect(single).not.toContain('接口类型:')
+    expect(single).not.toContain('压测模式:')
 
     const detail = makeDetail(10)
     detail.config = {
@@ -143,8 +144,10 @@ describe('buildClassicReportHtml · 经典报告版式', () => {
       ],
     } as ReportDetail['config']
     const multi = buildClassicReportHtml(detail)
-    expect(multi).toContain('多接口压测（共 2 个接口）')
-    expect(multi).toContain('接口数量:')
+    expect(multi).toContain('全部接口（共 2 个）')
+    expect(multi).not.toContain('测试机(客户端)汇总')
+    expect(multi).not.toContain('数据池统计')
+    expect(multi).not.toContain('优化建议')
   })
 
   it('结果汇总使用经典配色与口径', () => {

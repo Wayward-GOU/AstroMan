@@ -555,9 +555,6 @@ function workModeBlock(detail: ReportDetail, requests: ReportRequestRecord[]): s
   const report = detail.report
   const config = detail.config ?? undefined
   const clients = Math.max(1, loadGeneratorsForReport(detail).length)
-  // 单 / 多接口口径：缺 requestCount 时回退接口清单长度
-  const targetCount = detail.config?.requestCount ?? detail.config?.requests?.length ?? 0
-  const interfaceKind = targetCount > 1 ? `多接口压测（共 ${targetCount} 个接口）` : '单接口压测'
   const rows: Array<[string, string, string, string]> = [
     ['测试任务编号:', esc(report.id), '测试开始时间:', fmtSeconds(report.startTime)],
     ['测试机数量:', `${clients}台`, '测试持续时间:', durationText(elapsedSeconds(detail))],
@@ -567,17 +564,6 @@ function workModeBlock(detail: ReportDetail, requests: ReportRequestRecord[]): s
       '思考时间:',
       `${((config?.thinkTimeMs ?? 0) / 1000).toFixed(0)}秒`,
     ],
-    [
-      '压测模式:',
-      config?.mode === 'stages' ? '梯度加压' : '固定并发',
-      '目标QPS:',
-      config?.targetRps
-        ? config.targetRpsScope === 'per_node'
-          ? `每节点 ${config.targetRps}（${config.targetRpsNodes ?? clients} 节点合计 ${config.targetRpsTotal ?? config.targetRps * (config.targetRpsNodes ?? clients)}）`
-          : `${config.targetRps}`
-        : '不限',
-    ],
-    ['接口类型:', esc(interfaceKind), '接口数量:', targetCount > 1 ? `${targetCount} 个` : '1 个'],
     ['目标主机:', esc(targetHost(detail, requests)), '并发数量:', esc(concurrencyText(detail))],
   ]
   return `<div class="data-item">
@@ -600,42 +586,6 @@ function summaryBlock(detail: ReportDetail): string {
   return findings
     .map((finding) => `<b>${esc(finding.title)}</b>：${esc(finding.detail)}`)
     .join('<br/>')
-}
-
-/** 数据池运行统计：用于定位「401 是否由 Token 池导致」 */
-function poolSectionHtml(detail: ReportDetail): string {
-  const pools = detail.config?.pools ?? []
-  if (!pools.length) return ''
-  const rows = pools
-    .map(
-      (pool, index) => `<tr>
-  <td class="indexnum">${index + 1}</td>
-  <td style="text-align:left;min-width:260px">${esc(pool.name)}</td>
-  <td class="tdnum">${plain(pool.items)}</td>
-  <td class="tdnum">${plain(pool.used)}</td>
-  <td class="tdnum">${plain(pool.requests)}</td>
-  <td class="tdnum">${plain(pool.unauthorized ?? 0)}</td>
-  <td class="tdnum">${plain(pool.invalid)}</td>
-  <td style="text-align:left;min-width:320px">${esc((pool.byNode ?? []).map((node) => `${node.name}：${node.used} 条 / ${node.requests} 次`).join('；') || '—')}</td>
-</tr>`,
-    )
-    .join('')
-  return `<div class="block-div PageNext1">
-      <div class="sub-title"><span class="sub-header-title">数据池统计</span></div>
-      <table class="url-table reportTableClass" id="reportTable-pool">
-        <tr>
-          <th class="indexnum">序号</th>
-          <th>池名称</th>
-          <th class="thnum">条目数</th>
-          <th class="thnum">使用条目</th>
-          <th class="thnum">请求次数</th>
-          <th class="thnum">401/403</th>
-          <th class="thnum">失效条目</th>
-          <th>各节点用量</th>
-        </tr>
-        ${rows}
-      </table>
-    </div>`
 }
 
 function clientRowsHtml(detail: ReportDetail): string {
@@ -664,44 +614,6 @@ function clientRowsHtml(detail: ReportDetail): string {
 </tr>`
     })
     .join('')
-}
-
-/** 测试机汇总：与参考报告的「测试机(客户端)汇总」对齐 */
-function clientSummaryHtml(detail: ReportDetail): string {
-  const nodes = loadGeneratorsForReport(detail)
-  if (!nodes.length) return '<tr><td colspan="11">暂无施压机数据</td></tr>'
-  const total = nodes.reduce((sum, node) => sum + (node.totalRequests ?? 0), 0)
-  const success = nodes.reduce((sum, node) => sum + (node.successCount ?? 0), 0)
-  const errors = nodes.reduce((sum, node) => sum + (node.errorCount ?? 0), 0)
-  const concurrent = nodes.reduce((sum, node) => sum + (node.concurrent ?? 0), 0)
-  const weightedRt = nodes.reduce(
-    (sum, node) => sum + (node.avgRtMs ?? 0) * (node.totalRequests ?? 0),
-    0,
-  )
-  const tps = nodes.reduce((sum, node) => sum + (node.tps ?? node.qpsAvg ?? 0), 0)
-  const withCpu = nodes.filter((node) => node.hostCpuAvg != null)
-  const cpuAvg = withCpu.length
-    ? withCpu.reduce((sum, node) => sum + (node.hostCpuAvg ?? 0), 0) / withCpu.length
-    : null
-  const ingress = nodes.every((node) => node.ingressAvgKbps == null)
-    ? null
-    : nodes.reduce((sum, node) => sum + (node.ingressAvgKbps ?? 0), 0)
-  const egress = nodes.every((node) => node.egressAvgKbps == null)
-    ? null
-    : nodes.reduce((sum, node) => sum + (node.egressAvgKbps ?? 0), 0)
-  return `<tr>
-  <td class="tdnum">${plain(total)}</td>
-  <td class="tdnum">${plain(success)}</td>
-  <td class="tdnum">${plain(errors)}</td>
-  <td class="tdnum">${nodes.length}台</td>
-  <td class="tdnum">${plain(concurrent)}</td>
-  <td class="tdnum">${total > 0 ? `${fixed((success / total) * 100, 1)}%` : '—'}</td>
-  <td class="tdnum">${total > 0 ? fixed(weightedRt / total / 1000, 5) : '—'}</td>
-  <td class="tdnum">${plain(tps)}</td>
-  <td class="tdnum">${cpuAvg == null ? '—' : fixed(cpuAvg, 1)}</td>
-  <td class="tdnum">${ingress == null ? '—' : fixed(ingress, 1)}</td>
-  <td class="tdnum">${egress == null ? '—' : fixed(egress, 1)}</td>
-</tr>`
 }
 
 /** 地址统计里的最长耗时时刻：新报告存相对起跑毫秒，兼容旧数据里的绝对时间戳 */
@@ -975,26 +887,6 @@ ${summaryItems}
     </div>
 
     <div class="block-div PageNext1">
-      <div class="sub-title"><span class="sub-header-title">测试机(客户端)汇总</span></div>
-      <table class="client-table reportTableClass" id="reportTable-client-summary">
-        <tr class="thead">
-          <th class="thnum">总请求次数</th>
-          <th class="thnum">成功请求次数</th>
-          <th class="thnum">错误请求次数</th>
-          <th class="thnum">客户端数量(台)</th>
-          <th class="thnum">并发数量</th>
-          <th class="thnum">成功率</th>
-          <th class="thnum">平均耗时(秒)</th>
-          <th class="thnum">事务数/秒(TPS)</th>
-          <th class="thnum">客户端平均CPU(%)</th>
-          <th class="thnum">客户端入站平均总带宽(KB/s)</th>
-          <th class="thnum">客户端出站平均总带宽(KB/s)</th>
-        </tr>
-        ${clientSummaryHtml(detail)}
-      </table>
-    </div>
-
-    <div class="block-div PageNext1">
       <div class="sub-title"><span class="sub-header-title">测试机(客户端)详情</span></div>
       <table class="client-table reportTableClass" id="reportTable2">
         <tr class="thead">
@@ -1008,7 +900,7 @@ ${summaryItems}
           <th class="thnum">成功率</th>
           <th class="thnum">平均耗时(秒)</th>
           <th class="thnum">事务数/秒(TPS)</th>
-          <th class="thnum">CPU平均值(%)</th>
+          <th class="thnum">cpu平均值(%)</th>
           <th class="thnum">入站带宽平均值(KB/s)</th>
           <th class="thnum">出站带宽平均值(KB/s)</th>
         </tr>
@@ -1056,8 +948,6 @@ ${summaryItems}
     </div>`
         : ''
     }
-
-    ${poolSectionHtml(detail)}
 
     <div class="block-div" style="margin-bottom:100px !important;">
       <div class="sub-title"><span class="sub-header-title">报告总结</span></div>

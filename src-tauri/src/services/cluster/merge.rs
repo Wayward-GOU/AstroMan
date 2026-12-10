@@ -1817,12 +1817,13 @@ mod tests {
     #[test]
     fn merge_uses_lost_node_error_types_from_heartbeat() {
         let mut lost = node("slave-a", vec![sample(1, 10.0, 10, Vec::new())], None);
-        let mut stats = EngineStats::default();
-        stats.error_types = vec![crate::models::ErrorTypeCount {
-            error_type: "CONNECT".to_string(),
-            count: 3,
-        }];
-        lost.stats = Some(stats);
+        lost.stats = Some(EngineStats {
+            error_types: vec![crate::models::ErrorTypeCount {
+                error_type: "CONNECT".to_string(),
+                count: 3,
+            }],
+            ..Default::default()
+        });
         let merged = merge(request(vec![lost]));
         let count: i64 = merged
             .error_types

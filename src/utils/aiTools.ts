@@ -2132,6 +2132,10 @@ async function clusterConfigFromPlan(
     const mode = String(value ?? '').trim().toLowerCase()
     return ['uniform', 'normal', 'lognormal'].includes(mode) ? mode : 'fixed'
   }
+  const rampUpMode = (value: unknown) => {
+    const mode = String(value ?? '').trim().toLowerCase()
+    return mode === 'step' || mode === 'spike' ? mode : 'linear'
+  }
   const concurrent = stages.length
     ? Math.max(1, ...stages.map((item) => Math.max(1, Number(item.concurrent) || 1)))
     : Math.max(1, positive(settings.concurrent, 20))
@@ -2178,6 +2182,8 @@ async function clusterConfigFromPlan(
     concurrent,
     durationSec,
     rampUpSec: stages.length ? 0 : Math.max(0, Number(settings.rampUpSec) || 0),
+    rampUpMode: rampUpMode(settings.rampUpMode),
+    vuStartJitterMs: Math.max(0, Number(settings.vuStartJitterMs) || 0),
     thinkTimeMs: Math.max(0, Number(settings.thinkTimeMs) || 0),
     // 思考时间分布与单机保持一致
     thinkTimeMode: thinkTimeMode(settings.thinkTimeMode),

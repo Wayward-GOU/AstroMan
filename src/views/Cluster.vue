@@ -88,6 +88,10 @@ interface PlanSettings {
   concurrent?: number
   durationSec?: number
   rampUpSec?: number
+  /** 预热曲线：linear / step / spike */
+  rampUpMode?: string
+  /** 每个 VU 起始相位随机抖动上限（毫秒） */
+  vuStartJitterMs?: number
   thinkTimeMs?: number
   /** 思考时间分布：fixed / uniform / normal / lognormal（8.7） */
   thinkTimeMode?: string
@@ -577,6 +581,11 @@ function thinkTimeMode(value: unknown): string {
   return ['uniform', 'normal', 'lognormal'].includes(mode) ? mode : 'fixed'
 }
 
+function rampUpMode(value: unknown): string {
+  const mode = String(value ?? '').trim().toLowerCase()
+  return mode === 'step' || mode === 'spike' ? mode : 'linear'
+}
+
 function loadSlaveCache() {
   try {
     const saved = localStorage.getItem('astroman:cluster-master')
@@ -797,6 +806,9 @@ function buildConfig(details: HttpRequestDetail[], weights: number[]): StressCon
     concurrent: total,
     durationSec: Math.max(1, planDuration.value),
     rampUpSec: stagesMode ? 0 : Math.max(0, numberOr(settings.rampUpSec, 0)),
+    // 预热曲线与起始抖动：各节点按自己的本地并发自行铺开，和单机语义一致
+    rampUpMode: rampUpMode(settings.rampUpMode),
+    vuStartJitterMs: Math.max(0, numberOr(settings.vuStartJitterMs, 0)),
     thinkTimeMs: Math.max(0, numberOr(settings.thinkTimeMs, 0)),
     // 思考时间分布与单机保持一致：fixed 只用 thinkTimeMs，其余模式按对应参数取值
     thinkTimeMode: thinkTimeMode(settings.thinkTimeMode),

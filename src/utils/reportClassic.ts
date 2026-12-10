@@ -13,13 +13,11 @@
 import type { ReportDetail, ReportRequestRecord, ReportSample, UrlStat } from '@/types/models'
 import { loadGeneratorsForReport, reportTitle, REPORT_DISCLAIMER } from './reportExport'
 import { qpsOverview } from './reportAnalytics'
-import { buildAdvice, buildFindings } from './reportNarrative'
+import { buildFindings } from './reportNarrative'
 
 /* ---------- 经典报告配色（echarts walden 主题） ---------- */
 
 const WALDEN = ['#3fb1e3', '#6be6c1', '#626c91', '#a0a7e6', '#c4ebad', '#96dee8']
-/** 接口曲线配色：接口数量可能超过 walden 主色数量，追加几个同风格色 */
-const INTERFACE_COLORS = [...WALDEN, '#ff6e76', '#FF9D00', '#008B8B', '#8a4b6b']
 const ERROR_LINE = '#ff6e76'
 const KPI_TEAL = '#008B8B'
 const KPI_ORANGE = '#FF9D00'
@@ -80,6 +78,7 @@ p{text-indent:2em}
 .reportTableClass .indexnum{width:30px;text-align:right}
 hr{display:block;margin-block-start:0.5em;margin-block-end:0.5em;margin-inline-start:auto;margin-inline-end:auto;border-top-style:inset;border-top-width:1px}
 .reportTableClass .requestid{width:200px;font-size:9px !important}
+.reportTableClass .date{white-space:nowrap;width:150px;}
 .cl-chart svg{display:block;width:100%}
 .cl-legend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 20px 0;font-size:12px;color:#999999}
 .cl-legend i{display:inline-block;width:14px;height:2px;margin-right:6px;vertical-align:middle}
@@ -597,18 +596,10 @@ function summaryBlock(detail: ReportDetail): string {
   const text = (detail.summaryText ?? '').trim()
   if (text) return inlineText(text)
   const findings = buildFindings(detail).slice(0, 4)
-  const advice = buildAdvice(detail).slice(0, 3)
-  if (!findings.length && !advice.length) return '暂无'
-  const blocks = findings.map(
-    (finding) => `<b>${esc(finding.title)}</b>：${esc(finding.detail)}`,
-  )
-  if (advice.length) {
-    blocks.push('<b>优化建议</b>')
-    for (const item of advice) {
-      blocks.push(`${esc(item.priority)} ${esc(item.title)}：${esc(item.detail)}`)
-    }
-  }
-  return blocks.join('<br/>')
+  if (!findings.length) return '暂无'
+  return findings
+    .map((finding) => `<b>${esc(finding.title)}</b>：${esc(finding.detail)}`)
+    .join('<br/>')
 }
 
 /** 数据池运行统计：用于定位「401 是否由 Token 池导致」 */
@@ -713,6 +704,13 @@ function clientSummaryHtml(detail: ReportDetail): string {
 </tr>`
 }
 
+/** 地址统计里的最长耗时时刻：新报告存相对起跑毫秒，兼容旧数据里的绝对时间戳 */
+function statTime(startMs: number, maxAtMs?: number | null): number | null {
+  if (maxAtMs == null || maxAtMs <= 0) return null
+  if (maxAtMs > 1_000_000_000_000) return maxAtMs
+  return startMs > 0 ? startMs + maxAtMs : null
+}
+
 function urlRowsHtml(detail: ReportDetail): string {
   const stats = detail.urlStats ?? []
   if (!stats.length) return '<tr><td colspan="11">暂无地址统计</td></tr>'
@@ -726,9 +724,7 @@ function urlRowsHtml(detail: ReportDetail): string {
   <td class="tdnum">${plain(stat.requests)}</td>
   <td class="tdnum">${fixed(stat.avgMs / 1000, 2)}</td>
   <td class="tdnum">${fixed(stat.maxMs / 1000, 2)}</td>
-  <td class="date">${fmtSeconds(
-    stat.maxAtMs != null && stat.maxAtMs > 0 && startMs > 0 ? startMs + stat.maxAtMs : null,
-  )}</td>
+  <td class="date">${fmtSeconds(statTime(startMs, stat.maxAtMs))}</td>
   <td class="requestid">—</td>
   <td class="tdnum">${fixed(stat.totalHours, 1)}</td>
   <td class="tdnum">${fixed(stat.avgKb, 1)}</td>
@@ -758,9 +754,7 @@ function errorRows(detail: ReportDetail): ErrorRow[] {
       count: stat.errorCount,
       avg: fixed(stat.avgMs / 1000, 2),
       max: fixed(stat.maxMs / 1000, 2),
-      at: fmtSeconds(
-        stat.maxAtMs != null && stat.maxAtMs > 0 && startMs > 0 ? startMs + stat.maxAtMs : null,
-      ),
+      at: fmtSeconds(statTime(startMs, stat.maxAtMs)),
       message: stat.errorMessage || stat.statusSummary || '—',
     }))
   }
@@ -841,29 +835,6 @@ export function buildClassicReportHtml(
   ].join('\n')
 
   const qpsPoints = samplePoints(samples, startMs, (sample) => sample.qps)
-  // 多接口报告：按配置下标对齐每秒采样，缺失的秒补 0；图例带序号避免重名接口混淆
-  const interfaceTargets = (detail.config?.requests ?? []).map((target, index) => ({
-    index,
-    label: `#${index + 1} ${target.name || target.url || '未命名接口'}`,
-  }))
-  const interfaceSamples = detail.interfaceSamples ?? []
-  const interfaceSeries: LineSeries[] =
-    interfaceTargets.length > 1 && interfaceSamples.length && samples.length
-      ? interfaceTargets.map((target, order) => {
-          const bySec = new Map<number, number>()
-          for (const point of interfaceSamples) {
-            if (point.index === target.index) bySec.set(point.elapsedSec, point.qps)
-          }
-          return {
-            legend: target.label,
-            color: INTERFACE_COLORS[order % INTERFACE_COLORS.length],
-            points: samples.map((sample) => ({
-              label: wallClock(startMs, sample.elapsedSec),
-              value: bySec.get(sample.elapsedSec) ?? 0,
-            })),
-          }
-        })
-      : []
   const errorPoints = samplePoints(samples, startMs, (sample) => sample.errorCount)
   const concurrentPoints = samplePoints(samples, startMs, (sample) => sample.concurrent)
   const latencyPoints = samplePoints(samples, startMs, (sample) => sample.avgRt / 1000)
@@ -939,21 +910,6 @@ ${summaryItems}
               })
             : '<div class="cl-empty">暂无采样数据</div>',
         )}
-        ${
-          interfaceSeries.length
-            ? chartPanel(
-                'ifaceEChart',
-                '1360px',
-                lineChartSvg({
-                  legend: '接口QPS',
-                  color: WALDEN[0],
-                  points: [],
-                  smooth: true,
-                  series: interfaceSeries,
-                }),
-              )
-            : ''
-        }
         ${chartPanel(
           'errortimeEChart',
           '1360px',

@@ -146,8 +146,31 @@ describe('buildClassicReportHtml · 经典报告版式', () => {
     const multi = buildClassicReportHtml(detail)
     expect(multi).toContain('全部接口（共 2 个）')
     expect(multi).not.toContain('测试机(客户端)汇总')
-    expect(multi).not.toContain('数据池统计')
     expect(multi).not.toContain('优化建议')
+    expect(multi).not.toContain('Token 池 / 参数池统计')
+  })
+
+  it('有数据池时渲染 Token 池 / 参数池统计', () => {
+    const detail = makeDetail(5)
+    detail.config = {
+      ...(detail.config ?? {}),
+      pools: [
+        {
+          name: 'C端 token 池',
+          items: 100,
+          used: 20,
+          requests: 500,
+          refreshed: 3,
+          invalid: 2,
+          unauthorized: 7,
+          byNode: [{ name: 'master', used: 20, requests: 500, refreshed: 3 }],
+        },
+      ],
+    } as ReportDetail['config']
+    const output = buildClassicReportHtml(detail)
+    expect(output).toContain('Token 池 / 参数池统计')
+    expect(output).toContain('C端 token 池')
+    expect(output).toContain('401/403')
   })
 
   it('结果汇总使用经典配色与口径', () => {

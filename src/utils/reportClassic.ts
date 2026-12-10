@@ -576,6 +576,44 @@ function summaryBlock(detail: ReportDetail): string {
     .join('<br/>')
 }
 
+/** Token 池 / 参数池运行统计：只含计数与序号，不含明文 */
+function poolSectionHtml(detail: ReportDetail): string {
+  const pools = detail.config?.pools ?? []
+  if (!pools.length) return ''
+  const rows = pools
+    .map(
+      (pool, index) => `<tr>
+  <td class="indexnum">${index + 1}</td>
+  <td style="text-align:left;min-width:260px">${esc(pool.name)}</td>
+  <td class="tdnum">${plain(pool.items)}</td>
+  <td class="tdnum">${plain(pool.used)}</td>
+  <td class="tdnum">${plain(pool.requests)}</td>
+  <td class="tdnum">${plain(pool.unauthorized ?? 0)}</td>
+  <td class="tdnum">${plain(pool.invalid)}</td>
+  <td style="text-align:left;min-width:320px">${esc(
+    (pool.byNode ?? []).map((node) => `${node.name}：${node.used} 条 / ${node.requests} 次`).join('；') || '—',
+  )}</td>
+</tr>`,
+    )
+    .join('')
+  return `<div class="block-div PageNext1">
+      <div class="sub-title"><span class="sub-header-title">Token 池 / 参数池统计</span></div>
+      <table class="url-table reportTableClass" id="reportTable-pool">
+        <tr>
+          <th class="indexnum">序号</th>
+          <th>池名称</th>
+          <th class="thnum">条目数</th>
+          <th class="thnum">使用条目</th>
+          <th class="thnum">请求次数</th>
+          <th class="thnum">401/403</th>
+          <th class="thnum">失效条目</th>
+          <th>各节点用量</th>
+        </tr>
+        ${rows}
+      </table>
+    </div>`
+}
+
 function clientRowsHtml(detail: ReportDetail): string {
   const nodes = loadGeneratorsForReport(detail)
   if (!nodes.length) return '<tr><td colspan="13">暂无施压机数据</td></tr>'
@@ -936,6 +974,8 @@ ${summaryItems}
     </div>`
         : ''
     }
+
+    ${poolSectionHtml(detail)}
 
     <div class="block-div" style="margin-bottom:100px !important;">
       <div class="sub-title"><span class="sub-header-title">报告总结</span></div>

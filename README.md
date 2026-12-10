@@ -14,6 +14,8 @@
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-B7410E?style=flat-square" />
   <img alt="Vue" src="https://img.shields.io/badge/Vue-3.5-42B883?style=flat-square" />
   <img alt="SQLite" src="https://img.shields.io/badge/SQLite-bundled-003B57?style=flat-square" />
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square" />
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4B5563?style=flat-square" />
   <img alt="version" src="https://img.shields.io/badge/version-1.1.8-3B7DDD?style=flat-square" />
 </p>
 
@@ -126,6 +128,19 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工具箱：接口调试、
 - **本地优先**：SQLite 存储、无账号、无云依赖；数据目录可自定义与迁移
 - **跨平台**：Windows 10/11（x64 / x86）与 macOS 10.15+（Intel / Apple Silicon）
 
+## 典型工作流
+
+| 场景 | 路径 |
+|---|---|
+| 日常联调 | 选环境 → 新建请求 → Params / Headers / Body → 发送 → 查看「实际请求」→ 存进集合 |
+| 签名 / 加密接口 | 环境变量放密钥 → 前置脚本用 `cipher` / `rsa` 生成签名 → Header 里用 `{{sign}}` 引用 |
+| 回归验证 | 集合 Runner → CSV / JSON 数据驱动 → 断言 → HTML / JSON / JUnit 报告 |
+| 容量摸底 | 压测计划 → 固定 / 阶梯并发 → 实时曲线 → SLA 判定 → 报告与历史基线对比 |
+| 多机压测 | 集群页建任务 → 配对码 / 局域网邀请加入 → 下发配置与变量体检 → 同步起跑 → 集群报告 |
+| 线上问题复现 | 抓包录制 → 按域名定位 → 改参重发 → 存为请求或回归用例 |
+| 自然语言操作 | 打开航仔 → 描述目标 → 查看计划 → 确认执行 → 复盘时间线 |
+| 随手记录 | `Ctrl+Alt+N` 全局快速记录 → 自动识别时间与标签 → 到点提醒 |
+
 ## 下载安装
 
 | 平台 | 安装包 | 说明 |
@@ -138,7 +153,7 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工具箱：接口调试、
 
 - 下载入口：[GitHub Releases](https://github.com/Wayward-GOU/AstroMan/releases)
 - 系统下限、Gatekeeper / SmartScreen 放行、安装器报错处理：[docs/compatibility.md](docs/compatibility.md)
-- macOS 一键安装：`bash install-macos.sh v1.0.9`（Release 附件自带）
+- macOS 一键安装：`bash install-macos.sh v1.1.8`（Release 附件自带）
 
 ## 快速开始
 
@@ -190,10 +205,20 @@ graph LR
 
 ```text
 AstroMan/
-├─ src/                 # Vue 前端（views / components / stores / api）
-├─ src-tauri/           # Tauri + Rust（commands / db / prompts / icons）
-├─ docs/                # 文档、社交预览图
-├─ scripts/             # macOS 安装脚本
+├─ src/                      # Vue 3 前端
+│  ├─ views/                 # 页面：调试 / 压测 / 集群 / 抓包 / 记事本 / Token 看板…
+│  ├─ components/            # 通用组件、图表与编辑器
+│  ├─ stores/                # Pinia 状态、主题与项目上下文
+│  ├─ api/                   # Tauri IPC 封装
+│  └─ utils/                 # 报告模板、AI 工具注册、分配算法
+├─ src-tauri/
+│  ├─ src/commands/          # IPC 命令：请求 / 压测 / 集群 / 抓包 / 池 / 报告
+│  ├─ src/services/          # 压测引擎、集群协议、数据池、抓包、测试运行器
+│  ├─ src/db/                # SQLite 迁移与数据访问
+│  └─ src/prompts/           # 航仔系统提示词与工具说明
+├─ docs/                     # 使用文档与各版本发布说明
+├─ scripts/                  # 安装与打包脚本
+├─ CHANGELOG.md              # 版本变更与各版本发布说明入口
 ├─ package.json
 └─ vite.config.ts
 ```
@@ -204,6 +229,25 @@ AstroMan/
 - 模型 API Key 使用 AES-256-GCM 加密后落库，列表只返回掩码
 - 工具结果、日志导出、会话导出统一脱敏
 - 无账号、无遥测上传；AI 请求只发送给你自己配置的模型服务
+
+## 版本策略与升级
+
+- 版本号遵循 SemVer：功能迭代走次版本号，修复走修订号，破坏性变更才动主版本。
+- 数据库启动自动迁移，当前结构 v24；升级前建议在「设置 → 数据」做一次备份，迁移失败不会覆盖原库。
+- 分布式主从协议为 v2：版本不一致时主节点直接拒绝连接并提示升级；新增字段均可选，新旧节点混跑时报告会标注「不完整」，不会静默丢数据。
+- 安装包分标准 / 离线 / 便携 / 32 位与 macOS 通用包，覆盖安装保留数据；回退旧版前请先备份，旧版本无法打开更高版本的数据库。
+
+## 质量与验证
+
+| 门禁 | 命令 | 当前基线 |
+|---|---|---|
+| Rust 单测 | `cargo test --lib` | 537 例通过 |
+| 前端单测 | `npm run test` | 479 例通过（45 个文件） |
+| 类型检查 | `npx vue-tsc --noEmit` | 通过 |
+| 格式与静态检查 | `cargo fmt --check --all`、`cargo clippy --all-targets -- -D warnings` | CI 同源 |
+| 主题与对比度 | `npm run ui:check` | 24 套主题基线 |
+
+> 数值随版本变化，以最新 CI 与本地运行结果为准；完整门禁说明见 [开发与打包](docs/development.md#测试与质量门禁)。
 
 ## 文档
 
@@ -224,14 +268,7 @@ AstroMan/
 | [开发与打包](docs/development.md) | 环境要求、开发启动、安装包构建、代码约定 |
 | [常见问题](docs/faq.md) | 安装、构建、数据恢复、AI 与脚本 FAQ |
 | [路线图](docs/roadmap.md) | 已交付能力与规划中方向 |
-| [CHANGELOG](CHANGELOG.md) | 版本变更与问题修复记录 |
-| [v1.1.8 发布说明](docs/release-v1.1.8.md) | 计划完整导入导出、多接口计划健康度、池切片加密标识、报告按接口汇总与航仔 147 工具 |
-| [v1.1.7 发布说明](docs/release-v1.1.7.md) | 按接口 QPS 曲线、报告详情/HTML/Excel 导出与数据库 v24 |
-| [v1.1.6 发布说明](docs/release-v1.1.6.md) | 多接口合并压测、报告与导出改版、局域网设备发现与邀请、并发预算与指标口径修正 |
-| [v1.1.5 发布说明](docs/release-v1.1.5.md) | 请求页交互重做、请求体解析容错、大响应分块渲染、分栏拖拽、节点机器卡片 |
-| [v1.1.4 发布说明](docs/release-v1.1.4.md) | 报告重构、图表增强、完整时间轴与依赖安全 |
-| [v1.1.3 发布说明](docs/release-v1.1.3.md) | 本次新增、升级、兼容与验证基线 |
-| [v1.1.2 发布说明](docs/release-v1.1.2.md) | 分布式压测二期与参数池 / Token 池 |
+| [CHANGELOG](CHANGELOG.md) | 版本变更与问题修复记录，含各版本发布说明入口 |
 
 ## 路线图
 

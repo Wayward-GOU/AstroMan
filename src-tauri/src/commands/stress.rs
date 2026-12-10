@@ -1749,7 +1749,7 @@ struct PreparedRequest {
 }
 
 /// 生效的接口列表：多接口配置为空时，把单接口字段归一成一条，兼容旧计划。
-fn effective_requests(config: &StressConfig) -> Vec<StressRequestDef> {
+pub(crate) fn effective_requests(config: &StressConfig) -> Vec<StressRequestDef> {
     if !config.requests.is_empty() {
         return config.requests.clone();
     }
@@ -3402,13 +3402,24 @@ pub(crate) fn prepare_stress_with_relay(
             .iter()
             .any(|item| item.enabled && item.key.trim().eq_ignore_ascii_case("cookie"));
         let cookie = if cookie_enabled && !user_has_cookie {
-            state
-                .pool
-                .get()
-                .ok()
-                .map(|conn| crate::commands::cookie::cookies_for_url(&conn, &prepared_url))
-                .filter(|items| !items.is_empty())
-                .map(|items| items.join("; "))
+            // 集群：主节点已把本机 Cookie 按接口下发，从节点直接复用，
+            // 不再读本机 Cookie 库，保证各节点登录态一致
+            if config.cookie_headers.is_empty() {
+                state
+                    .pool
+                    .get()
+                    .ok()
+                    .map(|conn| crate::commands::cookie::cookies_for_url(&conn, &prepared_url))
+                    .filter(|items| !items.is_empty())
+                    .map(|items| items.join("; "))
+            } else {
+                config
+                    .cookie_headers
+                    .get(index)
+                    .map(|header| header.trim())
+                    .filter(|header| !header.is_empty())
+                    .map(str::to_string)
+            }
         } else {
             None
         };

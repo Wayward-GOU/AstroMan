@@ -65,7 +65,10 @@ use persist::{
 /// 任务开跑前的统一提前量：留出网络单程与从节点建引擎的时间
 pub const START_LEAD_MS: i64 = 2_000;
 /// 准备阶段等待从节点回执的上限
-pub const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
+///
+/// 大池（加密切片 + 解密 + JSON 解析）与代理预检都会占用时间；
+/// 15s 在弱机 / 大池下偏紧，放宽到 30s，节点掉线由 waiting-empty 快速失败兜底。
+pub const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// 审批模式：从节点等待主机接受的最长时间（秒）
 pub const JOIN_WAIT_SEC: u64 = 120;
 /// 审批模式：同一 IP 两次申请的最小间隔（毫秒）
@@ -2189,9 +2192,22 @@ impl MasterSession {
             let total_vus = state.nodes.iter().map(|node| node.concurrent).sum::<u32>();
             (master_index, state.nodes.len(), total_vus)
         };
-        if let Err(message) =
-            self.prepare_local_engine(master_concurrent, master_index, node_count, total_vus)
-        {
+        // 池数据只读一次，所有节点切片复用；Cookie 也在这里取一次
+        let pool_sources = match self.load_pool_sources() {
+            Ok(sources) => sources,
+            Err(message) => {
+                self.fail(message.clone());
+                return Err(message);
+            }
+        };
+        let cookie_headers = self.cookie_headers_for_prepare();
+        if let Err(message) = self.prepare_local_engine(
+            master_concurrent,
+            master_index,
+            node_count,
+            total_vus,
+            &pool_sources,
+        ) {
             self.fail(message.clone());
             return Err(message);
         }
@@ -2258,16 +2274,19 @@ impl MasterSession {
                     } else {
                         validate_vu_ranges(&state.nodes, total_vus).and_then(|_| {
                             self.pool_slices_for(
-                                index,
-                                &node.name,
-                                node.vu_start,
-                                node.vu_count,
-                                node_count,
-                                total_vus,
+                                &PoolSliceRequest {
+                                    node_index: index,
+                                    node_name: &node.name,
+                                    vu_start: node.vu_start,
+                                    vu_count: node.vu_count,
+                                    node_count,
+                                    total_vus,
+                                },
+                                &pool_sources,
                             )
                         })
                     };
-                let env_bundle = self.env_bundle_for(node);
+                let env_bundle = self.env_bundle_for(node, &cookie_headers);
                 // 池切片含 token / 账号明文：新版本从节点走会话密钥加密
                 let peer_pool = if node.pool_crypto {
                     node.peer_public_key
@@ -2493,9 +2512,12 @@ impl MasterSession {
                     .entry(pool.to_string())
                     .or_insert_with(|| pool_availability(&conn, pool));
                 if binding.column.trim() == "*" {
-                    for column in crate::services::pool::pool_columns(&conn, pool).unwrap_or_default()
+                    for column in
+                        crate::services::pool::pool_columns(&conn, pool).unwrap_or_default()
                     {
-                        pool_targets.entry(column).or_insert_with(|| pool.to_string());
+                        pool_targets
+                            .entry(column)
+                            .or_insert_with(|| pool.to_string());
                     }
                 } else if !binding.target.trim().is_empty() {
                     pool_targets
@@ -2675,12 +2697,24 @@ impl MasterSession {
     }
 
     /// 报告配置快照追加环境元信息（名称、摘要、变量数、secret 数、策略），不记录变量值
+    ///
+    /// 摘要只覆盖实际下发给从节点的那部分变量，和 EnvBundle 保持一致。
     fn decorate_env_snapshot(&self, merged: &mut merge::MergedReport) {
         let Some((vars, secrets)) = self.master_env() else {
             return;
         };
-        let mut pairs: Vec<(&String, &String)> = vars.iter().collect();
+        let required: std::collections::HashSet<&str> =
+            self.required_vars.iter().map(String::as_str).collect();
+        let mut pairs: Vec<(&String, &String)> = vars
+            .iter()
+            .filter(|(key, _)| required.contains(key.as_str()))
+            .collect();
         pairs.sort_by(|left, right| left.0.cmp(right.0));
+        let var_count = pairs
+            .iter()
+            .filter(|(key, _)| !secrets.contains(*key))
+            .count();
+        let secret_count = pairs.len() - var_count;
         let mut canonical = String::new();
         for (key, value) in pairs {
             let kind = if secrets.contains(key) {
@@ -2707,8 +2741,8 @@ impl MasterSession {
             serde_json::json!({
                 "name": self.env_name,
                 "bundleDigest": super::env_bundle::digest_hex(canonical.as_bytes()),
-                "varCount": vars.len(),
-                "secretCount": secrets.len(),
+                "varCount": var_count,
+                "secretCount": secret_count,
                 "policy": crate::util::normalize_var_policy(
                     self.local_config.var_policy.as_deref()
                 ),
@@ -2717,22 +2751,41 @@ impl MasterSession {
         merged.config_snapshot = config.to_string();
     }
 
-    /// 为指定从节点构建加密环境包；没有公钥或没有环境时返回 None（退回旧流程）
-    fn env_bundle_for(&self, node: &NodeState) -> Option<super::protocol::EnvBundle> {
+    /// 为指定从节点构建加密环境包；没有公钥或没有可下发内容时返回 None（退回旧流程）
+    ///
+    /// 只下发本次压测实际引用的变量 / 密钥，避免把整份环境（含无关 secret）
+    /// 扩散到每台从节点；接口 Cookie 一并加密下发，保证各节点登录态一致。
+    fn env_bundle_for(
+        &self,
+        node: &NodeState,
+        cookie_headers: &[String],
+    ) -> Option<super::protocol::EnvBundle> {
         let peer = node.peer_public_key?;
-        let (vars, secrets) = self.master_env()?;
+        let (all_vars, all_secrets) = self.master_env().unwrap_or_default();
+        let required: std::collections::HashSet<&str> =
+            self.required_vars.iter().map(String::as_str).collect();
         let mut plain_vars = serde_json::Map::new();
         let mut plain_secrets = serde_json::Map::new();
-        for (key, value) in &vars {
-            if secrets.contains(key) {
+        let mut secret_names: Vec<String> = Vec::new();
+        for (key, value) in &all_vars {
+            // 未被本次配置引用的变量不下发
+            if !required.contains(key.as_str()) {
+                continue;
+            }
+            if all_secrets.contains(key) {
+                secret_names.push(key.clone());
                 plain_secrets.insert(key.clone(), serde_json::Value::String(value.clone()));
             } else {
                 plain_vars.insert(key.clone(), serde_json::Value::String(value.clone()));
             }
         }
+        if plain_vars.is_empty() && plain_secrets.is_empty() && cookie_headers.is_empty() {
+            return None;
+        }
         let plaintext = serde_json::to_vec(&serde_json::json!({
             "vars": plain_vars,
             "secrets": plain_secrets,
+            "cookies": cookie_headers,
         }))
         .ok()?;
         let (nonce, payload, digest) =
@@ -2743,8 +2796,52 @@ impl MasterSession {
             nonce,
             payload,
             digest,
-            secret_names: secrets.into_iter().collect(),
+            secret_names,
         })
+    }
+
+    /// 主节点本机 Cookie（按生效接口顺序）
+    ///
+    /// 集群下随环境包加密下发给各从节点：依赖 Cookie 登录态的接口不会因为
+    /// 从节点本机没有登录记录而全部 401。没有 Cookie 时返回空表，退回旧行为。
+    fn cookie_headers_for_prepare(&self) -> Vec<String> {
+        let config = &self.local_config;
+        if !config.cookie_enabled.unwrap_or(true) {
+            return Vec::new();
+        }
+        let vars = master_refresh_vars(&self.db, config, self.env_name.as_deref());
+        let Ok(conn) = self.db.get() else {
+            return Vec::new();
+        };
+        let mut headers: Vec<String> = Vec::new();
+        let mut any = false;
+        for def in crate::commands::stress::effective_requests(config) {
+            let raw = crate::util::render(def.url.trim(), &vars);
+            let raw = raw.trim();
+            if raw.is_empty() || raw.contains("{{") {
+                headers.push(String::new());
+                continue;
+            }
+            let full = if raw.contains("://") {
+                raw.to_string()
+            } else {
+                format!("http://{raw}")
+            };
+            let Ok(url) = reqwest::Url::parse(&full) else {
+                headers.push(String::new());
+                continue;
+            };
+            let header = crate::commands::cookie::cookies_for_url(&conn, &url).join("; ");
+            if !header.is_empty() {
+                any = true;
+            }
+            headers.push(header);
+        }
+        if any {
+            headers
+        } else {
+            Vec::new()
+        }
     }
 
     /// 为指定从节点加密池切片
@@ -2770,27 +2867,60 @@ impl MasterSession {
         })
     }
 
-    /// 为指定从节点切出池数据
+    /// 准备阶段一次性读取所有池数据，供各节点切片复用
     ///
-    /// 按池去重：同一池的多个绑定共用一份条目，只生成一个切片；
-    /// - `per_vu`：条目数 ≥ 总 VU 时按全局 VU 区间切连续窗口；不足时下发全量并带 `startIndex`，
-    ///   由从节点按 `(本地 VU + startIndex) % len` 取值，保证全局同一 VU 对应同一条；
-    /// - `per_request` / `random`：按节点序号做分片，避免跨机重复。
-    fn pool_slices_for(
-        &self,
-        node_index: usize,
-        node_name: &str,
-        vu_start: u32,
-        vu_count: u32,
-        node_count: usize,
-        total_vus: u32,
-    ) -> Result<(Vec<PoolSlice>, u64), String> {
-        use crate::commands::stress::binding_mode;
-        use crate::services::pool::{E_POOL_BINDING_INVALID, E_POOL_EMPTY, E_POOL_SHARD_EMPTY};
+    /// 之前每个节点都重新读库、解析 JSON、读列定义，节点多 + 大池时 CPU 很高；
+    /// 这里只加载一次，切片时按需拷贝。
+    fn load_pool_sources(&self) -> Result<HashMap<String, PoolSource>, String> {
+        use crate::services::pool::{E_POOL_BINDING_INVALID, E_POOL_EMPTY};
+        let bindings = &self.local_config.pool_bindings;
+        if bindings.is_empty() {
+            return Ok(HashMap::new());
+        }
         let conn = self
             .db
             .get()
-            .map_err(|error| format!("{E_POOL_SHARD_EMPTY}: 读取本机池失败：{error}"))?;
+            .map_err(|error| format!("{E_POOL_BINDING_INVALID}: 读取本机池失败：{error}"))?;
+        let mut sources: HashMap<String, PoolSource> = HashMap::new();
+        for binding in bindings {
+            let name = binding.pool.trim();
+            if name.is_empty() || sources.contains_key(name) {
+                continue;
+            }
+            let items = crate::services::pool::load_items(&conn, name)?;
+            if items.is_empty() {
+                return Err(format!("{E_POOL_EMPTY}: 池「{name}」没有可用条目"));
+            }
+            let columns = crate::services::pool::pool_columns(&conn, name)?;
+            let kind = crate::services::pool::pool_kind(&conn, name);
+            let refresh = crate::services::pool::pool_refresh_configs(&conn, &[name.to_string()])?
+                .remove(name);
+            sources.insert(
+                name.to_string(),
+                PoolSource {
+                    items,
+                    columns,
+                    kind,
+                    refresh,
+                },
+            );
+        }
+        Ok(sources)
+    }
+
+    /// 为指定从节点切出池数据
+    ///
+    /// 按池去重：同一池的多个绑定共用一份条目，只生成一个切片；
+    /// - `per_vu`：条目数 ≥ 总 VU 时按全局 VU 区间切连续窗口；不足时只下发本节点
+    ///   实际会用到的窗口（长度 = min(本节点并发, 条目数)），按全局 VU 取模保持身份；
+    /// - `per_request` / `random`：按节点序号做分片，避免跨机重复。
+    fn pool_slices_for(
+        &self,
+        request: &PoolSliceRequest<'_>,
+        sources: &HashMap<String, PoolSource>,
+    ) -> Result<(Vec<PoolSlice>, u64), String> {
+        use crate::commands::stress::binding_mode;
+        use crate::services::pool::{E_POOL_BINDING_INVALID, E_POOL_SHARD_EMPTY};
         let bindings = &self.local_config.pool_bindings;
         if bindings.is_empty() {
             return Ok((Vec::new(), 0));
@@ -2821,34 +2951,36 @@ impl MasterSession {
                     "{E_POOL_BINDING_INVALID}: 池「{name}」的多条绑定轮换模式必须一致"
                 ));
             }
-            let items = crate::services::pool::load_items(&conn, name)?;
-            if items.is_empty() {
-                return Err(format!("{E_POOL_EMPTY}: 池「{name}」没有可用条目"));
-            }
-            let kind = crate::services::pool::pool_kind(&conn, name);
-            let columns = crate::services::pool::pool_columns(&conn, name)?;
-            let refresh = crate::services::pool::pool_refresh_configs(&conn, &[name.to_string()])?
-                .remove(name);
-            let total_items = items.len();
+            let Some(source) = sources.get(name) else {
+                return Err(format!("{E_POOL_BINDING_INVALID}: 池「{name}」不存在"));
+            };
+            let total_items = source.items.len();
             let (items, start_index) = slice_pool_items(
-                items, mode, node_index, node_count, vu_start, vu_count, total_vus,
+                &source.items,
+                mode,
+                request.node_index,
+                request.node_count,
+                request.vu_start,
+                request.vu_count,
+                request.total_vus,
             );
             if items.is_empty() {
                 return Err(format!(
-                    "{E_POOL_SHARD_EMPTY}: 池「{name}」在节点 {node_index} 上的分片为空"
+                    "{E_POOL_SHARD_EMPTY}: 池「{name}」在节点 {} 上的分片为空",
+                    request.node_index
                 ));
             }
             slices.push(PoolSlice {
                 name: name.to_string(),
-                kind,
+                kind: source.kind.clone(),
                 items,
                 total_items,
                 start_index,
-                columns,
-                refresh,
+                columns: source.columns.clone(),
+                refresh: source.refresh.clone(),
             });
         }
-        ensure_pool_slice_size(&slices, node_name).map(|bytes| (slices, bytes))
+        ensure_pool_slice_size(&slices, request.node_name).map(|bytes| (slices, bytes))
     }
 
     /// 准备主节点本地引擎：与从节点一样受本机任务注册表约束
@@ -2858,6 +2990,7 @@ impl MasterSession {
         node_index: usize,
         node_count: usize,
         total_vus: u32,
+        sources: &HashMap<String, PoolSource>,
     ) -> Result<(), String> {
         let app_state = self
             .app
@@ -2882,8 +3015,17 @@ impl MasterSession {
                     .ok_or_else(|| "集群会话缺少主节点".to_string())?;
                 (node.name.clone(), node.vu_start, node.vu_count)
             };
-            let (slices, bytes) =
-                self.pool_slices_for(node_index, &name, vu_start, vu_count, node_count, total_vus)?;
+            let (slices, bytes) = self.pool_slices_for(
+                &PoolSliceRequest {
+                    node_index,
+                    node_name: &name,
+                    vu_start,
+                    vu_count,
+                    node_count,
+                    total_vus,
+                },
+                sources,
+            )?;
             config.pool_slices = slices;
             let mut state = self.state.lock();
             if let Some(node) = state.nodes.get_mut(node_index) {
@@ -3935,14 +4077,32 @@ fn estimate_pool_bytes(
     (estimate.pools > 0).then_some(estimate)
 }
 
+/// 单次准备阶段复用的池数据：避免每个节点重复读库 / 解析 JSON
+struct PoolSource {
+    items: Vec<PoolItem>,
+    columns: Vec<String>,
+    kind: String,
+    refresh: Option<crate::services::pool::PoolRefreshConfig>,
+}
+
+/// 单节点切片参数：节点身份 + 并发/VU 区间
+struct PoolSliceRequest<'a> {
+    node_index: usize,
+    node_name: &'a str,
+    vu_start: u32,
+    vu_count: u32,
+    node_count: usize,
+    total_vus: u32,
+}
+
 /// 为一个节点切出池条目，返回（本节点条目, 全局起始下标）
 ///
 /// - `per_vu`：条目数 ≥ 全局总 VU 时按 `[vu_start, vu_start+vu_count)` 切连续窗口；
-///   不足时下发全量并返回 `vu_start` 作为偏移，运行期按 `(本地 VU + 偏移) % len` 取值，
-///   保证全局同一 VU 在任意节点上都命中同一条；
+///   不足时只下发本节点会用到的窗口（长度 = min(vu_count, 条目数)），
+///   窗口按 `vu_start % len` 对齐，全局同一 VU 仍命中同一条；
 /// - 其余模式（per_request / random）按节点序号分片，所有节点拼起来正好覆盖整池。
 fn slice_pool_items(
-    items: Vec<PoolItem>,
+    items: &[PoolItem],
     mode: &str,
     node_index: usize,
     node_count: usize,
@@ -3951,22 +4111,35 @@ fn slice_pool_items(
     total_vus: u32,
 ) -> (Vec<PoolItem>, usize) {
     if mode == "per_vu" {
-        if items.len() >= total_vus as usize && (vu_start as usize) < items.len() {
+        let len = items.len();
+        if len == 0 {
+            return (Vec::new(), 0);
+        }
+        if len >= total_vus as usize && (vu_start as usize) < len {
             let start = vu_start as usize;
-            let end = (start + vu_count as usize).min(items.len());
+            let end = (start + vu_count as usize).min(len);
             return (items[start..end].to_vec(), 0);
         }
-        return (items, vu_start as usize);
+        // 条目少于总 VU：全局身份是 (全局 VU % len)，本节点只需要覆盖
+        // 自己 VU 区间对应的窗口，避免每台机器都收整池
+        if (vu_count as usize) < len {
+            let start = (vu_start as usize) % len;
+            let window: Vec<PoolItem> = (0..vu_count as usize)
+                .map(|offset| items[(start + offset) % len].clone())
+                .collect();
+            return (window, 0);
+        }
+        return (items.to_vec(), vu_start as usize % len);
     }
     if node_count == 0 {
-        return (items, 0);
+        return (items.to_vec(), 0);
     }
     (
         items
-            .into_iter()
+            .iter()
             .enumerate()
             .filter(|(index, _)| index % node_count == node_index)
-            .map(|(_, item)| item)
+            .map(|(_, item)| item.clone())
             .collect(),
         0,
     )

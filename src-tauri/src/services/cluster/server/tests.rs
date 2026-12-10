@@ -34,7 +34,7 @@ fn per_vu_slices_contiguous_windows_when_items_enough() {
     let mut seen = Vec::new();
     for (node_index, vu_start, vu_count) in layout {
         let (slice, start_index) = slice_pool_items(
-            pool.clone(),
+            &pool,
             "per_vu",
             node_index,
             layout.len(),
@@ -50,14 +50,14 @@ fn per_vu_slices_contiguous_windows_when_items_enough() {
     assert_eq!(seen, (1..=10).collect::<Vec<_>>());
 }
 
-/// per_vu + 条目不足：整份下发并带上全局偏移，同一全局 VU 在任意节点命中同一条
+/// per_vu + 条目不足：只下发本节点会用到的窗口，同一全局 VU 仍命中同一条
 #[test]
 fn per_vu_keeps_global_identity_when_items_short() {
     let pool = pool_items(1..=5);
     let layout = [(0usize, 0u32, 3u32), (1, 3, 4), (2, 7, 3)];
     for (node_index, vu_start, vu_count) in layout {
         let (slice, offset) = slice_pool_items(
-            pool.clone(),
+            &pool,
             "per_vu",
             node_index,
             layout.len(),
@@ -65,13 +65,23 @@ fn per_vu_keeps_global_identity_when_items_short() {
             vu_count,
             10,
         );
-        assert_eq!(slice.len(), 5);
-        assert_eq!(offset, vu_start as usize);
+        // 窗口长度 = min(本节点并发, 条目数)，不再整池下发
+        assert_eq!(offset, 0);
+        assert_eq!(slice.len(), (vu_count as usize).min(pool.len()));
         for local_vu in 0..vu_count {
-            let picked = &slice[(local_vu as usize + offset) % slice.len()];
+            let picked = &slice[local_vu as usize];
             let global_vu = vu_start + local_vu;
             assert_eq!(picked.id, (global_vu as usize % 5) as i64 + 1);
         }
+    }
+
+    // 单节点并发大于池条目数时仍需整池，按全局偏移取模
+    let (slice, offset) = slice_pool_items(&pool, "per_vu", 0, 1, 7, 5, 10);
+    assert_eq!(slice.len(), 5);
+    assert_eq!(offset, 7 % 5);
+    for local_vu in 0..5u32 {
+        let picked = &slice[(local_vu as usize + offset) % slice.len()];
+        assert_eq!(picked.id, ((7 + local_vu) as usize % 5) as i64 + 1);
     }
 }
 
@@ -83,7 +93,7 @@ fn pool_slices_cover_exactly_at_boundary() {
     let mut seen = Vec::new();
     for (node_index, vu_start, vu_count) in layout {
         let (slice, offset) = slice_pool_items(
-            pool.clone(),
+            &pool,
             "per_vu",
             node_index,
             layout.len(),
@@ -98,11 +108,11 @@ fn pool_slices_cover_exactly_at_boundary() {
     assert_eq!(seen, (1..=10).collect::<Vec<_>>());
 
     // 单节点：per_vu 与 per_request 都应拿到整池
-    let (single, offset) = slice_pool_items(pool.clone(), "per_vu", 0, 1, 0, 10, 10);
+    let (single, offset) = slice_pool_items(&pool, "per_vu", 0, 1, 0, 10, 10);
     assert_eq!(offset, 0);
     assert_eq!(single.len(), 10);
 
-    let (single, offset) = slice_pool_items(pool, "per_request", 0, 1, 0, 10, 10);
+    let (single, offset) = slice_pool_items(&pool, "per_request", 0, 1, 0, 10, 10);
     assert_eq!(offset, 0);
     assert_eq!(single.len(), 10);
 }
@@ -113,8 +123,7 @@ fn per_request_shards_partition_the_pool() {
     let pool = pool_items(1..=10);
     let mut seen = Vec::new();
     for node_index in 0..3 {
-        let (slice, offset) =
-            slice_pool_items(pool.clone(), "per_request", node_index, 3, 0, 0, 10);
+        let (slice, offset) = slice_pool_items(&pool, "per_request", node_index, 3, 0, 0, 10);
         assert_eq!(offset, 0);
         seen.extend(slice.into_iter().map(|item| item.id));
     }
@@ -123,7 +132,7 @@ fn per_request_shards_partition_the_pool() {
 
     let random = (0..3)
         .flat_map(|node_index| {
-            slice_pool_items(pool.clone(), "random", node_index, 3, 0, 0, 10)
+            slice_pool_items(&pool, "random", node_index, 3, 0, 0, 10)
                 .0
                 .into_iter()
                 .map(|item| item.id)

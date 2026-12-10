@@ -870,6 +870,9 @@ pub struct ClusterSlaveSnapshot {
     #[serde(default)]
     pub requests: Vec<SlaveRequestInfo>,
     pub concurrent: u32,
+    /// 集群总并发（主节点下发的全局值），从节点页面用来对照自己的份额
+    #[serde(default)]
+    pub total_concurrent: u32,
     pub start_at_ms: Option<i64>,
     pub elapsed_sec: u64,
     pub qps: f64,

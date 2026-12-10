@@ -2894,7 +2894,12 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="kv">
                       <span>分配并发</span>
-                      <b class="mono">{{ slave.concurrent || '—' }}</b>
+                      <b class="mono">
+                        {{ slave.concurrent || '—' }}
+                        <template v-if="slave.totalConcurrent">
+                          <span class="kv-sub">/ 集群 {{ slave.totalConcurrent }}</span>
+                        </template>
+                      </b>
                     </div>
                     <div class="kv">
                       <span>当前 QPS</span>
@@ -3247,7 +3252,8 @@ onBeforeUnmount(() => {
           </div>
 
           <p class="audit-hint">
-            体检只读：不会下发配置、不会读取变量值。主节点「无值」的普通变量 / 密钥会在下发时被从节点拦截；
+            体检只读：不会下发配置、不会读取变量值。下发时只发送本次配置实际引用到的变量与密钥，
+            主节点 Cookie 会按接口加密下发给各从节点；主节点「无值」的普通变量 / 密钥会在下发时被从节点拦截；
             系统变量需要在「设置 → 压测 → OS 变量」加入白名单；数据池变量需要先在计划里绑定池。
           </p>
         </div>
@@ -4334,6 +4340,15 @@ onBeforeUnmount(() => {
   font-weight: 600;
   color: var(--fm-text);
   word-break: break-all;
+}
+
+.kv .kv-sub {
+  margin-left: 4px;
+  font-weight: 400;
+  font-size: 10.5px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--fm-muted);
 }
 
 .kv.wide {

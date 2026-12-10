@@ -304,6 +304,7 @@ impl SlaveState {
             method: self.method.clone(),
             requests: self.requests.clone(),
             concurrent: self.concurrent,
+            total_concurrent: self.total_concurrent,
             start_at_ms: self.start_at_ms,
             elapsed_sec,
             qps: self.qps,

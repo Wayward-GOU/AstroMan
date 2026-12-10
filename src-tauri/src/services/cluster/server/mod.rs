@@ -2345,6 +2345,12 @@ impl MasterSession {
                 }
                 _ => {}
             }
+            // 没有 ready 节点却已没有等待项：节点都在准备阶段失联，立即失败而不是空转到 15s
+            if waiting.is_empty() {
+                let detail = "节点在准备阶段失联，启动已取消".to_string();
+                self.fail(detail.clone());
+                return Err(detail);
+            }
             if Instant::now() >= deadline {
                 let detail = if waiting.is_empty() {
                     "等待节点回执超时".to_string()
@@ -3228,7 +3234,13 @@ impl MasterSession {
                 return;
             }
             for node in state.nodes.iter_mut() {
-                if node.role != "slave" || !node.is_active() || node.status == "pending" {
+                if node.role != "slave" || !node.is_active() {
+                    continue;
+                }
+                // 准备阶段从节点在读循环里同步解密大池切片 / 做目标预检，
+                // 期间不会回 Pong；由 prepare() 的 SETUP_TIMEOUT 统一兜底，
+                // 不能按 6s 心跳误判失联把整轮任务取消
+                if matches!(node.status.as_str(), "pending" | "preparing") {
                     continue;
                 }
                 let last_seen = node.last_seen_at.unwrap_or(node.joined_at);

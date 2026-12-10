@@ -10,6 +10,8 @@ import {
   cookieList,
   curlParse,
   clusterDiscoveryList,
+  clusterDiscoveryStatus,
+  clusterInviteSend,
   clusterJoinDiscovered,
   clusterMasterAbort,
   clusterJobDetail,
@@ -24,6 +26,8 @@ import {
   clusterMasterSessions,
   clusterMasterSnapshot,
   clusterNodeSamples,
+  clusterPresenceList,
+  clusterPresenceStatus,
   clusterSlaveConnect,
   clusterSlaveHistoryList,
   clusterVarAudit,
@@ -43,11 +47,17 @@ import {
   planList,
   planGet,
   planDelete,
+  planDuplicate,
+  planExport,
   planSave,
+  planTemplates,
+  poolColumnsSet,
   poolCreate,
   poolDelete,
   poolGet,
+  poolHealthRefresh,
   poolImport,
+  poolItemToggle,
   poolList,
   poolPreview,
   projectCreate,
@@ -56,9 +66,11 @@ import {
   projectImport,
   projectList,
   projectUpdate,
+  reportExportXlsx,
   reportGet,
   reportList,
   reportDelete,
+  reportNodeSeries,
   reportRequests,
   reportWriteFile,
   requestDelete,
@@ -72,7 +84,9 @@ import {
   runList,
   stressStart,
   stressStop,
+  stressStopAll,
   stressBudgetGet,
+  stressBudgetSet,
   stressJobs,
   stressVarSources,
   testArtifactExport,
@@ -103,6 +117,8 @@ import {
   workspaceStats,
 } from '@/api'
 import {
+  captureAutoGet,
+  captureAutoSet,
   captureExportHar,
   captureExportZip,
   captureFlowDetail,
@@ -112,6 +128,8 @@ import {
   captureStatus,
   captureStop,
 } from '@/api/capture'
+import { tokenUsageClients, tokenUsageScan } from '@/api/tokenUsage'
+import { TOKEN_SOURCE_LABEL, type TokenSourceId } from '@/types/tokenUsage'
 import { notesCounts, notesSnooze, notesTags } from '@/api/notes'
 import type {
   CookieItem,
@@ -386,10 +404,23 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
   cluster_diagnostics: { jobId: { kind: 'number', required: true } },
   cluster_discovered_masters: {},
   cluster_pending_joins: {},
+  // 局域网在线设备（17803）与邀请
+  cluster_presence_get: {},
+  cluster_invite_device: {
+    jobId: { kind: 'number', required: true },
+    host: { kind: 'string', required: true },
+    port: { kind: 'number', required: true, min: 1, max: 65535 },
+    deviceId: { kind: 'string' },
+  },
   // 压测任务与预算
   stress_jobs: {},
   stress_job_get: { jobId: { kind: 'number', required: true } },
   stress_budget_get: {},
+  stress_budget_set: {
+    mode: { kind: 'string', required: true, enum: ['auto', 'manual'] },
+    manualLimit: { kind: 'number', min: 1000, max: 100000 },
+  },
+  stress_stop_all: {},
   // 参数池 / Token 池（默认脱敏，不提供明文接口）
   pool_list: {},
   pool_get: {
@@ -404,6 +435,15 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     mode: { kind: 'string', enum: ['per_vu', 'per_request', 'random'] },
     vuCount: { kind: 'number', min: 0, max: 100000 },
   },
+  pool_columns_set: {
+    pool: { kind: 'string', required: true },
+    columns: { kind: 'array', required: true, min: 1, max: 24 },
+  },
+  pool_item_toggle: {
+    itemId: { kind: 'number', required: true },
+    enabled: { kind: 'boolean', required: true },
+  },
+  pool_health_refresh: { pool: { kind: 'string', required: true } },
   // 写操作：必须经用户确认
   cluster_start: {
     planId: { kind: 'number', required: true },
@@ -479,6 +519,13 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
   plan_list: { projectId: { kind: 'number' } },
   plan_get: { id: { kind: 'number', required: true } },
   plan_delete: { id: { kind: 'number', required: true } },
+  plan_duplicate: { id: { kind: 'number', required: true } },
+  plan_templates: {},
+  plan_export: {
+    planIds: { kind: 'array', required: true, item: 'number', min: 1, max: 20 },
+    path: { kind: 'string', required: true, pattern: ABS_PATH },
+    includeSensitive: { kind: 'boolean' },
+  },
   plan_save: {
     projectId: { kind: 'number', required: true },
     requestId: { kind: 'number' },
@@ -565,6 +612,20 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     id: { kind: 'number', required: true },
     path: { kind: 'string', required: true, pattern: ABS_PATH },
     format: { kind: 'string', enum: ['html', 'classic'] },
+  },
+  report_export_xlsx: {
+    id: { kind: 'number', required: true },
+    path: { kind: 'string', required: true, pattern: ABS_PATH },
+  },
+  report_node_series: {
+    reportIds: { kind: 'array', item: 'number', max: 20 },
+    node: { kind: 'string' },
+  },
+  report_interface_series: {
+    id: { kind: 'number', required: true },
+    index: { kind: 'number', min: 0, max: 19 },
+    points: { kind: 'boolean' },
+    limit: { kind: 'number', min: 10, max: 300 },
   },
   workspace_stats: {},
   dashboard_metrics: {},
@@ -759,6 +820,11 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     upstreamProxy: { kind: 'string' },
   },
   capture_stop: {},
+  capture_auto_get: {},
+  capture_auto_set: {
+    enabled: { kind: 'boolean', required: true },
+    scope: { kind: 'string', enum: ['llm', 'all'] },
+  },
   capture_repeat: {
     id: { kind: 'number', required: true },
     method: { kind: 'string', enum: METHODS },
@@ -824,6 +890,16 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     offset: { kind: 'number', min: 0 },
   },
   stress_var_sources: { config: { kind: 'object', required: true } },
+  /* ---------------- 本机 Token 用量看板（只读） ---------------- */
+  token_usage_summary: {
+    days: { kind: 'number', min: 1, max: 365 },
+    top: { kind: 'number', min: 1, max: 50 },
+    source: {
+      kind: 'string',
+      enum: ['workbuddy', 'codex', 'claude', 'chatgpt', 'ccswitch', 'capture'],
+    },
+  },
+  token_usage_clients: {},
 }
 
 function checkRule(key: string, value: unknown, rule: ArgRule): string | null {
@@ -1637,11 +1713,12 @@ async function reportDigest(detail: ReportDetail) {
     失败数: item.errorCount,
   }))
 
-  // 多接口合并压测：把 URL 统计按接口归并，模型才能回答「每个接口各跑得怎么样」
+  // 多接口合并压测：优先用引擎按接口下标的终态统计；旧报告才退回 URL 归并
   const requestTargets = (config?.requests ?? []).filter(
     (item) => item && (item.url || item.name),
   )
   const multiTarget = requestTargets.length > 1
+  const interfaceStats = config?.metrics?.interfaceStats
   const urlKeyOf = (method: string, url: string) => {
     try {
       const parsed = new URL(url)
@@ -1651,7 +1728,23 @@ async function reportDigest(detail: ReportDetail) {
     }
   }
   const interfaceSummary = multiTarget
-    ? requestTargets.map((item) => {
+    ? requestTargets.map((item, index) => {
+        if (interfaceStats?.length) {
+          const stat = interfaceStats.find((row) => row.index === index)
+          const requests = stat?.requests ?? 0
+          const success = stat?.successCount ?? 0
+          return {
+            接口: item.name || item.url || '未命名接口',
+            方法: item.method ?? '',
+            权重: item.weight && item.weight > 0 ? `${(item.weight * 100).toFixed(1)}%` : '平均',
+            请求数: requests,
+            成功数: success,
+            失败数: stat?.errorCount ?? 0,
+            成功率: pct(success, requests),
+            平均响应: `${(requests > 0 ? (stat?.sumMs ?? 0) / requests : 0).toFixed(1)} 毫秒`,
+            最长响应: `${(stat?.maxMs ?? 0).toFixed(1)} 毫秒`,
+          }
+        }
         const key = urlKeyOf(item.method ?? '', item.url ?? '')
         const rows = (detail.urlStats ?? []).filter(
           (row) => urlKeyOf(row.method, row.url) === key,
@@ -1670,9 +1763,18 @@ async function reportDigest(detail: ReportDetail) {
           成功率: pct(success, requests),
           平均响应: `${(requests > 0 ? sumMs / requests : 0).toFixed(1)} 毫秒`,
           最长响应: `${maxMs.toFixed(1)} 毫秒`,
+          口径: 'URL 归并（旧报告，仅供参考）',
         }
       })
     : undefined
+
+  // 集群限速：配置值是每节点目标，报告按「每节点 × 节点数」合计计算达成率
+  const targetTotal = config?.targetRpsTotal ?? config?.targetRps ?? 0
+  const targetLabel = config?.targetRps
+    ? config.targetRpsScope === 'per_node'
+      ? `每节点 ${config.targetRps}（${config.targetRpsNodes ?? 1} 节点，合计 ${targetTotal}）`
+      : config.targetRps
+    : '不限'
 
   return {
     报告编号: report.id,
@@ -1695,7 +1797,7 @@ async function reportDigest(detail: ReportDetail) {
       ? {
           加压模式: cnLabel(STRESS_MODE_LABELS, config.mode, '未记录'),
           并发数: report.concurrency,
-          目标QPS: config.targetRps || '不限',
+          目标QPS: targetLabel,
           爬坡时间: config.rampUpSec ? `${config.rampUpSec} 秒` : '无',
           请求体类型: cnLabel(BODY_TYPE_LABELS, config.bodyType, '未记录'),
           连接超时: config.timeoutMs ? `${config.timeoutMs} 毫秒` : '默认',
@@ -1722,6 +1824,8 @@ async function reportDigest(detail: ReportDetail) {
       P99: `${Math.round(report.p99Rt)} 毫秒`,
       平均QPS: report.avgQps,
       最高QPS: report.maxQps,
+      目标QPS合计: targetTotal || '未设目标',
+      目标达成率: targetTotal > 0 ? `${((report.avgQps / targetTotal) * 100).toFixed(1)}%` : '未设目标',
       Apdex: report.apdex,
       传输数据量: fmtBytes(report.bytesTotal),
     },
@@ -1753,6 +1857,11 @@ async function reportDigest(detail: ReportDetail) {
         ? detail.urlStatsComplete
           ? '完整'
           : '不完整（URL 键溢出或部分节点未上报）'
+        : '未记录',
+      接口终态统计: interfaceSummary
+        ? config?.metrics?.interfaceStatsComplete === false
+          ? '不完整（旧节点或失联节点未上报）'
+          : '完整'
         : '未记录',
     },
     状态码分布: statusCodes,
@@ -1848,6 +1957,7 @@ function clusterNodeDigest(node: ClusterNodeInfo) {
       : '未上报',
     池兼容: node.poolColumns ? '支持自定义列 / 自动注入' : '旧版：不支持自定义列与自动注入',
     变量下发: node.envBundle ? '加密下发（主节点优先）' : '旧版：只读本机同名环境',
+    池数据: node.poolCrypto ? '加密下发' : '旧版：明文下发（Token / 账号可见）',
     池切片: node.poolSliceBytes != null ? fmtBytes(node.poolSliceBytes) : '未下发',
     时钟误差: node.clockUncertaintyMs != null ? `±${Math.round(node.clockUncertaintyMs)} 毫秒` : '未测量',
     错误: node.error || '无',
@@ -2721,6 +2831,128 @@ async function snapshotForRollback(
   await requestRevisionSnapshot(requestId, trace)
 }
 
+/** 秒级曲线抽稀：按固定步长取样，保留首尾点，避免长压测把上下文撑爆 */
+function downsample<T>(rows: T[], limit: number): T[] {
+  if (rows.length <= limit) return rows
+  const step = Math.ceil(rows.length / limit)
+  const out: T[] = []
+  for (let i = 0; i < rows.length; i += step) out.push(rows[i])
+  const last = rows[rows.length - 1]
+  if (out[out.length - 1] !== last) out.push(last)
+  return out
+}
+
+function localDayKey(ts: number): string {
+  const date = new Date(ts)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/**
+ * 本机 Token 用量摘要：调用 `token_usage_scan` 的真实记录后在前端聚合。
+ * 只回汇总与 TopN，不把逐条记录塞进模型上下文，也不做任何估算。
+ */
+async function tokenUsageDigest(args: ToolArgs): Promise<Record<string, unknown>> {
+  const days = Math.min(365, Math.max(1, Math.round(optionalNum(args.days) ?? 7)))
+  const top = Math.min(50, Math.max(1, Math.round(optionalNum(args.top) ?? 10)))
+  const source = str(args.source).trim() as TokenSourceId | ''
+  const scan = await tokenUsageScan(false)
+  const since = Date.now() - days * 86_400_000
+  const records = scan.records.filter(
+    (item) => item.ts >= since && (!source || item.source === source),
+  )
+
+  const totals = {
+    tokens: 0,
+    input: 0,
+    output: 0,
+    cachedRead: 0,
+    cacheWrite: 0,
+    reasoning: 0,
+    requests: records.length,
+    costUsd: 0,
+    unpriced: 0,
+  }
+  const bySource = new Map<string, { tokens: number; requests: number; costUsd: number }>()
+  const byModel = new Map<string, { tokens: number; requests: number; costUsd: number }>()
+  const byWorkspace = new Map<string, { tokens: number; requests: number; costUsd: number }>()
+  const byDay = new Map<string, { tokens: number; requests: number; costUsd: number }>()
+  const bump = (
+    map: Map<string, { tokens: number; requests: number; costUsd: number }>,
+    key: string,
+    record: { total: number; costUsd: number },
+  ) => {
+    const row = map.get(key) ?? { tokens: 0, requests: 0, costUsd: 0 }
+    row.tokens += record.total
+    row.requests += 1
+    row.costUsd += record.costUsd
+    map.set(key, row)
+  }
+
+  for (const record of records) {
+    totals.tokens += record.total
+    totals.input += record.input
+    totals.output += record.output
+    totals.cachedRead += record.cachedRead
+    totals.cacheWrite += record.cacheWrite
+    totals.reasoning += record.reasoning
+    totals.costUsd += record.costUsd
+    if (record.costKind === 'none') totals.unpriced += 1
+    bump(bySource, TOKEN_SOURCE_LABEL[record.source] ?? record.source, record)
+    bump(byModel, record.model || '未标注模型', record)
+    bump(byWorkspace, record.workspace || '未标注工作空间', record)
+    bump(byDay, localDayKey(record.ts), record)
+  }
+
+  const topRows = (map: Map<string, { tokens: number; requests: number; costUsd: number }>) =>
+    [...map.entries()]
+      .sort((a, b) => b[1].tokens - a[1].tokens)
+      .slice(0, top)
+      .map(([name, row]) => ({
+        名称: name,
+        token: row.tokens,
+        请求数: row.requests,
+        费用USD: Number(row.costUsd.toFixed(4)),
+      }))
+
+  return {
+    统计窗口: `近 ${days} 天${source ? `（仅 ${TOKEN_SOURCE_LABEL[source] ?? source}）` : ''}`,
+    记录数: records.length,
+    合计: {
+      token: totals.tokens,
+      输入: totals.input,
+      输出: totals.output,
+      缓存读: totals.cachedRead,
+      缓存写: totals.cacheWrite,
+      推理: totals.reasoning,
+      请求数: totals.requests,
+      费用USD: Number(totals.costUsd.toFixed(4)),
+      未计价记录: totals.unpriced,
+    },
+    扫描: {
+      扫描时间: fmtTime(scan.stats.scannedAt),
+      耗时毫秒: scan.stats.durationMs,
+      文件数: scan.stats.files,
+      解析错误: scan.stats.parseErrors,
+      去重条数: scan.stats.deduped,
+      全量费用USD: Number(scan.stats.costUsd.toFixed(4)),
+      未计价记录: scan.stats.unpriced,
+    },
+    按来源: topRows(bySource),
+    按模型: topRows(byModel),
+    按工作空间: topRows(byWorkspace),
+    按天: [...byDay.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([day, row]) => ({
+        日期: day,
+        token: row.tokens,
+        请求数: row.requests,
+        费用USD: Number(row.costUsd.toFixed(4)),
+      })),
+    说明: '只统计本机 AI 客户端日志里的真实 usage；浏览器网页版、第三方中转与手机调用无法被本机日志覆盖',
+  }
+}
+
 const SPECS: ToolSpec[] = [
   {
     name: 'project_list',
@@ -3190,6 +3422,92 @@ const SPECS: ToolSpec[] = [
     handler: async (args) => reportDigest(await reportGet(needNum(args.id, 'id'))),
   },
   {
+    name: 'report_interface_series',
+    desc: '读取多接口压测报告的按接口每秒 QPS 曲线（只读）：默认返回每个接口的峰值 / 平均 QPS、成功失败与采样数，points=true 时附带抽稀后的逐秒点；旧报告或单接口返回空',
+    handler: async (args) => {
+      const id = needNum(args.id, 'id')
+      const detail = await reportGet(id)
+      const targets = detail.config?.requests ?? []
+      const samples = detail.interfaceSamples ?? []
+      const nameOf = (index: number) => {
+        const target = targets[index]
+        return target?.name || target?.url || `接口 ${index + 1}`
+      }
+      if (!samples.length) {
+        return {
+          报告编号: id,
+          接口数: targets.length,
+          曲线: '无',
+          说明:
+            targets.length > 1
+              ? '该报告没有按接口 QPS 曲线（可能是旧版本报告）'
+              : '单接口报告不提供接口维度曲线，直接看全局 QPS 趋势即可',
+        }
+      }
+      const groups = new Map<number, typeof samples>()
+      for (const point of samples) {
+        const rows = groups.get(point.index) ?? []
+        rows.push(point)
+        groups.set(point.index, rows)
+      }
+      const limit = Math.min(300, Math.max(10, Math.round(optionalNum(args.limit) ?? 120)))
+      const build = (index: number, rows: typeof samples) => {
+        const totalQps = rows.reduce((sum, item) => sum + item.qps, 0)
+        const requests = rows.reduce(
+          (sum, item) => sum + item.successCount + item.errorCount,
+          0,
+        )
+        const success = rows.reduce((sum, item) => sum + item.successCount, 0)
+        const errors = rows.reduce((sum, item) => sum + item.errorCount, 0)
+        return {
+          接口下标: index,
+          接口: nameOf(index),
+          峰值QPS: Number(Math.max(...rows.map((item) => item.qps)).toFixed(1)),
+          平均QPS: Number((totalQps / rows.length).toFixed(1)),
+          成功数: success,
+          失败数: errors,
+          成功率: pct(success, requests),
+          采样数: rows.length,
+          ...(args.points === true
+            ? {
+                曲线: downsample(
+                  rows
+                    .slice()
+                    .sort((a, b) => a.elapsedSec - b.elapsedSec)
+                    .map((item) => ({
+                      秒: item.elapsedSec,
+                      QPS: Number(item.qps.toFixed(1)),
+                      成功: item.successCount,
+                      失败: item.errorCount,
+                      平均响应: Math.round(item.avgRt),
+                    })),
+                  limit,
+                ),
+              }
+            : {}),
+        }
+      }
+      const index = optionalNum(args.index)
+      if (index !== undefined) {
+        const rows = groups.get(Math.round(index))
+        if (!rows) throw new Error(`报告里没有接口下标 ${index} 的曲线`)
+        return {
+          报告编号: id,
+          完整性: detail.interfaceSamplesComplete === false ? '不完整（有节点未上报）' : '完整',
+          接口: build(Math.round(index), rows),
+        }
+      }
+      return {
+        报告编号: id,
+        接口数: targets.length,
+        完整性: detail.interfaceSamplesComplete === false ? '不完整（有节点未上报）' : '完整',
+        接口: [...groups.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([groupIndex, rows]) => build(groupIndex, rows)),
+      }
+    },
+  },
+  {
     name: 'cluster_status',
     desc: '集群主节点会话总览：状态、端口、总并发、分配模式、本机预算、节点与采集健康（只读）',
     handler: async () => {
@@ -3283,10 +3601,21 @@ const SPECS: ToolSpec[] = [
   },
   {
     name: 'cluster_discovered_masters',
-    desc: '局域网内发现的主节点（6 秒内有 Beacon，只读）；找不到时提示用户手动输入 IP:端口',
+    desc: '局域网内发现的主节点（6 秒内有 Beacon，只读）；同时返回发现监听状态，找不到时提示用户手动输入 IP:端口',
     handler: async () => {
-      const masters = await clusterDiscoveryList()
+      const [masters, status] = await Promise.all([
+        clusterDiscoveryList(),
+        clusterDiscoveryStatus().catch(() => null),
+      ])
       return {
+        发现监听: status
+          ? {
+              运行中: status.running ? '是' : '否',
+              端口: status.port,
+              TTL秒: status.ttlSec,
+              错误: status.error || '无',
+            }
+          : '读取失败',
         数量: masters.length,
         主节点: masters.map((item) => ({
           名称: item.name,
@@ -3299,6 +3628,88 @@ const SPECS: ToolSpec[] = [
             : '未上报',
           发现延迟: `${item.latencyMs} 毫秒`,
         })),
+      }
+    },
+  },
+  {
+    name: 'cluster_presence_get',
+    desc: '局域网在线设备（UDP 17803 在场广播，只读）：设备名、地址、邀请端口、核数 / 内存 / 并发预算、忙闲、是否可邀请；同时返回本机邀请策略与当前任务已发出的邀请状态',
+    handler: async () => {
+      const [status, peers, sessions] = await Promise.all([
+        clusterPresenceStatus(),
+        clusterPresenceList(),
+        clusterMasterSessions().catch(() => []),
+      ])
+      const invites = sessions.flatMap((snapshot) =>
+        (snapshot.invites ?? []).map((item) => ({
+          任务编号: snapshot.jobId,
+          任务名称: snapshot.name,
+          邀请编号: item.requestId,
+          设备: item.peerName,
+          地址: item.peerAddr,
+          状态: item.status,
+          发起时间: fmtTime(item.createdAt),
+          过期时间: fmtTime(item.expiresAt),
+          说明: item.message || '',
+        })),
+      )
+      const stateText: Record<string, string> = {
+        idle: '空闲',
+        busy: '忙碌',
+        running: '压测中',
+      }
+      return {
+        本机: {
+          设备名: status.deviceName,
+          发现开关: status.discoverable ? '开启' : '关闭',
+          邀请策略:
+            status.invitePolicy === 'auto' ? '自动接受' : status.invitePolicy === 'off' ? '拒绝所有' : '弹窗询问',
+          在场服务: status.running ? '运行中' : '未运行',
+          UDP端口: status.udpPort,
+          邀请端口: status.invitePort,
+          在线设备数: status.peerCount,
+          待处理邀请: status.pendingCount,
+          状态: status.state,
+          错误: status.error || '无',
+        },
+        在线设备: peers.map((peer) => ({
+          设备: peer.name,
+          地址: peer.addr,
+          主机: peer.host,
+          邀请端口: peer.invitePort,
+          版本: peer.version,
+          系统: `${peer.os} / ${peer.arch}`,
+          能力: `${peer.cores} 核 / ${peer.memGb} GB / 预算 ${peer.budget}`,
+          状态: stateText[peer.state] ?? peer.state,
+          可加入: peer.joinable ? '是' : '否',
+          可邀请: peer.allowInvite && !peer.isSelf ? '是' : '否',
+          本机: peer.isSelf ? '是' : '否',
+          延迟: `${peer.latencyMs} 毫秒`,
+          最后在线: fmtTime(peer.lastSeenMs),
+        })),
+        已发邀请: invites,
+      }
+    },
+  },
+  {
+    name: 'cluster_invite_device',
+    desc: '主节点向在线设备发出加入邀请（写操作，需用户确认）：只能邀请 cluster_presence_get 里"可邀请=是"的设备；令牌一次性、绑定任务、120 秒过期',
+    danger: true,
+    handler: async (args) => {
+      const jobId = needNum(args.jobId, 'jobId')
+      const host = str(args.host).trim()
+      const port = needNum(args.port, 'port')
+      if (!host) throw new Error('host 不能为空，先调用 cluster_presence_get 读取在线设备')
+      const invite = await clusterInviteSend(jobId, host, port, str(args.deviceId).trim() || null)
+      return {
+        邀请编号: invite.requestId,
+        任务编号: invite.jobId,
+        设备: invite.peerName,
+        地址: invite.peerAddr,
+        状态: invite.status,
+        发起时间: fmtTime(invite.createdAt),
+        过期时间: fmtTime(invite.expiresAt),
+        说明: invite.message || '邀请已发出，等待对方在本机接受或拒绝',
       }
     },
   },
@@ -3424,6 +3835,36 @@ const SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'stress_budget_set',
+    desc: '设置本机并发预算（写操作，需用户确认）：auto 按 CPU / 内存 / 句柄自动推导，manual 需给 1000–100000 的手动上限；只影响新任务，不改运行中的任务',
+    danger: true,
+    handler: async (args) => {
+      const mode = str(args.mode).trim()
+      if (mode !== 'auto' && mode !== 'manual') throw new Error('mode 只支持 auto / manual')
+      const manualLimit = optionalNum(args.manualLimit)
+      if (
+        mode === 'manual' &&
+        (manualLimit === undefined || manualLimit < 1000 || manualLimit > 100000)
+      ) {
+        throw new Error('manual 模式需要 manualLimit，范围 1000–100000')
+      }
+      const budget = await stressBudgetSet(
+        mode as 'auto' | 'manual',
+        mode === 'manual' ? (manualLimit as number) : null,
+      )
+      return {
+        已设置: mode === 'auto' ? '自动预算' : `手动上限 ${manualLimit}`,
+        模式: budget.mode === 'auto' ? '自动（按机器能力）' : '手动',
+        机器上限: budget.machineLimit,
+        单任务上限: budget.perJobLimit,
+        运行中任务: budget.activeJobs,
+        任务上限: budget.maxJobs === 0 ? '不限' : budget.maxJobs,
+        受限项: budget.sources.limitedBy,
+        说明: '预算只影响之后新创建的压测任务，已在运行的任务不会被中断',
+      }
+    },
+  },
+  {
     name: 'pool_list',
     desc: '参数池 / Token 池列表：名称、类型、条目数、列定义、是否敏感（只读）',
     handler: async () => {
@@ -3468,6 +3909,7 @@ const SPECS: ToolSpec[] = [
         展示: detail.items.items.map((item) => {
           const data = item.data ?? {}
           return {
+            编号: item.id,
             序号: item.index,
             值: item.masked ? '***' : item.value,
             数据: Object.fromEntries(
@@ -3865,6 +4307,67 @@ const SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'pool_columns_set',
+    desc: '修改池的列定义（写操作，需用户确认）：按新顺序提交列名；列名直接用字符串表示保留同名 / 新增列，重命名用 { from: "旧列名", name: "新列名" }；重命名会迁移旧列数据，删列会丢弃该列数据',
+    danger: true,
+    handler: async (args) => {
+      const name = str(args.pool).trim()
+      if (!name) throw new Error('pool 不能为空，先调用 pool_list 确认池名')
+      const raw = Array.isArray(args.columns) ? args.columns : []
+      if (!raw.length) throw new Error('columns 至少需要 1 列')
+      if (raw.length > 24) throw new Error('columns 最多 24 列')
+      const poolId = await poolIdByName(name)
+      const previous = (await poolGet(poolId, 1)).pool.columns ?? []
+      const columns = raw.map((entry) => {
+        if (typeof entry === 'string') {
+          const column = entry.trim()
+          return { from: previous.includes(column) ? column : null, name: column }
+        }
+        const record = (entry ?? {}) as Record<string, unknown>
+        return { from: str(record.from).trim() || null, name: str(record.name).trim() }
+      })
+      if (columns.some((column) => !column.name)) throw new Error('columns 里的列名不能为空')
+      const next = await poolColumnsSet(poolId, columns)
+      return {
+        池: name,
+        原列: previous,
+        新列: next,
+        说明: '重命名已按列迁移旧数据；被删除的列数据已丢弃；已保存计划引用已删除列时会在预览 / 开跑时报错',
+      }
+    },
+  },
+  {
+    name: 'pool_item_toggle',
+    desc: '启用或停用池内某条条目（写操作，需用户确认；条目编号先用 pool_get 读取）',
+    danger: true,
+    handler: async (args) => {
+      const itemId = needNum(args.itemId, 'itemId')
+      const enabled = args.enabled === true
+      await poolItemToggle(itemId, enabled)
+      return { 条目编号: itemId, 状态: enabled ? '已启用' : '已停用' }
+    },
+  },
+  {
+    name: 'pool_health_refresh',
+    desc: '重新计算指定池的健康度（写操作，需用户确认；只更新可用 / 冷却 / 失效 / 过期 / 停用计数，不改条目数据）',
+    danger: true,
+    handler: async (args) => {
+      const name = str(args.pool).trim()
+      if (!name) throw new Error('pool 不能为空')
+      const poolId = await poolIdByName(name)
+      const health = await poolHealthRefresh(poolId)
+      return {
+        池: name,
+        总数: health.total,
+        可用: health.active,
+        冷却: health.cooling,
+        失效: health.invalid,
+        过期: health.expired,
+        停用: health.disabled,
+      }
+    },
+  },
+  {
     name: 'env_create',
     desc: '在项目下新建环境（如 dev / test / prod）',
     handler: async (args) => {
@@ -3977,8 +4480,54 @@ const SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'plan_templates',
+    desc: '内置压测计划模板（只读）：按固定 / 阶梯模式给出并发、时长与阶段，可作为新建计划的起点',
+    handler: async () => {
+      const templates = await planTemplates()
+      return {
+        数量: templates.length,
+        模板: templates.map((item) => ({
+          模板编号: item.id,
+          名称: item.name,
+          说明: item.description,
+          模式: item.mode === 'stages' ? '梯度阶段' : '固定并发',
+          并发: item.concurrent ?? null,
+          时长秒: item.durationSec ?? null,
+          阶段: item.stages ?? [],
+          采集模式: item.captureMode ?? 'auto',
+        })),
+      }
+    },
+  },
+  {
+    name: 'plan_duplicate',
+    desc: '复制一份压测计划（写操作，需用户确认）：新计划沿用原配置与绑定，名称自动加「副本」',
+    danger: true,
+    handler: async (args) => {
+      const plan = await planDuplicate(needNum(args.id, 'id'))
+      return { 新计划编号: plan.id, 新计划名称: plan.name, 来源计划: args.id }
+    },
+  },
+  {
+    name: 'plan_export',
+    desc: '把压测计划导出为 JSON 文件（写操作，需用户确认；默认剔除敏感信息，includeSensitive 仅限用户明确要求且需二次确认）',
+    danger: true,
+    handler: async (args) => {
+      const ids = Array.isArray(args.planIds)
+        ? args.planIds.map((item) => Math.round(Number(item))).filter((item) => item > 0)
+        : []
+      if (!ids.length) throw new Error('planIds 至少需要 1 项')
+      const path = needPath(args.path)
+      const includeSensitive = args.includeSensitive === true
+      const json = await planExport(ids, includeSensitive)
+      const target = path.toLowerCase().endsWith('.json') ? path : `${path}.json`
+      await fileWriteText(target, json)
+      return `已导出 ${ids.length} 份压测计划到 ${target}${includeSensitive ? '（含敏感字段，请妥善保管）' : '（已剔除敏感信息）'}`
+    },
+  },
+  {
     name: 'plan_save',
-    desc: '保存压测计划到项目（固定并发或梯度阶段，可带 SLA）；多接口合并压测用 requestIds + requestWeights（按顺序对应权重，缺省平均），共享同一 Token/参数池；保存后可在「压测」页直接载入执行；poolBindings 每项支持 column：\'*\' 为全部列按列名自动注入，具体列名则把该列注入 target',
+    desc: '保存压测计划到项目（固定并发或梯度阶段，可带 SLA）；多接口合并压测用 requestIds + requestWeights（按顺序对应权重，缺省平均；实际是按权重为每个 VU 每轮抽样，长压测收敛到配置占比），共享同一 Token/参数池；保存后可在「压测」页直接载入执行；poolBindings 每项支持 column：\'*\' 为全部列按列名自动注入，具体列名则把该列注入 target',
     handler: async (args) => {
       const projectId = needNum(args.projectId, 'projectId')
       const name = str(args.name).trim()
@@ -3990,6 +4539,11 @@ const SPECS: ToolSpec[] = [
           ? null
           : needNum(args.requestId, 'requestId')
       const requestWeights = toRequestWeights(args.requestWeights, requestIds.length)
+      // 多接口计划：存名称 / 方法 / URL 快照，跨机器导入时按 method + URL 重新匹配接口
+      const requestSnapshots =
+        requestIds.length > 1
+          ? await Promise.all(requestIds.map((id) => requestGet(id)))
+          : []
       const mode = args.mode === 'stages' ? 'stages' : 'fixed'
       const stages = toStages(args.stages)
       if (mode === 'stages' && !stages.length) throw new Error('梯度模式需要提供 stages 数组')
@@ -4028,11 +4582,16 @@ const SPECS: ToolSpec[] = [
         },
         stages: mode === 'stages' ? stages : [],
         envId: optionalNum(args.envId) ?? null,
-        // 多接口：只存 id 与权重，执行时再从请求库读取最新定义
+        // 单接口 / 多接口模式：载入计划时据此恢复界面选择
+        interfaceMode: requestIds.length > 1 ? 'multi' : 'single',
+        // 多接口：存 id、名称、方法与 URL 模板，执行时再从请求库读取最新定义
         requests:
           requestIds.length > 1
             ? requestIds.map((id, index) => ({
                 requestId: id,
+                name: requestSnapshots[index]?.name ?? '',
+                method: requestSnapshots[index]?.method ?? 'GET',
+                url: requestSnapshots[index]?.url ?? '',
                 weight: requestWeights[index] ?? 0,
               }))
             : undefined,
@@ -4054,7 +4613,7 @@ const SPECS: ToolSpec[] = [
   },
   {
     name: 'stress_start',
-    desc: '启动压测：按已保存请求（requestId）或直接给 URL；多接口合并压测用 requestIds（可选 requestWeights 按顺序配权重，缺省平均），各接口保留自己的 Headers/Params/Body，共享同一 Token/参数池；默认 10 并发 × 30 秒，支持梯度阶段与 SLA；poolBindings 每项支持 column：\'*\' 为全部列按列名自动注入，具体列名则把该列注入 target',
+    desc: '启动压测：按已保存请求（requestId）或直接给 URL；多接口合并压测用 requestIds（可选 requestWeights 按顺序配权重，缺省平均；按权重为每个 VU 每轮抽样，整体 KPI 为合并口径），各接口保留自己的 Headers/Params/Body，共享同一 Token/参数池；默认 10 并发 × 30 秒，支持梯度阶段与 SLA；poolBindings 每项支持 column：\'*\' 为全部列按列名自动注入，具体列名则把该列注入 target',
     danger: true,
     handler: async (args) => {
       const requestIds = toRequestIds(args.requestIds)
@@ -4066,6 +4625,12 @@ const SPECS: ToolSpec[] = [
       if (requestIds.length > 1) {
         // 多接口：逐个取完整定义，各自保留请求内容，仅共享计划级池绑定
         const details = await Promise.all(requestIds.map((id) => requestGet(id)))
+        const empty = details.find((item) => !item.url.trim())
+        if (empty) {
+          throw new Error(
+            `接口「${empty.name || empty.id}」还没有填写 URL，请先到请求编辑器补全`,
+          )
+        }
         const first = details[0]
         base = {
           requestId: first.id ?? requestIds[0],
@@ -4092,6 +4657,9 @@ const SPECS: ToolSpec[] = [
         }))
       } else if (requestId) {
         const detail = await requestGet(requestId)
+        if (!detail.url.trim()) {
+          throw new Error(`接口「${detail.name || requestId}」还没有填写 URL，请先到请求编辑器补全`)
+        }
         base = {
           requestId,
           name: str(args.name, detail.name),
@@ -4175,6 +4743,15 @@ const SPECS: ToolSpec[] = [
     handler: async () => {
       await stressStop()
       return '已发送停止指令，稍后用 report_list 查看已生成的报告'
+    },
+  },
+  {
+    name: 'stress_stop_all',
+    desc: '停止本机全部运行中的压测任务（危险操作，需用户确认；集群任务需在各主节点分别停止）',
+    danger: true,
+    handler: async () => {
+      const count = await stressStopAll()
+      return { 已停止任务数: count, 说明: '只停止本机发起的任务；集群任务需要在主节点停止' }
     },
   },
   /* ---------------- 自动化测试域 ---------------- */
@@ -4788,6 +5365,45 @@ const SPECS: ToolSpec[] = [
     handler: async () => captureStatusDigest(await captureStop()),
   },
   {
+    name: 'capture_auto_get',
+    desc: '读取自动捕获状态（只读，v1.1.6）：是否开启、作用范围（仅模型接口 / 全部流量）、是否已接管系统代理、PAC 地址、端口、上游代理与证书状态',
+    handler: async () => {
+      const auto = await captureAutoGet()
+      return {
+        开关: auto.enabled ? '开启' : '关闭',
+        范围: auto.scope === 'all' ? '全部流量' : '仅模型接口域名',
+        运行中: auto.running ? '是' : '否',
+        已接管系统代理: auto.takeover ? '是' : '否',
+        PAC地址: auto.pacUrl || '无',
+        端口: auto.port,
+        根证书已安装: auto.caInstalled ? '是' : '否',
+        上游代理: auto.upstreamProxy || '无（直连）',
+        说明: '自动捕获只把模型接口域名指向本机代理，其他流量直连；上游代理存在时出口仍走用户原代理',
+      }
+    },
+  },
+  {
+    name: 'capture_auto_set',
+    desc: '开启 / 关闭自动捕获（写操作，需用户确认）：开启会在启动后接管系统代理，scope=llm 只代理模型接口域名，scope=all 全部流量走代理',
+    danger: true,
+    handler: async (args) => {
+      const enabled = args.enabled === true
+      const scope = args.scope === undefined ? undefined : str(args.scope).trim()
+      const auto = await captureAutoSet(enabled, scope as 'llm' | 'all' | undefined)
+      return {
+        已设置: enabled ? '开启自动捕获' : '关闭自动捕获',
+        范围: auto.scope === 'all' ? '全部流量' : '仅模型接口域名',
+        运行中: auto.running ? '是' : '否',
+        已接管系统代理: auto.takeover ? '是' : '否',
+        PAC地址: auto.pacUrl || '无',
+        端口: auto.port,
+        说明: enabled
+          ? '如需恢复系统网络设置，关闭自动捕获或停止录制；异常退出时 PAC 末尾的 DIRECT 会兜底直连'
+          : '已关闭自动捕获；已手动启动的抓包仍可继续，需要时用 capture_stop 停止',
+      }
+    },
+  },
+  {
     name: 'capture_repeat',
     desc: '重发一条抓包流量，可临时改方法 / URL / 请求头 / Body；录制中会生成一条新流量',
     danger: true,
@@ -4901,6 +5517,76 @@ const SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'report_export_xlsx',
+    desc: '把压测报告导出为 Excel（写操作，需用户确认）：概览、指标、状态码、阶段、按接口汇总等汇总工作表；请求明细与逐秒采样由后端流式追加，必要时自动补 .xlsx 后缀',
+    danger: true,
+    handler: async (args) => {
+      const id = needNum(args.id, 'id')
+      const path = needPath(args.path)
+      const detail = await reportGet(id)
+      // 只为兜底目标地址取一条明细，避免把全量请求拉进内存
+      const page = await reportRequests(id, 1, 1, null).catch(() => null)
+      const { buildReportSheets } = await import('./reportExport')
+      const sheets = buildReportSheets(detail, page?.items ?? [], {
+        includeRequestRows: false,
+        includeSampleRows: false,
+      })
+      const payload = sheets.map((sheet) => ({
+        name: sheet.name,
+        rows: sheet.rows.map((row) => row.map((cell) => (cell === undefined ? null : cell))),
+      }))
+      const target = path.toLowerCase().endsWith('.xlsx') ? path : `${path}.xlsx`
+      await reportExportXlsx(id, target, payload)
+      return `已导出报告「${detail.report.planName}」为 Excel：${target}`
+    },
+  },
+  {
+    name: 'report_node_series',
+    desc: '按节点读取压测报告曲线（只读，v1.1.6）：可传多个报告编号与节点名做横向对比，返回每个节点的逐秒 QPS / 并发 / P95 / 错误数（已抽稀）',
+    handler: async (args) => {
+      const ids = Array.isArray(args.reportIds)
+        ? args.reportIds
+            .map((item) => Math.round(Number(item)))
+            .filter((item) => item > 0)
+            .slice(0, 20)
+        : []
+      const node = str(args.node).trim() || undefined
+      const series = await reportNodeSeries(ids.length ? ids : undefined, node)
+      if (!series.length) {
+        return { 数量: 0, 说明: '没有匹配的节点曲线；单机旧报告或未上报采样的节点没有该数据' }
+      }
+      return {
+        数量: series.length,
+        曲线: series.map((item) => {
+          const points = item.points ?? []
+          return {
+            报告编号: item.reportId,
+            节点: item.node,
+            角色: item.role,
+            采样数: points.length,
+            峰值QPS: points.length
+              ? Number(Math.max(...points.map((point) => point.qps)).toFixed(1))
+              : 0,
+            均值QPS: points.length
+              ? Number((points.reduce((sum, point) => sum + point.qps, 0) / points.length).toFixed(1))
+              : 0,
+            峰值并发: points.length ? Math.max(...points.map((point) => point.concurrent)) : 0,
+            曲线: downsample(
+              points.map((point) => ({
+                秒: point.sec,
+                QPS: Number(point.qps.toFixed(1)),
+                并发: point.concurrent,
+                P95: Math.round(point.p95),
+                错误数: point.errors,
+              })),
+              120,
+            ),
+          }
+        }),
+      }
+    },
+  },
+  {
     name: 'workspace_stats',
     desc: '工作台总览：项目 / 接口 / 环境 / 记录 / 报告数量与压测成功率（已转中文标签）',
     handler: async () => workspaceDigest(await workspaceStats()),
@@ -4983,6 +5669,39 @@ const SPECS: ToolSpec[] = [
         版本: info.version,
         数据目录: info.dataDir,
         数据库: info.dbPath,
+      }
+    },
+  },
+  {
+    name: 'token_usage_summary',
+    desc: '本机 AI 客户端 Token 用量汇总（只读，v1.1.6）：扫描 WorkBuddy / Codex / Claude / CC Switch 代理 / 抓包观测日志，按时间窗口汇总 token、请求数、费用，并按来源 / 模型 / 工作空间 / 天给出 TopN；不做估算，浏览器网页版与手机调用无法统计',
+    handler: async (args) => tokenUsageDigest(args),
+  },
+  {
+    name: 'token_usage_clients',
+    desc: 'Token 看板数据源体检（只读）：逐个客户端返回已接入 / 无调用 / 读不到 / 未安装、可解析日志来源、路径数、请求数、token 与本地数据体积',
+    handler: async () => {
+      const clients = await tokenUsageClients()
+      const statusText: Record<string, string> = {
+        covered: '已接入',
+        idle: '已接入但无调用',
+        blind: '读不到（无可用用量日志）',
+        absent: '未安装',
+      }
+      return {
+        数量: clients.length,
+        客户端: clients.map((item) => ({
+          名称: item.name,
+          类型: item.kind,
+          状态: statusText[item.status] ?? item.status,
+          来源: item.source ? TOKEN_SOURCE_LABEL[item.source] ?? item.source : '无',
+          路径数: item.paths.length,
+          请求数: item.requests,
+          token: item.tokens,
+          本地体积MB: item.dataMB === null ? '未知' : item.dataMB,
+          说明: item.detail,
+        })),
+        说明: '只读本机日志；浏览器网页版、第三方中转与手机调用不在本机，天然无法统计',
       }
     },
   },
@@ -5393,6 +6112,14 @@ const TOOL_KEYWORDS: Array<{ words: string[]; tools: string[] }> = [
   { words: ['报告', '压测结果', 'report'], tools: ['report_'] },
   { words: ['历史', '记录', 'history'], tools: ['history_', 'run_', 'cluster_jobs_list', 'cluster_job_detail', 'cluster_slave_history'] },
   { words: ['集群', '分布式', '主节点', '从节点', '配对', 'cluster'], tools: ['cluster_'] },
+  { words: ['设备', '在线设备', '邀请', '局域网', 'presence', 'invite'], tools: ['cluster_presence_get', 'cluster_invite_device', 'cluster_discovered_masters'] },
+  { words: ['预算', '并发上限', 'budget'], tools: ['stress_budget_'] },
+  { words: ['token 用量', 'token 看板', '费用', '用量统计', 'token usage'], tools: ['token_usage_'] },
+  { words: ['自动捕获', '系统代理', 'pac', 'auto capture'], tools: ['capture_auto_'] },
+  { words: ['接口曲线', '节点曲线', 'qps 曲线', '逐秒'], tools: ['report_interface_series', 'report_node_series'] },
+  { words: ['excel', '表格报告', 'xlsx'], tools: ['report_export_xlsx'] },
+  { words: ['模板', 'template'], tools: ['plan_templates'] },
+  { words: ['列定义', '改列', '池列'], tools: ['pool_columns_set'] },
   { words: ['变量来源', '变量类型', '系统变量', '占位符来源', 'os:'], tools: ['stress_var_sources'] },
   { words: ['运行详情', '响应头', '响应体', '请求体', 'run'], tools: ['run_get', 'run_list'] },
   { words: ['电脑', '系统', 'CPU', '内存', '磁盘', '进程', '卡顿', 'system'], tools: ['system_'] },
@@ -5458,6 +6185,9 @@ export const TOOL_LABELS: Record<string, string> = {
   report_list: '读取压测报告',
   report_get: '读取报告详情',
   report_export: '导出压测报告',
+  report_export_xlsx: '导出 Excel 报告',
+  report_node_series: '读取节点曲线',
+  report_interface_series: '读取接口 QPS 曲线',
   project_import: '导入项目',
   project_export: '导出项目',
   api_import: '导入 Postman / Apifox / HAR',
@@ -5467,8 +6197,23 @@ export const TOOL_LABELS: Record<string, string> = {
   plan_get: '读取压测计划详情',
   plan_delete: '删除压测计划',
   plan_save: '保存压测计划',
+  plan_duplicate: '复制压测计划',
+  plan_templates: '读取压测模板',
+  plan_export: '导出压测计划',
   stress_start: '启动压测',
   stress_stop: '停止压测',
+  stress_stop_all: '停止全部压测',
+  stress_budget_set: '设置并发预算',
+  cluster_presence_get: '读取在线设备',
+  cluster_invite_device: '邀请设备加入',
+  pool_list: '读取数据池',
+  pool_get: '读取数据池条目',
+  pool_create: '新建数据池',
+  pool_columns_set: '修改数据池列',
+  pool_item_toggle: '启停数据池条目',
+  pool_health_refresh: '刷新数据池健康度',
+  token_usage_summary: '汇总 Token 用量',
+  token_usage_clients: 'Token 数据源体检',
   test_suite_list: '读取测试套件',
   test_suite_get: '读取套件详情',
   test_suite_create: '新建测试套件',
@@ -5492,6 +6237,8 @@ export const TOOL_LABELS: Record<string, string> = {
   test_artifact_export: '导出运行附件',
   test_preflight: '运行前预检',
   capture_status: '读取抓包状态',
+  capture_auto_get: '读取自动捕获状态',
+  capture_auto_set: '设置自动捕获',
   capture_flow_list: '读取抓包流量',
   capture_flow_get: '读取流量详情',
   capture_start: '启动抓包',
@@ -5581,6 +6328,16 @@ const WRITE_TOOLS = new Set([
   'run_batch',
   'history_export',
   'report_export',
+  'report_export_xlsx',
+  'plan_duplicate',
+  'plan_export',
+  'stress_budget_set',
+  'stress_stop_all',
+  'capture_auto_set',
+  'pool_columns_set',
+  'pool_item_toggle',
+  'pool_health_refresh',
+  'cluster_invite_device',
   'report_delete',
   'project_import',
   'project_export',
@@ -5685,6 +6442,9 @@ const FILE_TOOL_TIMEOUT = 120_000
 const FILE_TOOLS = new Set([
   'history_export',
   'report_export',
+  'report_export_xlsx',
+  'plan_export',
+  'token_usage_summary',
   'project_export',
   'openapi_export',
   'project_import',

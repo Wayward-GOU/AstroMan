@@ -170,7 +170,7 @@ const markers = computed(() =>
 .line {
   fill: none;
   stroke: var(--fm-primary);
-  stroke-width: 2;
+  stroke-width: 1.2;
   stroke-linejoin: round;
   stroke-linecap: round;
 }

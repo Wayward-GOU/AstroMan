@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.1.8 — 2026-12-10
+
+本版补全「计划迁移 + 多接口压测 + 报告口径 + 航仔工具」四条链路：计划导出携带全部接口定义并可跨机器导入重建，多接口计划按可用接口判断健康度，报告按接口汇总改用引擎终态统计，航仔扩到 147 个工具。数据库仍为 v24，主从协议仍为 v2（新增字段可选），旧报告 / 旧计划 / 旧节点保持兼容。
+
+### 航仔：147 个工具
+
+- 新增 `cluster_presence_get` / `cluster_invite_device`：查看局域网在线设备（主机名、地址、核数 / 内存 / 并发预算、忙闲、是否可邀请）并向指定设备发出一次性邀请；`cluster_discovered_masters` 补发现监听状态。
+- 新增 `stress_budget_get` / `stress_budget_set` / `stress_stop_all`：查看与调整本机并发预算（auto / manual 1000–100000），一次停止本机全部任务。
+- 新增 `token_usage_summary` / `token_usage_clients`：只读本机 WorkBuddy / Codex / Claude / CC Switch 代理 / 抓包观测日志，按时间窗口汇总 token、请求与费用，并做数据源体检；不做估算。
+- 新增 `capture_auto_get` / `capture_auto_set`：查看与开关自动捕获（PAC 只接管模型接口域名），返回范围、PAC、端口、证书与上游代理。
+- 新增 `report_interface_series` / `report_node_series` / `report_export_xlsx`：按接口 / 按节点读取逐秒曲线，导出 Excel 报告。
+- 新增 `pool_columns_set` / `pool_item_toggle` / `pool_health_refresh`：改列（`{from, name}` 重命名迁移）、启停单条、重算健康度。
+- 新增 `plan_templates` / `plan_duplicate` / `plan_export`：内置模板、复制计划、导出计划 JSON（默认剔除敏感信息）。
+- 提示词补充功能地图、写操作确认与 Token 看板 / 在线设备 / 自动捕获教学口径；`tool_search` 增加设备、预算、Token 用量、曲线、Excel、模板、池列别名。
+
+### 计划导入导出与多接口
+
+- 计划导出新增全部接口的 Headers / Params / Body / 认证（敏感值默认清空）；导入按「方法 + URL」复用或新建接口，多接口计划跨机器导入后不再指向旧 ID。
+- 计划列表新增接口总数 / 可用接口数：主接口删除但仍有可用接口时计划可运行，全部缺失才禁用并提示缺失数量。
+- 压测页刷新、报告回填、分布式创建任务都能恢复完整接口清单与权重；旧报告只有归一占比时近似恢复并提示，快照新增 `weightInput` 保留原始权重。
+- 集群限速按每节点生效，报告写入 `targetRpsScope / targetRpsNodes / targetRpsTotal`，达成率按合计目标计算。
+
+### 报告与导出
+
+- 「按接口汇总」改用引擎 `interfaceStats` 终态统计，同路径不同查询串不再混算；旧报告回退 URL 归并并标注仅供参考。
+- 经典 HTML 与 Excel 输出按接口汇总；节点 QPS 合计与报告 KPI 同口径；报告时长缺起止时间时退回最后采样秒；接口图例带序号。
+- 标准 HTML / 经典 HTML / Excel 的接口曲线与多接口目标显示保持一致。
+
+### 数据池与集群
+
+- 池切片新增 `poolCrypto` 加密能力标识，节点表把「池数据加密下发」纳入新版判定；旧节点提示 Token / 账号明文传输。
+- per-VU 定位改为全量下标起点 + 环形探测可用条目，条目失效时同一全局 VU 仍保持同一身份；per-request / random 仍按可用条目紧凑轮换，401 只做整体平移。
+- 集群切片报告容量按主节点下发的全局条目数展示。
+
+### 文档
+
+- README、`docs/roadmap.md`、`docs/ai-agent.md` 更新到 147 工具与 v1.1.8 能力；新增本发布说明；`release.yml` 更新 1.1.8 变更摘要。
+
 ## 1.1.7 — 2026-11-27
 
 本版在 1.1.6 基础上补齐「按接口看吞吐」：多接口压测报告现在能按接口查看每秒 QPS 曲线，单机与分布式同口径，报告详情页、标准 HTML / Excel 与经典 HTML 三处导出一致。数据库从 v23 升到 v24（新增 `report_interface_samples` 表，启动自动迁移）；集群协议仍为 v2（`SamplePayload` 仅新增可选 `interfaces` 字段，旧节点照常参与，只是接口曲线标记不完整）。

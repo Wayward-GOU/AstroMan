@@ -32,7 +32,7 @@ AstroMan/
 │  │                  # 报告：reportExport（HTML/Excel/JSON）、reportAnalytics（QPS/拐点/体检/自洽）、reportNarrative
 │  │                  # 压测 / 池：clusterAllocation（分配算法）、poolGate（开跑前预览）、formatJson（支持 {{变量}} 模板）
 │  │                  # 记事本：notesGrouping（分组/排序）、notesImage（压缩/哈希）、notesQuickParse（自然语言解析）、notesTags（标签配色）
-│  │                  # AI：aiTools（130 个工具：117 业务 + 12 工具箱 + tool_search）、aiProtocol（围栏协议）、contextBudget（token 预算）、modelMeta（窗口）、untrusted（注入隔离）、aiPricing（费用）、promptText（压缩）
+│  │                  # AI：aiTools（147 个工具：134 业务 + 12 工具箱 + tool_search）、aiProtocol（围栏协议）、contextBudget（token 预算）、modelMeta（窗口）、untrusted（注入隔离）、aiPricing（费用）、promptText（压缩）
 │  └─ views/          # Dashboard / Projects / Project / RequestEditor / StressTest / Runner / Automation / Reports / History
 │                     # Tools / SystemMonitor / Settings / Environment / ReportDetail / AiAssistant / AiUsage / AiToolLogs
 │                     # TokenUsage（本机大模型 token 用量看板，数据来自 Rust commands/token_usage.rs）
@@ -137,7 +137,7 @@ Windows 下 `cargo check` 在受限沙箱里会命中 `D:\Software\Rust\cargo\.g
 - 敏感值：`src-tauri/src/secret.rs` 统一 AES-256-GCM 加密（`enc:v1:`），主密钥按数据目录隔离，测试构建永不写钥匙串
 - 自动化测试：桌面端与 `astroman-cli` 共用 `test_runner::run_suite`，产物写 `<数据目录>/test-reports/<runId>/` 且库里只存相对路径；改判定逻辑必须两端一起验
 - 工具箱：92 个工具的实现全部在 `src/tools/*.ts` 纯函数，`registry.ts` 只做声明；页面与 `ToolWorkbench` 只管交互
-- 压测报告 QPS 指标组唯一入口：`utils/reportAnalytics.ts::qpsOverview()`，详情页与 HTML / Excel 导出都调它；多接口报告另有后端产出的 `interfaceSamples`（按接口每秒 QPS），详情页与三种导出直接消费，不要再从 `urlStats` 反推
+- 压测报告 QPS 指标组唯一入口：`utils/reportAnalytics.ts::qpsOverview()`，详情页与 HTML / Excel 导出都调它；多接口报告另有后端产出的 `interfaceSamples`（按接口每秒 QPS 曲线）与 `config.metrics.interfaceStats`（按接口终态统计：请求数 / 成功失败 / 平均与最长耗时），详情页与三种导出直接消费，不要再从 `urlStats` 反推（同路径不同查询串会混算）
 - 抓包：流量**只存内存**（5000 条 / 128 MB body），不写 SQLite；根证书在 `<数据目录>/certs/`；Windows / macOS 系统代理改动先备份到数据目录并在停止/退出/下次启动时还原（macOS 需一次管理员授权）；Linux 只能手动设代理与装证书
 - 抓包网络请求由 hudsucker MITM 代理转发，不走 `commands/http.rs` 的 reqwest 客户端；「重发」在录制中经本机代理，未录制时直连
 - 抓包拦截：断点队列上限 32 条、120 秒自动放行；Map Local 文件 ≤ 50 MB；弱网超时返回 504；规则写 `<数据目录>/capture/intercept.json`，改规则后必须同步 `capture_intercept_state`
@@ -157,6 +157,6 @@ Windows 下 `cargo check` 在受限沙箱里会命中 `D:\Software\Rust\cargo\.g
 | `astroman-notes` | 记事本与待办：四种类型、标签与 50% 抽屉、提醒 / 重复 / 稍后 / 暂停 / 免打扰、快速记录、截图识别、附件去重、数据表 |
 | `astroman-automation` | 自动化测试子系统：套件 / 用例 / 断言 / 数据集 / Python 钩子 / 运行产物 / CLI 退出码 / 压测门禁 |
 | `astroman-toolbox` | 离线工具箱：92 个工具的注册契约、两种接入方式、新增流程、搜索别名与工具清单同步 |
-| `astroman-ai` | AI 助手「航仔」：双模式、三协议、流式渲染、上下文预算与摘要、停止/重试/工具超时、注入隔离、130 个工具与目录分层、写操作确认卡、消息操作、复盘时间线、会话管理 |
+| `astroman-ai` | AI 助手「航仔」：双模式、三协议、流式渲染、上下文预算与摘要、停止/重试/工具超时、注入隔离、147 个工具与目录分层、写操作确认卡、消息操作、复盘时间线、会话管理 |
 | `astroman-testing` | vitest / cargo test / tarpaulin 覆盖率 / CI 四道门禁 / 版本号同步与沙箱坑 |
 | `astroman-build-release` | 构建、打包与发布 |

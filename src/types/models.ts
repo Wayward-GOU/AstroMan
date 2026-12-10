@@ -313,6 +313,10 @@ export interface PlanSummary {
   requestName?: string | null
   /** 接口已删除或计划未绑定接口 */
   requestMissing: boolean
+  /** 计划配置的接口总数（多接口计划 > 1） */
+  requestCount?: number
+  /** 当前库中仍存在的接口数，0 表示计划不可运行 */
+  availableCount?: number
   name: string
   method?: string | null
   /** URL 模板（可能含 {{变量}}） */
@@ -357,6 +361,8 @@ export interface ReportTargetSnapshot {
   urlTemplate?: string
   /** 流量权重（0-1，已归一） */
   weight?: number
+  /** 用户原始输入权重（未归一）；旧报告没有该字段时回退 weight */
+  weightInput?: number
 }
 
 export interface PlanImportMatch {
@@ -1016,6 +1022,8 @@ export interface StressJobSummary {
   target: string
   planId?: number | null
   requestId?: number | null
+  /** 本次任务的接口清单（刷新后恢复多接口视图用） */
+  requestIds?: number[]
   concurrent: number
   startedAt: number
   elapsedSec: number
@@ -1369,6 +1377,12 @@ export interface ReportConfigSnapshot {
   thinkTimeMs?: number
   rampUpSec?: number
   targetRps?: number
+  /** 集群限速口径：per_node 表示 targetRps 是每节点各自的目标 */
+  targetRpsScope?: string
+  /** 集群限速的参与节点数 */
+  targetRpsNodes?: number
+  /** 集群限速合计目标（每节点目标 × 节点数） */
+  targetRpsTotal?: number
   stages?: StressStage[]
   sla?: SlaTargets | null
   /** 实际生效的明细采集模式 */
@@ -1487,6 +1501,22 @@ export interface RuntimeMetrics {
   slowRequestCount?: number
   /** URL 统计是否完整：键溢出或从节点未上报时为 false */
   urlStatsComplete?: boolean
+  /** 按接口累计统计：多接口「按接口汇总」的权威来源 */
+  interfaceStats?: InterfaceStat[]
+  /** 接口统计是否完整：旧节点或失联节点未上报终态统计时为 false */
+  interfaceStatsComplete?: boolean
+}
+
+/** 按接口（配置 requests 下标）的累计统计 */
+export interface InterfaceStat {
+  index: number
+  requests: number
+  successCount: number
+  errorCount: number
+  /** 该接口全部请求耗时累加（毫秒） */
+  sumMs: number
+  /** 该接口单请求最长耗时（毫秒）；失联节点补算时可能为 0 */
+  maxMs: number
 }
 
 export interface ReportDetail {

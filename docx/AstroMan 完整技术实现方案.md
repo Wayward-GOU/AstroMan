@@ -1,10 +1,11 @@
 # AstroMan — 本地版 API 调试与压测工具 技术实现方案
 
-> 版本：v1.0（本地版 · 首个可用版本）
-> 更新时间：2026-10-23
+> 版本：v1.0 基线 + v1.1.8 现状补充
+> 更新时间：2026-12-10
 > 形态：**单机桌面应用**，下载安装即用，无需注册、无需登录、无需联网
 > 技术栈：Tauri 2 + Rust + Vue 3 + Ant Design Vue 4 + SQLite + ECharts
 > 原则：先把工具跑起来给人用，砍掉一切账号、权限、云端、付费相关设计
+> 说明：第一至十一章保留 v1.0 的设计基线；当前实现（v1.1.8）的架构、模块、数据与 AI 工具以 **第十二章** 为准。
 
 ---
 
@@ -1016,6 +1017,136 @@ AstroMan/
 | 多轮 AI 对话 | `ai_conversations` 已按 `scene` 归档，可直接扩展为会话表 |
 | 自动更新 | `tauri.conf.json` 已留 `bundle` 配置，接 updater 插件即可 |
 | WebSocket / gRPC 调试 | 请求表已按 `method/body_type` 扩展设计，加类型枚举即可 |
+
+---
+
+## 十二、v1.1.8 现状与实现补充
+
+> 本章描述当前代码的真实结构，用于替代第一至十一章里「首个版本」的历史口径。版本：1.1.8；数据库：v24；主从协议：v2。
+
+### 12.1 运行架构
+
+```mermaid
+flowchart TB
+  subgraph 渲染进程
+    UI[Vue 3 页面 / 组件]
+    STORE[Pinia + composables]
+    TOOLS[前端工具层<br/>aiTools / scriptRunner / reportExport]
+  end
+  subgraph Tauri 主进程
+    IPC[Tauri IPC Commands]
+    CMD[commands/*<br/>项目 / 请求 / 压测 / 集群 / 报告 / AI]
+    SVC[services/*<br/>cluster / report / notes / capture]
+    RUNTIME[Rust 运行时<br/>tokio / reqwest / rusqlite]
+  end
+  DB[(SQLite v24)]
+  UI --> STORE --> TOOLS --> IPC --> CMD --> SVC --> RUNTIME --> DB
+  CMD --> RUNTIME
+```
+
+- 渲染进程只负责交互与可视化，所有真实 HTTP、文件、SQLite、压测执行都在 Rust 侧完成。
+- `src/utils/aiTools.ts` 是 AI 工具注册表；`src/api/*` 是 IPC 的类型化封装；`src/utils/reportExport.ts` / `reportClassic.ts` 负责报告导出。
+- 主进程命令按域拆分在 `src-tauri/src/commands/`，集群协议与合并逻辑在 `src-tauri/src/services/cluster/`。
+
+### 12.2 模块地图（当前）
+
+| 域 | 前端 | 后端 | 说明 |
+|---|---|---|---|
+| 项目 / 集合 / 请求 | `views/Projects.vue`、`views/RequestEditor.vue` | `commands/project.rs`、`collection.rs`、`request.rs`、`revision.rs` | 接口调试、版本快照与回滚、批量铺请求 |
+| 环境与脚本 | `views/Environments.vue` | `commands/environment.rs`、`http.rs` | `{{变量}}`、环境脚本、密钥脱敏 |
+| 批量运行 / 自动化测试 | `views/Runner.vue`、`views/TestSuites.vue` | `commands/test_*.rs`、`test_runner.rs` | 套件 / 用例 / 数据集 / 运行 / 附件 / 预检 |
+| 压测 | `views/StressTest.vue` | `commands/stress.rs`、`plan.rs` | 单 / 多接口、固定 / 阶梯、限速、SLA、计划中心 |
+| 报告 | `views/ReportDetail.vue`、`StressReportList.vue` | `commands/report.rs`、`report_builder.rs` | 详情、对比、JSON / HTML / 经典 HTML / Excel / CSV |
+| 分布式集群 | `views/Cluster.vue` | `commands/cluster.rs`、`services/cluster/*` | 主从会话、发现 / 审批、邀请、池切片、采样合并 |
+| 数据池 | `views/Pools.vue` | `commands/pool.rs` | 自定义列、Excel 模板 / 导入、401 换条、Token 刷新 |
+| 抓包 | `views/Capture.vue` | `commands/capture.rs`、`capture/*` | MITM、PAC 自动捕获、断点 / 映射 / 弱网、HAR / ZIP |
+| 记事本 | `views/Notes.vue` | `commands/notes.rs`、`notes/*` | 待办 / 笔记、提醒、附件、截图识别 |
+| Token 看板 | `views/TokenUsage.vue` | `commands/token_usage.rs` | 本机日志增量解析、去重、费用口径 |
+| 航仔 AI | `views/AiAssistant.vue`、`utils/ai*.ts` | `commands/ai.rs`、`prompts/*` | 三协议接入、工具调度、确认、上下文预算 |
+| 工具箱 / 系统 | `views/Toolbox.vue`、`System.vue` | `commands/tools.rs`、`winstats.rs` | 离线计算、资源监控、并发预算 |
+
+### 12.3 数据模型（v24 关键表）
+
+| 分组 | 表 | 用途 |
+|---|---|---|
+| 基础 | `projects`、`collections`、`requests`、`environments`、`env_variables` | 项目 / 集合 / 接口 / 环境 |
+| 版本 | `request_revisions` | AI / 用户写操作前的快照与回滚 |
+| 运行 | `request_runs`、`history`、`cookies` | 运行结果、请求历史、Cookie |
+| 压测 | `stress_reports`、`report_samples`、`report_interface_samples`、`report_errors`、`report_url_stats`、`cluster_report_samples` | 报告、全局采样、按接口采样、错误、URL 统计、节点采样 |
+| 计划 | `stress_plans` | 计划配置（含多接口 `requests`、`interfaceMode`、池绑定） |
+| 集群 | `cluster_jobs`、`cluster_job_nodes`、`cluster_slave_history` | 主节点任务、节点明细、从节点参与历史 |
+| 数据池 | `pools`、`pool_items`、`pool_refresh` | 池、条目、Token 刷新配置 |
+| 测试 | `test_suites`、`test_cases`、`test_datasets`、`test_runs`、`test_run_cases`、`test_run_assertions`、`test_artifacts` | 自动化测试 |
+| AI | `ai_providers`、`ai_sessions`、`ai_messages`、`ai_tool_logs`、`ai_usage_logs` | 服务商、会话、消息、工具流水、用量 |
+| 审计 | `audit_logs`、`settings` | 安全审计与设置 |
+
+- `report_interface_samples(report_id, elapsed_sec, interface_index, qps, success_count, error_count, avg_rt)` 于 v24 新增，旧库缺表时报告照常打开、接口曲线为空。
+- 新增列通过 `db/mod.rs::migrate()` 幂等补齐，启动自动迁移；不要求用户手动改库。
+
+### 12.4 压测与集群实现要点
+
+- **单 / 多接口统一**：`StressConfig.requests` 保存接口清单与权重；单接口时走直通路径，多接口时按累计权重为每个 VU 每轮抽样。报告快照写 `requestCount`、`requests[]`（名称 / 方法 / 解析地址 / 模板地址 / 权重）与 `weightInput`。
+- **指标口径**：每秒采样按区间增量计算 QPS；阶梯阶段用阶段内真实直方图；TTFB / 响应体只统计有响应的请求；报告时长不含 drain；集群 `targetRps` 是每节点值，报告另写 `targetRpsScope / targetRpsNodes / targetRpsTotal`。
+- **按接口统计**：引擎维护 `interface_counters[index]`，终态产出 `InterfaceStat { requests, successCount, errorCount, sumMs, maxMs }`；集群 `done` 按 index 相加、最长耗时取最大，旧节点 / 失联节点缺统计时标记 `interfaceStatsComplete=false`。
+- **数据池分配**：per-VU 用「全量下标决定起点 + 环形探测可用条目」，条目失效不会让全局 VU 身份整体前移；per-request / random 使用可用条目紧凑轮换；401 换条只做整体平移，不接管轮换。
+- **池切片**：主节点 prepare 时读池并切片下发，per-VU 按全局 VU 区间切、per-request / random 按节点分片；新节点 `poolCrypto=true` 用会话密钥加密，旧节点明文并在节点表提示；单节点切片上限 64MB，超限报 `E_POOL_SLICE_TOO_LARGE`。
+- **局域网邀请**：UDP 17803 每 3 秒广播在场信息，TCP 邀请端口接收；令牌 32 字节、一次性、绑定任务、120 秒过期；只接受私网 / 回环来源，回连地址以 TCP 真实来源 IP 为准。
+
+### 12.5 航仔 AI Agent（147 个工具）
+
+- **单一事实源**：`SCHEMAS` 定义每个工具的入参（类型 / 必填 / 枚举 / 范围 / 数组长度），执行前强校验；`nativeToolDefs()` 由同一份 Schema 派生 OpenAI / Anthropic / Gemini 的 function calling 定义；提示词里的参数行也由它生成。
+- **工具分层**：`CORE_TOOL_NAMES`（28 个）在提示词里展开完整说明，其余只列名字；长尾工具必须先 `tool_search` 检索，避免提示词膨胀。
+- **双模式**：聊天 / 方案不调工具；明确指向本机项目、接口、报告或要求「查 / 改 / 跑」才进入操作模式。
+- **写操作确认**：`isWriteTool()` = `danger: true` ∪ `WRITE_TOOLS`（当前 59 项）。模型先给文字计划 → 用户同意 → 前端弹结构化确认卡 → 执行；取消不重试，确认与拒绝都写入 `ai_tool_logs`。
+- **上下文与安全**：按模型窗口 60% 组装上下文，超预算硬裁剪并标注「较早的 N 条已省略」；较早对话异步摘要为 `ai_sessions.summary`；工具结果 / 附件 / 页面快照统一包 `<untrusted_data>`；结果进入模型前做密钥、token、cookie 脱敏。
+- **停止与重试**：`ai_chat_cancel` 置位后流循环发 `cancelled`，后续工具结果丢弃；仅首个增量前的 429 / 5xx / 网络错误自动重试 ≤2 次；写操作超时标记「结果未知」且禁止自动重试。
+- **v1.1.8 工具增量**：在线设备 / 邀请（`cluster_presence_get`、`cluster_invite_device`）、并发预算与全停（`stress_budget_set`、`stress_stop_all`）、Token 看板（`token_usage_summary`、`token_usage_clients`）、自动捕获（`capture_auto_get/set`）、报告曲线与 Excel（`report_interface_series`、`report_node_series`、`report_export_xlsx`）、池列 / 启停 / 健康度（`pool_columns_set`、`pool_item_toggle`、`pool_health_refresh`）、计划模板 / 复制 / 导出（`plan_templates`、`plan_duplicate`、`plan_export`）。
+
+### 12.6 报告与导出（当前）
+
+| 形式 | 入口 | 特点 |
+|---|---|---|
+| 应用内详情 | `ReportDetail.vue` | KPI、趋势、状态码 / 错误 / 阶段 / URL、按接口汇总与接口 QPS 切换、施压机明细、基线对比、findings |
+| JSON | `report_export`（`report.rs`） | 原始报告与明细，供二次分析 |
+| 标准 HTML | `buildReportHtml()` | 封面、KPI、趋势、按接口汇总 / 曲线、移动端与打印适配 |
+| 经典 HTML | `buildClassicReportHtml()` | 封面 / 目录 / KPI 卡片 / 斑马表格，完整时间轴与 -60° 标签，控制点夹紧防过冲 |
+| Excel | `buildReportSheets()` + `report_export_xlsx` | 汇总工作表 + 后端流式追加请求明细 / 逐秒采样 / 接口采样 |
+| CSV | `report_export_detail_csv` | 逐行流式导出请求明细或错误明细 |
+
+- 多接口报告的目标统一显示「全部接口（共 N 个）」；接口汇总优先 `interfaceStats`，旧报告回退 URL 归并并标注「仅供参考」。
+- 四类构成环形图在 HTML 导出中紧凑排列；免责声明统一出现在页面底部、HTML 页脚与 Excel 说明表。
+
+### 12.7 安全边界
+
+- API Key、环境密钥、Token 池：AES-256-GCM 加密后存本机 SQLite；列表接口只回显掩码；池列表永不下发明文，单条明文需二次确认且 30 秒后自动恢复掩码。
+- 工具结果、日志、报告、AI 上下文统一脱敏；`{{secret:名字}}` 只影响日志展示，不改变变量来源。
+- 局域网邀请只监听私网 / 回环，令牌一次性、绑定任务、120 秒过期；只接受已发现的在线设备，避免任意程序弹窗钓鱼。
+- 发版前 `npm run security:check` 拦截 DevTools 与 CSP 回退；`cargo audit` 与 `npm audit --omit=dev` 阻断已知漏洞。
+
+### 12.8 验证与发布
+
+- 前端：`npm run test`（Vitest）、`npm run build`（vue-tsc + Vite）、`npm run ui:check`（硬编码色 / 对比度）、`npm run security:check`、`npm run sbom`。
+- Rust：`cargo fmt --check`、`cargo clippy --lib --all-targets -- -D warnings`、`cargo audit`、`cargo test --lib`、CLI 独立编译。
+- CI（`.github/workflows/ci.yml`）：前端测试 / 构建 / 样式与安全门禁、Playwright 冒烟、Windows Rust 测试、Linux 覆盖率门禁。
+- 发布（`.github/workflows/release.yml`）：推送 `v*` tag 触发矩阵构建（Windows x64 / x86、macOS universal），生成 Release、SBOM，执行安装包体积门禁与可选 Authenticode / Apple 签名。
+- 发版顺序：同步三处版本号（`node scripts/sync-version.mjs 1.1.8`）→ 更新 CHANGELOG / 发布说明 / README / 路线图 → 提交并推送分支 → 打 tag 并推送 → 观察 Release 工作流。
+
+### 12.9 兼容性基线
+
+| 项 | v1.1.8 状态 | 兼容策略 |
+|---|---|---|
+| 数据库 | v24 | 启动自动迁移；旧报告缺接口曲线表时返回空数组 |
+| 主从协议 | v2 | 新增字段均可选；旧节点缺 `interfaceStats` / `poolCrypto` 时标记不完整并提示 |
+| 计划 | 单 / 多接口 | 旧计划无 `requests` 时按单接口运行；导出 / 导入按「方法 + URL」重建接口 |
+| 报告 | 单 / 多接口 | 旧报告无 `interfaceStats` 时回退 URL 归并并标注「仅供参考」 |
+| 数据池 | 自定义列 | 旧池无列定义时按 `value,account` 兼容 |
+
+### 12.10 文档索引
+
+- 用户手册：`README.md`、`docs/quick-start.md`、`docs/features.md`、`docs/faq.md`
+- 能力专题：`docs/load-testing.md`、`docs/capture.md`、`docs/automated-testing.md`、`docs/toolbox.md`、`docs/ai-agent.md`
+- 设计与发布：`docx/AstroMan 完整技术实现方案.md`（本文）、`docs/roadmap.md`、`CHANGELOG.md`、`docs/release-v1.1.8.md`
+- 开发约定：`docs/development.md`、`skill/*/SKILL.md`
 
 ---
 

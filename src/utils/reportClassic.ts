@@ -140,7 +140,8 @@ function elapsedSeconds(detail: ReportDetail): number {
 
 /** 目标主机：多接口报告写「全部接口」，单接口展示不含 query 的完整地址 */
 function targetHost(detail: ReportDetail, requests: ReportRequestRecord[]): string {
-  const count = detail.config?.requestCount ?? 0
+  // 缺 requestCount 的旧报告回退接口清单长度，避免多接口被当成单接口
+  const count = detail.config?.requestCount ?? detail.config?.requests?.length ?? 0
   if (count > 1) return `全部接口（共 ${count} 个）`
   const url =
     detail.config?.url || detail.config?.target?.resolvedUrl || requests[0]?.url || ''
@@ -555,6 +556,9 @@ function workModeBlock(detail: ReportDetail, requests: ReportRequestRecord[]): s
   const report = detail.report
   const config = detail.config ?? undefined
   const clients = Math.max(1, loadGeneratorsForReport(detail).length)
+  // 单 / 多接口口径：缺 requestCount 时回退接口清单长度
+  const targetCount = detail.config?.requestCount ?? detail.config?.requests?.length ?? 0
+  const interfaceKind = targetCount > 1 ? `多接口压测（共 ${targetCount} 个接口）` : '单接口压测'
   const rows: Array<[string, string, string, string]> = [
     ['测试任务编号:', esc(report.id), '测试开始时间:', fmtSeconds(report.startTime)],
     ['测试机数量:', `${clients}台`, '测试持续时间:', durationText(elapsedSeconds(detail))],
@@ -564,6 +568,7 @@ function workModeBlock(detail: ReportDetail, requests: ReportRequestRecord[]): s
       '思考时间:',
       `${((config?.thinkTimeMs ?? 0) / 1000).toFixed(0)}秒`,
     ],
+    ['接口类型:', esc(interfaceKind), '接口数量:', targetCount > 1 ? `${targetCount} 个` : '1 个'],
     ['目标主机:', esc(targetHost(detail, requests)), '并发数量:', esc(concurrencyText(detail))],
   ]
   return `<div class="data-item">
@@ -744,10 +749,10 @@ export function buildClassicReportHtml(
   ].join('\n')
 
   const qpsPoints = samplePoints(samples, startMs, (sample) => sample.qps)
-  // 多接口报告：按配置下标对齐每秒采样，缺失的秒补 0
+  // 多接口报告：按配置下标对齐每秒采样，缺失的秒补 0；图例带序号避免重名接口混淆
   const interfaceTargets = (detail.config?.requests ?? []).map((target, index) => ({
     index,
-    label: target.name || target.url || `接口 ${index + 1}`,
+    label: `#${index + 1} ${target.name || target.url || '未命名接口'}`,
   }))
   const interfaceSamples = detail.interfaceSamples ?? []
   const interfaceSeries: LineSeries[] =

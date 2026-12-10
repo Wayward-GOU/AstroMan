@@ -148,7 +148,7 @@ const hasData = computed(() => props.series.some((s) => s.values.length > 0))
 
         <template v-for="s in lines" :key="`shape-${s.name}`">
           <path v-if="area" :d="s.area" :fill="`url(#${uid}-${s.name})`" />
-          <path :d="s.line" fill="none" :stroke="s.color" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+          <path :d="s.line" fill="none" :stroke="s.color" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" />
         </template>
       </svg>
     </div>

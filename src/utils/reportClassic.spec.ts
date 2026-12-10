@@ -130,6 +130,28 @@ describe('buildClassicReportHtml · 经典报告版式', () => {
     expect(html).toContain('width:1600px')
   })
 
+  it('工作模式区分单接口与多接口压测，接口图例带序号', () => {
+    const single = buildClassicReportHtml(makeDetail(10))
+    expect(single).toContain('单接口压测')
+
+    const detail = makeDetail(10)
+    detail.config = {
+      ...(detail.config ?? {}),
+      requests: [
+        { name: '查询订单', method: 'GET', url: 'https://a.test/orders' },
+        { name: '查询订单', method: 'GET', url: 'https://a.test/orders/v2' },
+      ],
+    } as ReportDetail['config']
+    detail.interfaceSamples = [
+      { elapsedSec: 1, index: 0, qps: 10, successCount: 10, errorCount: 0, avgRt: 5 },
+      { elapsedSec: 1, index: 1, qps: 20, successCount: 20, errorCount: 0, avgRt: 6 },
+    ]
+    const multi = buildClassicReportHtml(detail)
+    expect(multi).toContain('多接口压测（共 2 个接口）')
+    expect(multi).toContain('#1 查询订单')
+    expect(multi).toContain('#2 查询订单')
+  })
+
   it('结果汇总使用经典配色与口径', () => {
     // 30 万次请求 = 30.00 (万)个
     expect(html).toContain('30.00')

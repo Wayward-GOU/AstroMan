@@ -35,7 +35,7 @@ use super::protocol::{
     AbortPayload, ClusterMasterSnapshot, ClusterMessage, ClusterNodeInfo, ClusterSampleFrame,
     DonePayload, EngineStats, ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload,
     HelloRejectedPayload, NodeCapacity, NodeSampleLite, PendingNodeInfo, PingPayload, PongPayload,
-    PoolRefreshRequestPayload, PoolRefreshResultPayload, PoolSizeEstimate, PoolSlice,
+    PoolItem, PoolRefreshRequestPayload, PoolRefreshResultPayload, PoolSizeEstimate, PoolSlice,
     PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload, StartPayload,
     TimeAckPayload, TimeProbePayload, CLOCK_SAMPLE_ROUNDS, DEFAULT_PORT, HEARTBEAT_MISSES,
     HEARTBEAT_SEC, MAX_MESSAGE_BYTES, MAX_NODES, MAX_PAIR_CODE_TTL_SEC, MAX_POOL_SLICE_BYTES,
@@ -227,6 +227,8 @@ struct NodeState {
     missing_vars: Vec<String>,
     /// 从节点是否支持数据池自定义列（v20）；旧节点缺省 false
     pool_columns: bool,
+    /// 从节点是否支持加密池切片；false 时池数据明文下发
+    pool_crypto: bool,
     /// 本次下发的池切片字节数（prepare 时写入）
     pool_slice_bytes: Option<u64>,
 }
@@ -297,6 +299,7 @@ impl NodeState {
             device_id: None,
             missing_vars: Vec::new(),
             pool_columns: true,
+            pool_crypto: true,
             pool_slice_bytes: None,
         }
     }
@@ -340,6 +343,7 @@ impl NodeState {
             engine_stats: self.last_stats.clone(),
             missing_vars: self.missing_vars.clone(),
             pool_columns: self.pool_columns,
+            pool_crypto: self.pool_crypto,
             env_bundle: self.role == "master" || self.peer_public_key.is_some(),
             pool_slice_bytes: self.pool_slice_bytes,
         }
@@ -1204,6 +1208,7 @@ impl MasterSession {
                 device_id: hello.device_id.clone(),
                 missing_vars: Vec::new(),
                 pool_columns: hello.pool_columns,
+                pool_crypto: hello.pool_crypto,
                 clock_recheck: hello.clock_recheck,
                 clock_drift_ms: 0.0,
                 clock_recheck_at: None,
@@ -1404,6 +1409,7 @@ impl MasterSession {
                 device_id: Some(device_id),
                 missing_vars: Vec::new(),
                 pool_columns: hello.pool_columns,
+                pool_crypto: hello.pool_crypto,
                 clock_recheck: hello.clock_recheck,
                 clock_drift_ms: 0.0,
                 clock_recheck_at: None,
@@ -1925,11 +1931,14 @@ impl MasterSession {
     }
 
     fn on_done(&self, node_id: &str, payload: DonePayload) {
+        let stopped = payload.stopped;
+        let node_name;
         {
             let mut state = self.state.lock();
             let Some(node) = state.nodes.iter_mut().find(|node| node.id == node_id) else {
                 return;
             };
+            node_name = node.name.clone();
             let elapsed_ms = payload.end_ms.saturating_sub(payload.start_ms).max(0) as f64;
             node.qps = if elapsed_ms > 0.0 {
                 payload.total as f64 / (elapsed_ms / 1000.0)
@@ -1945,6 +1954,15 @@ impl MasterSession {
         }
         self.persist_node(node_id);
         self.emit_snapshot();
+        // 从节点提前停止（手动 / 错误率 / SLA）时同步结束整个集群，
+        // 避免其他节点继续跑满导致各节点时长与请求量口径不一致
+        if stopped && !self.aborting.load(Ordering::SeqCst) {
+            let running = self.state.lock().status == "running";
+            if running {
+                let _ = self.abort(Some(format!("节点「{node_name}」已停止，集群任务随之结束")));
+                return;
+            }
+        }
         // 从节点全部结算且主节点本地已结束时，在这里触发合并落库
         self.maybe_finalize();
     }
@@ -1955,6 +1973,7 @@ impl MasterSession {
             .filter(|text| !text.trim().is_empty())
             .unwrap_or_else(|| "从节点主动中止".to_string());
         let mut failure: Option<String> = None;
+        let running_abort;
         {
             let mut state = self.state.lock();
             let in_setup = matches!(state.status.as_str(), "preparing" | "ready");
@@ -1970,10 +1989,14 @@ impl MasterSession {
             } else if running {
                 state.incomplete = true;
             }
+            running_abort = running;
         }
         self.persist_node(node_id);
         if let Some(message) = failure {
             self.fail(message);
+        } else if running_abort {
+            // 运行期从节点主动中止：同步结束其他节点，避免时长与请求量口径不一致
+            let _ = self.abort(Some(format!("节点已主动中止：{detail}")));
         } else {
             self.emit_snapshot();
             self.maybe_finalize();
@@ -2152,7 +2175,23 @@ impl MasterSession {
             .find(|(id, _)| id == "master")
             .map(|(_, concurrent)| *concurrent)
             .unwrap_or(1);
-        if let Err(message) = self.prepare_local_engine(master_concurrent) {
+        // 主节点本地引擎也按从节点同一规则切片：per_request / random 若不切片，
+        // 主节点会轮全量条目，与从节点分片重叠，同一条目被多台机器同时使用
+        let (master_index, node_count, total_vus) = {
+            let state = self.state.lock();
+            let Some(master_index) = state.nodes.iter().position(|node| node.role == "master")
+            else {
+                let message = "集群会话缺少主节点".to_string();
+                drop(state);
+                self.fail(message.clone());
+                return Err(message);
+            };
+            let total_vus = state.nodes.iter().map(|node| node.concurrent).sum::<u32>();
+            (master_index, state.nodes.len(), total_vus)
+        };
+        if let Err(message) =
+            self.prepare_local_engine(master_concurrent, master_index, node_count, total_vus)
+        {
             self.fail(message.clone());
             return Err(message);
         }
@@ -2217,14 +2256,37 @@ impl MasterSession {
                     if self.local_config.pool_bindings.is_empty() {
                         Ok((Vec::new(), 0))
                     } else {
-                        validate_vu_ranges(&state.nodes, total_vus)
-                            .and_then(|_| self.pool_slices_for(index, node, node_count, total_vus))
+                        validate_vu_ranges(&state.nodes, total_vus).and_then(|_| {
+                            self.pool_slices_for(
+                                index,
+                                &node.name,
+                                node.vu_start,
+                                node.vu_count,
+                                node_count,
+                                total_vus,
+                            )
+                        })
                     };
                 let env_bundle = self.env_bundle_for(node);
+                // 池切片含 token / 账号明文：新版本从节点走会话密钥加密
+                let peer_pool = if node.pool_crypto {
+                    node.peer_public_key
+                } else {
+                    None
+                };
                 let (vu_start, vu_count) = (node.vu_start, node.vu_count);
-                pool_check.map(|(pool_slices, slice_bytes)| {
+                pool_check.and_then(|(mut pool_slices, slice_bytes)| {
                     state.nodes[index].pool_slice_bytes = Some(slice_bytes);
-                    PreparePayload {
+                    let pool_bundle = match peer_pool {
+                        Some(peer) if !pool_slices.is_empty() => {
+                            let bundle = self.pool_bundle_for(peer, &pool_slices)?;
+                            // 加密后不再下发明文切片
+                            pool_slices.clear();
+                            Some(bundle)
+                        }
+                        _ => None,
+                    };
+                    Ok(PreparePayload {
                         job_id: self.job_id,
                         plan_name: self.plan_name.clone(),
                         config: self.config.clone(),
@@ -2240,7 +2302,8 @@ impl MasterSession {
                         vu_start,
                         vu_count,
                         pool_slices,
-                    }
+                        pool_bundle,
+                    })
                 })
             };
             let payload = match payload {
@@ -2617,6 +2680,29 @@ impl MasterSession {
         })
     }
 
+    /// 为指定从节点加密池切片
+    ///
+    /// 池条目含 token / 账号明文，和 EnvBundle 复用同一套会话密钥；
+    /// 加密失败直接中止准备，绝不退回明文下发。
+    fn pool_bundle_for(
+        &self,
+        peer: [u8; 32],
+        slices: &[PoolSlice],
+    ) -> Result<super::protocol::EnvBundle, String> {
+        let plaintext = serde_json::to_vec(&serde_json::json!({ "pools": slices }))
+            .map_err(|error| format!("池切片序列化失败：{error}"))?;
+        let (nonce, payload, digest) =
+            super::env_bundle::encrypt_bundle(&self.x25519_secret, &peer, &plaintext)?;
+        Ok(super::protocol::EnvBundle {
+            version: super::protocol::ENV_BUNDLE_VERSION,
+            env_name: self.env_name.clone(),
+            nonce,
+            payload,
+            digest,
+            secret_names: Vec::new(),
+        })
+    }
+
     /// 为指定从节点切出池数据
     ///
     /// 按池去重：同一池的多个绑定共用一份条目，只生成一个切片；
@@ -2626,7 +2712,9 @@ impl MasterSession {
     fn pool_slices_for(
         &self,
         node_index: usize,
-        node: &NodeState,
+        node_name: &str,
+        vu_start: u32,
+        vu_count: u32,
         node_count: usize,
         total_vus: u32,
     ) -> Result<(Vec<PoolSlice>, u64), String> {
@@ -2674,27 +2762,10 @@ impl MasterSession {
             let columns = crate::services::pool::pool_columns(&conn, name)?;
             let refresh = crate::services::pool::pool_refresh_configs(&conn, &[name.to_string()])?
                 .remove(name);
-            let (items, start_index) = if mode == "per_vu" {
-                if items.len() >= total_vus as usize && (node.vu_start as usize) < items.len() {
-                    let start = node.vu_start as usize;
-                    let end = (start + node.vu_count as usize).min(items.len());
-                    (items[start..end].to_vec(), 0)
-                } else {
-                    (items, node.vu_start as usize)
-                }
-            } else if node_count > 0 {
-                (
-                    items
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(index, _)| index % node_count == node_index)
-                        .map(|(_, item)| item)
-                        .collect(),
-                    0,
-                )
-            } else {
-                (items, 0)
-            };
+            let total_items = items.len();
+            let (items, start_index) = slice_pool_items(
+                items, mode, node_index, node_count, vu_start, vu_count, total_vus,
+            );
             if items.is_empty() {
                 return Err(format!(
                     "{E_POOL_SHARD_EMPTY}: 池「{name}」在节点 {node_index} 上的分片为空"
@@ -2704,16 +2775,23 @@ impl MasterSession {
                 name: name.to_string(),
                 kind,
                 items,
+                total_items,
                 start_index,
                 columns,
                 refresh,
             });
         }
-        ensure_pool_slice_size(&slices, &node.name).map(|bytes| (slices, bytes))
+        ensure_pool_slice_size(&slices, node_name).map(|bytes| (slices, bytes))
     }
 
     /// 准备主节点本地引擎：与从节点一样受本机任务注册表约束
-    fn prepare_local_engine(&self, concurrent: u32) -> Result<(), String> {
+    fn prepare_local_engine(
+        &self,
+        concurrent: u32,
+        node_index: usize,
+        node_count: usize,
+        total_vus: u32,
+    ) -> Result<(), String> {
         let app_state = self
             .app
             .try_state()
@@ -2726,6 +2804,25 @@ impl MasterSession {
         }
         let mut config = self.local_config.clone();
         config.concurrent = concurrent.max(1);
+        // 主节点与从节点共用同一套切片，避免 per_request / random 下主节点轮全量、
+        // 从节点只轮分片造成同一条目被多机重复使用
+        if !config.pool_bindings.is_empty() {
+            let (name, vu_start, vu_count) = {
+                let state = self.state.lock();
+                let node = state
+                    .nodes
+                    .get(node_index)
+                    .ok_or_else(|| "集群会话缺少主节点".to_string())?;
+                (node.name.clone(), node.vu_start, node.vu_count)
+            };
+            let (slices, bytes) =
+                self.pool_slices_for(node_index, &name, vu_start, vu_count, node_count, total_vus)?;
+            config.pool_slices = slices;
+            let mut state = self.state.lock();
+            if let Some(node) = state.nodes.get_mut(node_index) {
+                node.pool_slice_bytes = Some(bytes);
+            }
+        }
         if config
             .name
             .as_deref()
@@ -2746,6 +2843,8 @@ impl MasterSession {
             name: prepared.name.clone(),
             target: prepared.url_text.clone(),
             target_key: prepared.target_key.clone(),
+            target_keys: prepared.target_keys.clone(),
+            request_ids: prepared.request_ids.clone(),
             plan_id: config.plan_id,
             request_id: config.request_id,
             concurrent: prepared.peak,
@@ -2898,6 +2997,11 @@ impl MasterSession {
                     .as_ref()
                     .and_then(|(_, run_group_id, _)| *run_group_id),
                 total_concurrent: self.total_concurrent,
+                node_target_rps: self
+                    .local_config
+                    .target_rps
+                    .map(|value| value.max(0.0).round())
+                    .unwrap_or(0.0),
                 started_at: state.start_at_ms.unwrap_or(self.created_at),
                 finished_at,
                 incomplete,
@@ -3357,7 +3461,8 @@ pub(crate) fn shared_config(
     if !config.vars.is_empty() {
         return Err("分布式压测不携带运行期变量，请把变量放进环境后重试".to_string());
     }
-    if let Some(auth) = &config.auth {
+    // 认证信息只允许引用变量：单接口与多接口都按同一口径校验，避免明文随配置下发到各节点
+    let check_auth = |auth: &crate::models::RequestAuth, prefix: &str| -> Result<(), String> {
         for (label, value) in [
             ("token", auth.token.as_str()),
             ("password", auth.password.as_str()),
@@ -3367,9 +3472,18 @@ pub(crate) fn shared_config(
             let trimmed = value.trim();
             if !trimmed.is_empty() && !trimmed.contains("{{") {
                 return Err(format!(
-                    "分布式压测不发送明文认证信息（{label}），请改用环境变量引用后重试"
+                    "分布式压测不发送明文认证信息（{prefix}{label}），请改用环境变量引用后重试"
                 ));
             }
+        }
+        Ok(())
+    };
+    if let Some(auth) = &config.auth {
+        check_auth(auth, "")?;
+    }
+    for (index, request) in config.requests.iter().enumerate() {
+        if let Some(auth) = &request.auth {
+            check_auth(auth, &format!("接口 {} 的 ", index + 1))?;
         }
     }
     let required_vars = collect_required_vars(config);
@@ -3726,6 +3840,43 @@ fn estimate_pool_bytes(
         estimate.bytes += raw_bytes.max(0) as u64 + count * (60 + columns * 16);
     }
     (estimate.pools > 0).then_some(estimate)
+}
+
+/// 为一个节点切出池条目，返回（本节点条目, 全局起始下标）
+///
+/// - `per_vu`：条目数 ≥ 全局总 VU 时按 `[vu_start, vu_start+vu_count)` 切连续窗口；
+///   不足时下发全量并返回 `vu_start` 作为偏移，运行期按 `(本地 VU + 偏移) % len` 取值，
+///   保证全局同一 VU 在任意节点上都命中同一条；
+/// - 其余模式（per_request / random）按节点序号分片，所有节点拼起来正好覆盖整池。
+fn slice_pool_items(
+    items: Vec<PoolItem>,
+    mode: &str,
+    node_index: usize,
+    node_count: usize,
+    vu_start: u32,
+    vu_count: u32,
+    total_vus: u32,
+) -> (Vec<PoolItem>, usize) {
+    if mode == "per_vu" {
+        if items.len() >= total_vus as usize && (vu_start as usize) < items.len() {
+            let start = vu_start as usize;
+            let end = (start + vu_count as usize).min(items.len());
+            return (items[start..end].to_vec(), 0);
+        }
+        return (items, vu_start as usize);
+    }
+    if node_count == 0 {
+        return (items, 0);
+    }
+    (
+        items
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| index % node_count == node_index)
+            .map(|(_, item)| item)
+            .collect(),
+        0,
+    )
 }
 
 /// 单节点池切片体积校验（12.5）：序列化后超过 64 MB 直接拒绝

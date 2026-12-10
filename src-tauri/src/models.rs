@@ -886,6 +886,23 @@ pub struct InterfaceSamplePoint {
     pub avg_rt: f64,
 }
 
+/// 按接口（配置 requests 下标）的累计统计
+///
+/// 「按接口汇总」的权威来源：同一路径不同查询串的接口不会被 URL 统计混在一起，
+/// 集群下由各节点上报后累加，平均耗时 = sumMs / requests。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InterfaceStat {
+    pub index: u32,
+    pub requests: u64,
+    pub success_count: u64,
+    pub error_count: u64,
+    /// 该接口全部请求的耗时累加（毫秒）
+    pub sum_ms: f64,
+    /// 该接口单请求最长耗时（毫秒）
+    pub max_ms: f64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportError {

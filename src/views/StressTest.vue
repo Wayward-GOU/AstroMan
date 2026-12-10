@@ -66,6 +66,8 @@ const newWindow = computed(() => route.query.newWindow === '1' || route.query.ne
 
 /** 本窗口绑定的压测任务；事件与停止都按它过滤（1.1.2） */
 const jobId = ref<number | null>(null)
+/** 刷新后恢复任务时接口清单已不在内存，用任务目标文本保留多接口口径 */
+const restoredJobTarget = ref('')
 
 const request = ref<HttpRequestDetail | null>(null)
 const environments = ref<Environment[]>([])
@@ -77,6 +79,8 @@ const configOpen = ref(false)
 const targetProjectId = ref<number | null>(null)
 /** 多接口压测：选中的接口 id 列表，第一个作为报告主目标 */
 const targetRequestIds = ref<number[]>([])
+/** 压测模式：单接口只压一个目标；多接口按权重把请求分摊到多个接口 */
+const stressMode = ref<'single' | 'multi'>('single')
 /** 每个接口的流量权重；留空或 0 由后端按平均分配归一 */
 const requestWeights = reactive<Record<number, number>>({})
 /** 开始压测时按 id 取到的完整接口定义（Headers/Body/Auth 随接口各自保留） */
@@ -171,6 +175,30 @@ const selectedChoices = computed<SelectedChoice[]>(() =>
 
 const selectedChoice = computed(() => selectedChoices.value[0] ?? null)
 
+/** 本机压测当前是否为多接口口径（与分布式一致，按权重分摊到多个接口） */
+const multiTargetDisplay = computed(
+  () => stressMode.value === 'multi' && targetRequestIds.value.length > 1,
+)
+const targetCountForDisplay = computed(() =>
+  multiTargetDisplay.value ? targetRequestIds.value.length : 1,
+)
+/** 多接口名称：优先用已加载的接口定义，弹窗关掉后也能在页面上看到完整清单 */
+const multiTargetNames = computed(() => {
+  if (!multiTargetDisplay.value) return []
+  const byId = new Map<number, string>()
+  for (const item of choices.value) byId.set(item.id, item.name)
+  for (const item of selectedDetails.value) {
+    if (item.id) byId.set(item.id, item.name)
+  }
+  return targetRequestIds.value.map((id) => byId.get(id) ?? `接口 #${id}`)
+})
+
+/** 恢复任务时的多接口标识：任务目标形如「url 等 N 个接口」 */
+const restoredMultiLabel = computed(() => {
+  const match = restoredJobTarget.value.match(/等\s*(\d+)\s*个接口/)
+  return match ? `多接口 · ${match[1]} 个` : ''
+})
+
 /** 权重输入：0 / 空 = 平均分配（后端统一归一） */
 function requestWeight(id: number): number {
   return requestWeights[id] || 0
@@ -187,11 +215,25 @@ function clearRequestWeights() {
   selectedDetails.value = []
 }
 
+/** 切换单 / 多接口模式：单接口只保留第一个目标，避免残留上一次的多接口选择 */
+function onStressModeChange() {
+  if (stressMode.value === 'single' && targetRequestIds.value.length > 1) {
+    targetRequestIds.value = targetRequestIds.value.slice(0, 1)
+  }
+}
+
+/** 单接口模式：选择框始终只有一个目标 */
+function setSingleTarget(value: unknown) {
+  const id = Number(value)
+  targetRequestIds.value = Number.isFinite(id) && id > 0 ? [id] : []
+  clearRequestWeights()
+}
+
 /** 多接口时提示权重口径 */
 const weightHint = computed(() => {
   if (selectedChoices.value.length < 2) return ''
   const total = targetRequestIds.value.reduce((sum, id) => sum + (requestWeights[id] || 1), 0)
-  return `合计权重 ${total}，按占比把请求分发给各接口；留空表示平均分配`
+  return `合计权重 ${Number(total.toFixed(2))}，按占比把请求分发给各接口；支持小数，留空表示平均分配`
 })
 
 const currentProject = computed(
@@ -268,6 +310,7 @@ async function openConfig() {
   }
   targetProjectId.value = projectStore.projects[0]?.id ?? null
   targetRequestIds.value = []
+  stressMode.value = 'single'
   clearRequestWeights()
   configOpen.value = true
   // 打开抽屉即刷新变量来源，避免沿用上次打开时的旧状态
@@ -321,14 +364,23 @@ const planSaving = ref(false)
 
 function currentPlanConfig() {
   return {
+    // 计划保存单 / 多接口模式，载入时据此恢复，不再只靠接口数量猜
+    interfaceMode: stressMode.value,
     settings: { ...settings },
     stages: stages.value.map((item) => ({ ...item })),
     envId: modalEnvId.value,
-    // 多接口：只存请求 id 与权重，运行时再从请求库读取最新定义
-    requests: targetRequestIds.value.map((id) => ({
-      requestId: id,
-      weight: requestWeights[id] || 0,
-    })),
+    // 多接口：存 id、名称、方法与 URL 模板；跨机器导入时据此重新匹配/创建接口
+    requests: targetRequestIds.value.map((id) => {
+      const hit = choices.value.find((item) => item.id === id)
+      const detail = selectedDetails.value.find((item) => item.id === id)
+      return {
+        requestId: id,
+        name: hit?.name ?? detail?.name ?? '',
+        method: hit?.method ?? detail?.method ?? 'GET',
+        url: hit?.url ?? detail?.url ?? '',
+        weight: requestWeights[id] || 0,
+      }
+    }),
   }
 }
 
@@ -341,6 +393,7 @@ async function applyPlan(id: number | null) {
   try {
     const plan = await api.planGet(id)
     const config = plan.config as {
+      interfaceMode?: 'single' | 'multi'
       settings?: Record<string, unknown>
       stages?: StressStage[]
       envId?: number | null
@@ -367,6 +420,8 @@ async function applyPlan(id: number | null) {
     } else if (plan.requestId) {
       targetRequestIds.value = [plan.requestId]
     }
+    // 以实际接口数量为准：多接口模式至少 2 个，避免「标记 multi 但只剩 1 个」被启动校验拦住
+    stressMode.value = targetRequestIds.value.length > 1 ? 'multi' : 'single'
     activePlanId.value = plan.id
     planName.value = plan.name
     message.success(`已载入计划「${plan.name}」`)
@@ -424,6 +479,10 @@ async function startFromConfig() {
   }
   if (!targetRequestIds.value.length) {
     message.warning('请选择要压测的接口')
+    return
+  }
+  if (stressMode.value === 'multi' && targetRequestIds.value.length < 2) {
+    message.warning('多接口压测至少选择 2 个接口；只压一个接口请切换到单接口压测')
     return
   }
   preparing.value = true
@@ -571,6 +630,30 @@ async function loadVarSources() {
   }
   varLoading.value = true
   try {
+    // 多接口：变量清单必须覆盖全部接口，否则面板会漏报其余接口的缺失变量
+    const detailById = new Map(
+      selectedDetails.value
+        .filter((item) => item.id)
+        .map((item) => [item.id as number, item]),
+    )
+    const multiRequests =
+      stressMode.value === 'multi' && targetRequestIds.value.length > 1
+        ? targetRequestIds.value.map((id) => {
+            const detail = detailById.get(id)
+            const hit = choices.value.find((item) => item.id === id)
+            return {
+              name: detail?.name ?? hit?.name ?? '',
+              method: detail?.method ?? hit?.method ?? 'GET',
+              url: detail?.url ?? hit?.url ?? '',
+              headers: detail?.headers ?? [],
+              params: detail?.params ?? [],
+              bodyType: detail?.bodyType ?? 'none',
+              body: detail?.body ?? null,
+              auth: detail?.auth ?? null,
+              weight: requestWeights[id] || 0,
+            }
+          })
+        : undefined
     // 与启动时下发的字段保持一致，避免「清单说没问题、跑起来报缺失」
     varSources.value = await api.stressVarSources({
       url: request.value.url,
@@ -579,6 +662,7 @@ async function loadVarSources() {
       params: request.value.params,
       bodyType: request.value.bodyType,
       body: request.value.body,
+      requests: multiRequests,
       envId: modalEnvId.value ?? undefined,
       poolBindings: settings.poolBindings.map((item) => ({ ...item })),
     })
@@ -599,6 +683,10 @@ function scheduleVarSources() {
 
 watch(request, () => void loadVarSources())
 watch(modalEnvId, () => scheduleVarSources())
+// 弹窗里增删接口后，变量体检清单要同步覆盖新接口
+watch(targetRequestIds, () => scheduleVarSources())
+watch(selectedDetails, () => scheduleVarSources())
+watch(stressMode, () => scheduleVarSources())
 watch(
   () =>
     settings.poolBindings
@@ -1032,6 +1120,7 @@ async function restoreJob(id: number) {
     return
   }
   running.value = true
+  restoredJobTarget.value = job.target ?? ''
   progress.value = {
     jobId: id,
     name: job.name,
@@ -1054,6 +1143,22 @@ async function restoreJob(id: number) {
   if (job.requestId) {
     request.value = await api.requestGet(job.requestId)
   }
+  // 多接口任务：恢复接口清单，刷新后仍按多接口视图展示（可选继续编辑）
+  const jobRequestIds = (job.requestIds ?? []).filter((id) => id > 0)
+  if (jobRequestIds.length > 1) {
+    targetRequestIds.value = jobRequestIds
+    stressMode.value = 'multi'
+    try {
+      selectedDetails.value = await Promise.all(
+        jobRequestIds.map((id) => api.requestGet(id)),
+      )
+    } catch {
+      selectedDetails.value = []
+    }
+  } else if (jobRequestIds.length === 1) {
+    targetRequestIds.value = jobRequestIds
+    stressMode.value = 'single'
+  }
   if (job.planId) {
     activePlanId.value = job.planId
     planName.value = job.name
@@ -1062,12 +1167,14 @@ async function restoreJob(id: number) {
 
 /** 从计划载入压测页（2.3.1） */
 async function openPlan(planIdValue: number) {
+  restoredJobTarget.value = ''
   const plan = await api.planGet(planIdValue)
   targetProjectId.value = plan.projectId
   activeProjectId.value = plan.projectId
   environments.value = await api.envList(plan.projectId)
   modalEnvironments.value = environments.value
   const config = plan.config as {
+    interfaceMode?: 'single' | 'multi'
     settings?: Record<string, unknown>
     stages?: StressStage[]
     envId?: number | null
@@ -1111,12 +1218,16 @@ async function openPlan(planIdValue: number) {
     }
   } else if (plan.requestId) {
     targetRequestIds.value = [plan.requestId]
+    selectedDetails.value = []
     request.value = await api.requestGet(plan.requestId)
   }
+  // 以实际接口数量为准：多接口模式至少 2 个，避免「标记 multi 但只剩 1 个」被启动校验拦住
+  stressMode.value = targetRequestIds.value.length > 1 ? 'multi' : 'single'
 }
 
 /** 从报告配置快照回填压测页（报告页「再次运行」） */
 async function openReport(reportIdValue: number) {
+  restoredJobTarget.value = ''
   const detail = await api.reportGet(reportIdValue)
   const config: ReportConfigSnapshot | null = detail.config ?? null
   activePlanId.value = detail.report.planId ?? null
@@ -1181,13 +1292,25 @@ async function openReport(reportIdValue: number) {
       targetRequestIds.value = snapshotRequests
         .map((item) => Number(item.requestId) || 0)
         .filter((value) => value > 0)
+      let approximated = false
       for (const item of snapshotRequests) {
         const requestId = Number(item.requestId) || 0
-        const weight = Number(item.weight) || 0
+        // 新报告用原始输入权重；旧报告只有归一后占比，放大成整数近似恢复
+        const hasInput = item.weightInput !== undefined && item.weightInput !== null
+        const weight = hasInput
+          ? Number(item.weightInput) || 0
+          : item.weight
+            ? Math.max(1, Math.round(item.weight * 100))
+            : 0
+        if (!hasInput && weight > 0) approximated = true
         if (requestId > 0 && weight > 0) requestWeights[requestId] = weight
+      }
+      if (approximated) {
+        message.info('该报告未记录原始权重，已按历史占比近似恢复，可在开始前调整')
       }
     } else {
       targetRequestIds.value = [detail.report.requestId]
+      selectedDetails.value = []
     }
     try {
       if (targetRequestIds.value.length > 1) {
@@ -1205,6 +1328,8 @@ async function openReport(reportIdValue: number) {
       selectedDetails.value = []
       message.warning('关联请求已不存在，已按报告配置快照回填')
     }
+    // 与报告快照保持一致：多接口报告回填后仍按多接口再次运行
+    stressMode.value = targetRequestIds.value.length > 1 ? 'multi' : 'single'
     if (request.value) {
       if (config?.method) request.value.method = config.method
       if (config?.urlTemplate || config?.url) {
@@ -1371,7 +1496,38 @@ async function warnSameHost() {
   }
 }
 
+/**
+ * 开始前把接口定义与当前选中列表对齐。
+ *
+ * `selectedDetails` 只在弹窗开始 / 计划载入 / 报告回填时填充；如果用户关掉弹窗后
+ * 直接点页面上的「开始压测」，或者只更新了 id 列表，它会为空或停留在旧数据，
+ * `start()` 就会退化成只发送第一个接口。这里统一按选中列表补齐。
+ */
+async function syncSelectedDetails(): Promise<boolean> {
+  const ids = stressMode.value === 'multi' ? targetRequestIds.value : []
+  if (ids.length <= 1) {
+    // 单接口模式（或多接口只选了一个）：清掉旧的多接口定义，避免按上一次的接口清单发送
+    selectedDetails.value = []
+    return true
+  }
+  const aligned =
+    selectedDetails.value.length === ids.length &&
+    ids.every((id, index) => selectedDetails.value[index]?.id === id)
+  if (aligned) return true
+  try {
+    const details = await Promise.all(ids.map((id) => api.requestGet(id)))
+    selectedDetails.value = details
+    if (details.length) request.value = details[0]
+    return true
+  } catch (e) {
+    message.error(String(e))
+    return false
+  }
+}
+
 async function start() {
+  restoredJobTarget.value = ''
+  if (!(await syncSelectedDetails())) return
   if (!request.value) return
   if (!request.value.url.trim()) {
     message.warning('请先回到请求编辑器填写 URL')
@@ -1439,16 +1595,19 @@ async function start() {
       requestId: request.value.id,
       projectId: targetProjectId.value ?? activeProjectId.value ?? undefined,
       planId: activePlanId.value ?? undefined,
-      name: request.value.name,
+      // 多接口报告名带上接口数，报告列表第一眼就能看出是多接口压测
+      name: multiTargetDisplay.value
+        ? `${request.value.name} 等 ${targetCountForDisplay.value} 个接口`
+        : request.value.name,
       method: request.value.method,
       url: request.value.url,
       headers: request.value.headers,
       params: request.value.params,
       bodyType: request.value.bodyType,
       body: request.value.body,
-      // 多接口：各自保留请求定义，按权重共享同一 Token / 参数池，汇总成一份报告
+      // 单接口模式不发送接口清单；多接口模式按选中列表下发全部接口与权重
       requests:
-        selectedDetails.value.length > 1
+        stressMode.value === 'multi' && selectedDetails.value.length > 1
           ? selectedDetails.value.map((item) => ({
               requestId: item.id ?? null,
               name: item.name,
@@ -1618,15 +1777,24 @@ function backToRequest() {
         <section class="fm-card config">
           <div class="pane-head">
             <span>压测配置</span>
-            <span class="pane-tag">单接口</span>
+            <span class="pane-tag">
+              {{ restoredMultiLabel || (multiTargetDisplay ? `多接口 · ${targetCountForDisplay} 个` : '单接口') }}
+            </span>
           </div>
 
           <div class="target">
             <div class="target-top">
               <span class="method-tag" :class="`method-${request.method}`">{{ request.method }}</span>
               <span class="target-name">{{ request.name }}</span>
+              <span v-if="multiTargetDisplay" class="target-count">
+                等 {{ targetCountForDisplay }} 个接口
+              </span>
             </div>
             <div class="target-url mono">{{ request.url }}</div>
+            <div v-if="multiTargetDisplay" class="target-multi" :title="multiTargetNames.join('、')">
+              <span class="target-multi-label">多接口压测</span>
+              <span class="target-multi-names">{{ multiTargetNames.join('、') }}</span>
+            </div>
             <div class="target-meta">
               Headers {{ request.headers.filter((h) => h.enabled && h.key).length }} 项 ·
               Params {{ request.params.filter((p) => p.enabled && p.key).length }} 项 ·
@@ -2075,6 +2243,9 @@ function backToRequest() {
               <template #icon><StopOutlined /></template>
               {{ stopping ? '正在停止…' : '停止压测' }}
             </a-button>
+            <div v-if="multiTargetDisplay && !running" class="leave-hint multi-hint">
+              多接口压测：{{ targetCountForDisplay }} 个接口按权重分摊请求，汇总为一份报告
+            </div>
             <div class="leave-hint">
               离开或关闭本页不会中断压测；任务在后台继续，可在报告页查看结果，需要中止请点「停止压测」
             </div>
@@ -2093,7 +2264,13 @@ function backToRequest() {
                 <span v-if="running && stageLabel" class="status-stage">{{ stageLabel }}</span>
                 <span v-if="running && recordModeText" class="status-stage">{{ recordModeText }}</span>
               </div>
-              <span class="status-name">{{ request.name }}</span>
+              <span class="status-name">
+                {{ restoredMultiLabel
+                  ? `${request.name} ${restoredMultiLabel}`
+                  : multiTargetDisplay
+                    ? `${request.name} 等 ${targetCountForDisplay} 个接口`
+                    : request.name }}
+              </span>
             </div>
             <a-progress
               :percent="running || done ? percent : 0"
@@ -2166,7 +2343,7 @@ function backToRequest() {
               </div>
               <div class="result-desc">
                 共 {{ done.total }} 次请求，成功 {{ done.success }} 次，失败 {{ done.errors }} 次，
-                耗时 {{ done.elapsedSec }} 秒{{ done.message ? ` · ${done.message}` : '' }}
+                耗时 {{ done.elapsedSec }} 秒{{ multiTargetDisplay ? ` · 多接口（${targetCountForDisplay} 个）` : '' }}{{ done.message ? ` · ${done.message}` : '' }}
               </div>
             </div>
             <a-button v-if="done.reportId" type="primary" @click="router.push(`/reports/${done.reportId}`)">
@@ -2261,6 +2438,16 @@ function backToRequest() {
           <div class="section-title">
             <span class="step">1</span>选择目标接口
             <span class="section-sub">Target</span>
+            <a-radio-group
+              v-model:value="stressMode"
+              size="small"
+              button-style="solid"
+              class="mode-switch"
+              @change="onStressModeChange"
+            >
+              <a-radio-button value="single">单接口压测</a-radio-button>
+              <a-radio-button value="multi">多接口压测</a-radio-button>
+            </a-radio-group>
           </div>
           <div class="target-grid">
             <div class="field">
@@ -2290,19 +2477,53 @@ function backToRequest() {
             <div class="field field-request">
               <div class="label">
                 接口
-                <span class="label-hint">可多选：各接口保留自己的 Headers、Params、Body，共享同一 Token / 参数池</span>
+                <span class="label-hint">
+                  {{
+                    stressMode === 'multi'
+                      ? '可多选：各接口保留自己的 Headers、Params、Body，按权重共享同一 Token / 参数池'
+                      : '只压一个接口；需要按权重合并多个接口时切换到「多接口压测」'
+                  }}
+                </span>
               </div>
               <a-select
+                v-if="stressMode === 'multi'"
                 v-model:value="targetRequestIds"
                 mode="multiple"
                 :loading="choicesLoading"
-                placeholder="选择一个或多个接口一起压测"
+                placeholder="选择两个及以上接口一起压测"
                 show-search
                 option-filter-prop="label"
                 option-label-prop="label"
                 :max-tag-count="3"
                 popup-class-name="stress-select-dropdown stress-req-dropdown"
                 :not-found-content="choicesLoading ? '加载中…' : '该项目下暂无接口'"
+              >
+                <a-select-option
+                  v-for="item in requestSelectOptions"
+                  :key="item.value"
+                  :value="item.value"
+                  :label="item.label"
+                >
+                  <div class="req-option">
+                    <span class="req-option-main">
+                      <span class="method-tag method-mini" :class="`method-${item.method}`">{{ item.method }}</span>
+                      <span class="req-option-name">{{ item.name }}</span>
+                    </span>
+                    <span class="req-option-url mono">{{ item.url }}</span>
+                  </div>
+                </a-select-option>
+              </a-select>
+              <a-select
+                v-else
+                :value="targetRequestId ?? undefined"
+                :loading="choicesLoading"
+                placeholder="选择一个接口压测"
+                show-search
+                option-filter-prop="label"
+                option-label-prop="label"
+                popup-class-name="stress-select-dropdown stress-req-dropdown"
+                :not-found-content="choicesLoading ? '加载中…' : '该项目下暂无接口'"
+                @change="setSingleTarget"
               >
                 <a-select-option
                   v-for="item in requestSelectOptions"
@@ -2342,7 +2563,8 @@ function backToRequest() {
                     :value="requestWeight(item.id)"
                     :min="0"
                     :max="1000"
-                    :precision="0"
+                    :step="0.1"
+                    :precision="2"
                     placeholder="平均"
                     @change="(value: number | string | null) => setRequestWeight(item.id, value)"
                   />
@@ -2995,6 +3217,38 @@ function backToRequest() {
   white-space: nowrap;
 }
 
+/* 多接口：主目标后的接口总数与完整清单，避免只看到第一个接口 */
+.target-count {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--fm-primary);
+  background: var(--fm-primary-soft);
+  border-radius: var(--fm-radius-pill);
+  padding: 1px 7px;
+}
+
+.target-multi {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--fm-muted);
+  min-width: 0;
+}
+
+.target-multi-label {
+  flex: none;
+  color: var(--fm-primary);
+  font-weight: 600;
+}
+
+.target-multi-names {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .target-url {
   margin-top: 8px;
   font-size: 11px;
@@ -3386,6 +3640,11 @@ function backToRequest() {
   text-align: center;
   font-size: 10px;
   color: var(--fm-muted);
+}
+
+/* 多接口压测的启动提示，与普通离开说明区分 */
+.leave-hint.multi-hint {
+  color: var(--fm-primary);
 }
 
 /* ---------- 实时面板 ---------- */
@@ -3816,6 +4075,11 @@ function backToRequest() {
   letter-spacing: 0.4px;
   color: var(--fm-muted);
   text-transform: uppercase;
+}
+
+/* 单 / 多接口模式切换：靠右，不影响标题与步骤序号 */
+.section-title .mode-switch {
+  margin-left: auto;
 }
 
 .step {

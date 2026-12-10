@@ -44,8 +44,9 @@ pub const CLOCK_DROP_UNCERTAINTY_MS: f64 = 200.0;
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 /// 单节点池切片上限（12.5）：超出直接拒绝并提示缩小池条目或增加节点
 pub const MAX_POOL_SLICE_BYTES: usize = 64 * 1024 * 1024;
-/// 从节点接收 Prepare 的上限：池切片上限 + 配置/环境变量的常规余量
-pub const MAX_PREPARE_BYTES: usize = MAX_POOL_SLICE_BYTES + MAX_MESSAGE_BYTES;
+/// 从节点接收 Prepare 的上限：池切片上限 + base64 加密膨胀 + 配置/环境变量的常规余量
+pub const MAX_PREPARE_BYTES: usize =
+    MAX_POOL_SLICE_BYTES + MAX_POOL_SLICE_BYTES / 3 + MAX_MESSAGE_BYTES;
 /// 一期单任务最多从节点数，避免主节点被大量连接拖垮
 pub const MAX_NODES: usize = 16;
 /// 已完成集群快照保留上限：最多保留最近 20 个任务
@@ -149,6 +150,9 @@ pub struct HelloPayload {
     /// 是否支持池自定义列 / 自动注入（v20）；旧节点缺省 false
     #[serde(default)]
     pub pool_columns: bool,
+    /// 是否支持加密池切片（池条目含 token 明文）；旧节点缺省 false，主节点退回明文下发
+    #[serde(default)]
+    pub pool_crypto: bool,
     /// 是否支持运行期时钟复测；旧节点缺省 false，主节点不会在施压中打扰它
     #[serde(default)]
     pub clock_recheck: bool,
@@ -258,6 +262,9 @@ pub struct PreparePayload {
     /// 主节点加密下发的环境变量包（含主节点独有变量与 secret 明文）
     #[serde(default)]
     pub env_bundle: Option<EnvBundle>,
+    /// 主节点加密下发的池切片：新节点支持时使用，`pool_slices` 同时为空
+    #[serde(default)]
+    pub pool_bundle: Option<EnvBundle>,
     /// 本节点负责的全局 VU 起始编号（池按 VU 固定身份时使用）
     #[serde(default)]
     pub vu_start: u32,
@@ -304,6 +311,9 @@ pub struct PoolSlice {
     pub kind: String,
     /// 本节点负责的条目
     pub items: Vec<PoolItem>,
+    /// 池全局条目数：切片只是其中一部分，报告容量按它展示；旧主节点缺省 0
+    #[serde(default)]
+    pub total_items: usize,
     /// 池内全局起始下标
     pub start_index: usize,
     /// 池列定义（v20）：顺序与用户定义一致；旧主节点缺省为空
@@ -528,6 +538,9 @@ pub struct DonePayload {
     /// 本节点的 URL 统计是否完整；旧节点缺省为 false，主节点据此标记不完整
     #[serde(default)]
     pub url_stats_complete: bool,
+    /// 本节点按接口的累计统计；旧节点为空，主节点据此标记接口汇总不完整
+    #[serde(default)]
+    pub interface_stats: Vec<crate::models::InterfaceStat>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -675,6 +688,9 @@ pub struct ClusterNodeInfo {
     /// 从节点是否支持池自定义列 / 自动注入（v20）
     #[serde(default)]
     pub pool_columns: bool,
+    /// 从节点是否支持加密池切片；false 时池数据仍以明文下发
+    #[serde(default)]
+    pub pool_crypto: bool,
     /// 是否提供加密公钥：旧节点为 false 时只能读取本机同名环境
     #[serde(default)]
     pub env_bundle: bool,
@@ -1045,6 +1061,7 @@ mod tests {
             pools: Vec::new(),
             url_stats: Vec::new(),
             url_stats_complete: true,
+            interface_stats: Vec::new(),
         };
         let text = serde_json::to_string(&payload).unwrap();
         let back: DonePayload = serde_json::from_str(&text).unwrap();

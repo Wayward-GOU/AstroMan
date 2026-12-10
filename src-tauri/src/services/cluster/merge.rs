@@ -52,6 +52,8 @@ pub(crate) struct MergeRequest {
     pub request_id: Option<i64>,
     pub run_group_id: Option<i64>,
     pub total_concurrent: u32,
+    /// 每节点目标 QPS：集群下每个节点各自生效，报告按节点数合计
+    pub node_target_rps: f64,
     /// 任务级时间兜底：所有节点都没有 done 时使用
     pub started_at: i64,
     pub finished_at: i64,
@@ -144,6 +146,9 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
     // 接口曲线：同秒同接口的 QPS / 计数相加
     let mut interface_seconds: BTreeMap<(u64, u32), (f64, u64, u64, u64)> = BTreeMap::new();
     let mut interface_samples_complete = true;
+    // 接口累计统计：按配置下标相加；旧节点 / 失联节点没有终态统计时标记不完整
+    let mut interface_stats: BTreeMap<u32, crate::models::InterfaceStat> = BTreeMap::new();
+    let mut interface_stats_complete = true;
 
     let mut total = 0u64;
     let mut success = 0u64;
@@ -168,6 +173,15 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
     let mut ended: Option<i64> = None;
     let mut node_meta: Vec<ClusterReportNode> = Vec::with_capacity(request.nodes.len());
     let mut node_requests: Vec<(String, u64)> = Vec::with_capacity(request.nodes.len());
+    // 限速按节点各自生效：报告用「每节点目标 × 参与节点数」作为集群合计目标，
+    // 这样达成率与趋势图参考线都对应全局 QPS
+    let limit_nodes = request
+        .nodes
+        .iter()
+        .filter(|node| node.concurrent > 0)
+        .count()
+        .max(1);
+    let total_target_rps = request.node_target_rps * limit_nodes as f64;
 
     for node in &request.nodes {
         // 时钟误差过大时，每秒采样落在错误的时间轴上，只能丢弃曲线数据
@@ -260,6 +274,23 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             if !done.url_stats_complete {
                 url_stats_complete = false;
             }
+            // 接口累计统计：同下标相加，最长耗时取最大值
+            for stat in &done.interface_stats {
+                let entry = interface_stats.entry(stat.index).or_insert_with(|| {
+                    crate::models::InterfaceStat {
+                        index: stat.index,
+                        ..Default::default()
+                    }
+                });
+                entry.requests += stat.requests;
+                entry.success_count += stat.success_count;
+                entry.error_count += stat.error_count;
+                entry.sum_ms += stat.sum_ms;
+                entry.max_ms = entry.max_ms.max(stat.max_ms);
+            }
+            if done.total > 0 && done.interface_stats.is_empty() {
+                interface_stats_complete = false;
+            }
             cpu_peak = cpu_peak.max(done.cpu_peak);
             mem_peak = mem_peak.max(done.mem_peak_mb);
             stopped |= done.stopped;
@@ -282,18 +313,36 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
                 };
                 bytes += sample.bytes;
                 sum_ttfb += sample.sum_ttfb_ms;
+                // 失联节点没有终态统计：用每秒增量补出请求量与平均耗时（最长耗时缺失）
+                for iface in &sample.interfaces {
+                    let count = iface.success_count + iface.error_count;
+                    if count == 0 {
+                        continue;
+                    }
+                    let entry = interface_stats.entry(iface.index).or_insert_with(|| {
+                        crate::models::InterfaceStat {
+                            index: iface.index,
+                            ..Default::default()
+                        }
+                    });
+                    entry.requests += count;
+                    entry.success_count += iface.success_count;
+                    entry.error_count += iface.error_count;
+                    entry.sum_ms += iface.avg_rt * count as f64;
+                }
                 for (ms, count) in &sample.latency_buckets {
                     *latency.entry(*ms).or_insert(0) += *count;
                 }
             }
             sum_rt += node_total;
-            // 失联节点只有每秒采样，没有 done 里的 URL 统计
+            // 失联节点只有每秒采样，没有 done 里的 URL 统计与接口终态统计
             if node
                 .samples
                 .iter()
                 .any(|sample| sample.success_count + sample.error_count > 0)
             {
                 url_stats_complete = false;
+                interface_stats_complete = false;
             }
         }
 
@@ -465,7 +514,7 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
         bytes_total: bytes as i64,
         max_qps,
         avg_qps: total as f64 / elapsed_sec,
-        target_rps: 0.0,
+        target_rps: total_target_rps,
         error_rate: if total > 0 {
             errors as f64 / total as f64 * 100.0
         } else {
@@ -509,11 +558,18 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
     };
 
     let url_stats = clamp_url_rows(url_rows, &mut url_stats_complete);
+    let interface_stats: Vec<crate::models::InterfaceStat> =
+        interface_stats.into_values().collect();
 
     let mut config: serde_json::Value =
         serde_json::from_str(&request.config_snapshot).unwrap_or_else(|_| json!({}));
     if let Some(map) = config.as_object_mut() {
         map.insert("mode".to_string(), json!("cluster"));
+        // 限速口径：每节点各自生效；报告中 targetRps 保留每节点值，另给合计与节点数
+        map.insert("targetRps".to_string(), json!(request.node_target_rps));
+        map.insert("targetRpsScope".to_string(), json!("per_node"));
+        map.insert("targetRpsNodes".to_string(), json!(limit_nodes));
+        map.insert("targetRpsTotal".to_string(), json!(total_target_rps));
         // 池统计：合并所有节点回传的计数；旧节点没有回传时保留主节点快照并标注范围
         let pools = merged_pools(&request.nodes);
         if !pools.is_empty() {
@@ -543,6 +599,14 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             metrics.insert(
                 "interfaceSamplesComplete".to_string(),
                 json!(interface_samples_complete),
+            );
+            metrics.insert(
+                "interfaceStats".to_string(),
+                serde_json::to_value(&interface_stats).unwrap_or_default(),
+            );
+            metrics.insert(
+                "interfaceStatsComplete".to_string(),
+                json!(interface_stats_complete),
             );
         }
     }
@@ -794,6 +858,7 @@ pub(crate) fn done_from_outcome(outcome: &EngineOutcome) -> DonePayload {
             .unwrap_or_default(),
         url_stats: outcome.url_stats.clone(),
         url_stats_complete: outcome.url_stats_complete,
+        interface_stats: outcome.interface_stats.clone(),
     }
 }
 
@@ -1261,6 +1326,7 @@ mod tests {
             pools: Vec::new(),
             url_stats: Vec::new(),
             url_stats_complete: false,
+            interface_stats: Vec::new(),
         }
     }
 
@@ -1287,6 +1353,7 @@ mod tests {
             request_id: None,
             run_group_id: None,
             total_concurrent: 16,
+            node_target_rps: 0.0,
             started_at: 1_000,
             finished_at: 11_000,
             incomplete: false,
@@ -1378,6 +1445,60 @@ mod tests {
 
         let config: serde_json::Value = serde_json::from_str(&merged.config_snapshot).unwrap();
         assert_eq!(config["metrics"]["interfaceSamplesComplete"], true);
+    }
+
+    #[test]
+    fn merge_sums_interface_stats_and_marks_old_node_incomplete() {
+        let mut left = done(30, vec![(10, 30)]);
+        left.interface_stats = vec![
+            crate::models::InterfaceStat {
+                index: 0,
+                requests: 10,
+                success_count: 10,
+                error_count: 0,
+                sum_ms: 200.0,
+                max_ms: 40.0,
+            },
+            crate::models::InterfaceStat {
+                index: 1,
+                requests: 20,
+                success_count: 20,
+                error_count: 0,
+                sum_ms: 500.0,
+                max_ms: 80.0,
+            },
+        ];
+        let mut right = done(10, vec![(10, 10)]);
+        right.interface_stats = vec![crate::models::InterfaceStat {
+            index: 0,
+            requests: 10,
+            success_count: 8,
+            error_count: 2,
+            sum_ms: 300.0,
+            max_ms: 60.0,
+        }];
+        let merged = merge(request(vec![
+            node("a", vec![], Some(left)),
+            node("b", vec![], Some(right)),
+        ]));
+        let config: serde_json::Value = serde_json::from_str(&merged.config_snapshot).unwrap();
+        let stats = config["metrics"]["interfaceStats"].as_array().unwrap();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0]["index"], 0);
+        assert_eq!(stats[0]["requests"], 20);
+        assert_eq!(stats[0]["successCount"], 18);
+        assert_eq!(stats[0]["errorCount"], 2);
+        assert_eq!(stats[0]["sumMs"], 500.0);
+        // 最长耗时取最大值，不求和
+        assert_eq!(stats[0]["maxMs"], 60.0);
+        assert_eq!(stats[1]["requests"], 20);
+        assert_eq!(config["metrics"]["interfaceStatsComplete"], true);
+
+        // 旧节点 done 没有 interfaceStats：必须标记不完整
+        let old = done(10, vec![(10, 10)]);
+        let merged = merge(request(vec![node("old", vec![], Some(old))]));
+        let config: serde_json::Value = serde_json::from_str(&merged.config_snapshot).unwrap();
+        assert_eq!(config["metrics"]["interfaceStatsComplete"], false);
     }
 
     #[test]
@@ -1714,6 +1835,7 @@ mod tests {
             url_stats: Vec::new(),
             url_stats_complete: false,
             interface_samples: Vec::new(),
+            interface_stats: Vec::new(),
             message: None,
         };
         let payload = done_from_outcome(&outcome);
@@ -1805,6 +1927,26 @@ mod tests {
         assert_eq!(pool["nodeScope"], "cluster");
         assert_eq!(pool["byNode"].as_array().unwrap().len(), 2);
         assert_eq!(pool["perItem"][0]["requests"], 15);
+    }
+
+    /// 限速按节点各自生效：报告目标是每节点值 × 节点数，并标注每节点口径
+    #[test]
+    fn merge_scales_node_target_rps_to_cluster_total() {
+        let mut input = request(vec![
+            node("master", vec![], Some(done(100, vec![(10, 100)]))),
+            node("slave-a", vec![], Some(done(100, vec![(10, 100)]))),
+            node("slave-b", vec![], Some(done(100, vec![(10, 100)]))),
+        ]);
+        input.node_target_rps = 5000.0;
+        input.config_snapshot = json!({ "targetRps": 5000 }).to_string();
+        let merged = merge(input);
+        // 3 个节点各自 5000，集群合计目标 15000
+        assert_eq!(merged.report.target_rps, 15_000.0);
+        let config: serde_json::Value = serde_json::from_str(&merged.config_snapshot).unwrap();
+        assert_eq!(config["targetRps"], 5000.0);
+        assert_eq!(config["targetRpsScope"], "per_node");
+        assert_eq!(config["targetRpsNodes"], 3);
+        assert_eq!(config["targetRpsTotal"], 15_000.0);
     }
 }
 

@@ -245,10 +245,33 @@ function requestUrlKey(method: string, url: string): string {
   return `${(method || '').toUpperCase()} ${path}`
 }
 
-/** 多接口报告：把 URL 统计按接口名称归并，回答「每个接口各跑得怎么样」 */
+/** 多接口报告：优先用引擎按接口下标的累计统计，避免同路径不同查询串被 URL 统计混在一起 */
 const requestSummaries = computed(() => {
   const targets = config.value?.requests ?? []
   if (targets.length < 2) return []
+  const stats = config.value?.metrics?.interfaceStats
+  if (stats?.length) {
+    return targets.map((target, index) => {
+      const stat = stats.find((item) => item.index === index)
+      const requests = stat?.requests ?? 0
+      const success = stat?.successCount ?? 0
+      const errors = stat?.errorCount ?? 0
+      return {
+        name: target.name || target.url || '未命名接口',
+        method: target.method ?? '',
+        url: target.url ?? target.urlTemplate ?? '',
+        weight: target.weight ?? 0,
+        requests,
+        success,
+        errors,
+        successRate: requests > 0 ? (success / requests) * 100 : 0,
+        avgMs: requests > 0 ? (stat?.sumMs ?? 0) / requests : 0,
+        maxMs: stat?.maxMs ?? 0,
+        estimated: false,
+      }
+    })
+  }
+  // 旧报告没有接口终态统计：退回按 URL 归并（同路径不同查询串会合并，仅供参考）
   return targets.map((target) => {
     const key = requestUrlKey(target.method ?? '', target.url ?? '')
     const rows = urlStats.value.filter(
@@ -270,9 +293,14 @@ const requestSummaries = computed(() => {
       successRate: requests > 0 ? (success / requests) * 100 : 0,
       avgMs: requests > 0 ? sumMs / requests : 0,
       maxMs,
+      estimated: true,
     }
   })
 })
+/** 接口终态统计是否覆盖所有节点；旧节点或失联节点会导致不一致 */
+const interfaceStatsComplete = computed(
+  () => config.value?.metrics?.interfaceStatsComplete !== false,
+)
 
 function urlSuccessRate(row: UrlStat) {
   return row.requests > 0 ? (row.successCount / row.requests) * 100 : 0
@@ -660,7 +688,13 @@ const statsRows = computed(() => {
     { label: '单并发 QPS', value: fmtNum(qps.value?.perConcurrent, 2) },
     ...(qps.value?.target
       ? [
-          { label: '目标 QPS', value: fmtNum(qps.value.target) },
+          {
+            label: '目标 QPS',
+            value:
+              config.value?.targetRpsScope === 'per_node'
+                ? `${fmtNum(qps.value.target)}（每节点 ${fmtNum(config.value.targetRps, 0)} × ${config.value.targetRpsNodes ?? 1}）`
+                : fmtNum(qps.value.target),
+          },
           { label: '目标达成率', value: `${fmtNum(qps.value.attainment, 1)}%` },
         ]
       : []),
@@ -823,7 +857,8 @@ const interfaceTargets = computed(() => {
   if (targets.length < 2 || !points.length) return []
   return targets.map((target, index) => ({
     index,
-    label: target.name || target.url || `接口 ${index + 1}`,
+    // 带序号：接口可能重名，下拉与导出保持同一标识
+    label: `#${index + 1} ${target.name || target.url || '未命名接口'}`,
   }))
 })
 /** -1 表示全部接口汇总（等同全局 QPS） */
@@ -2342,7 +2377,15 @@ function remove() {
             </div>
             <div class="config-item">
               <span class="c-label">目标 QPS</span>
-              <span class="c-value mono">{{ config.targetRps ? fmtNum(config.targetRps, 0) : '不限速' }}</span>
+              <span class="c-value mono">
+                {{
+                  config.targetRps
+                    ? config.targetRpsScope === 'per_node'
+                      ? `${fmtNum(config.targetRps, 0)} / 节点 × ${config.targetRpsNodes ?? 1} = ${fmtNum(config.targetRpsTotal ?? config.targetRps, 0)}`
+                      : fmtNum(config.targetRps, 0)
+                    : '不限速'
+                }}
+              </span>
             </div>
             <div class="config-item">
               <span class="c-label">环境</span>
@@ -2633,7 +2676,13 @@ function remove() {
             <div>
               <h2 class="section-title">按接口汇总</h2>
               <div class="section-desc">
-                本次压测共 {{ requestSummaries.length }} 个接口，共享同一 Token / 参数池；整体 KPI 为全接口合并口径。
+                本次压测共 {{ requestSummaries.length }} 个接口，共享同一 Token / 参数池；按权重分摊请求，整体 KPI 为全接口合并口径。
+                <template v-if="requestSummaries.some((row) => row.estimated)">
+                  旧报告缺少接口终态统计，下表按 URL 归并，仅作参考。
+                </template>
+                <template v-else-if="!interfaceStatsComplete">
+                  部分节点未上报接口终态统计（旧版本或失联），请求数与耗时可能偏低。
+                </template>
               </div>
             </div>
           </div>

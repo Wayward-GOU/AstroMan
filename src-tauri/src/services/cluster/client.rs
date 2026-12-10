@@ -1211,13 +1211,14 @@ fn prepare_local(
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty());
-    // 本地同名环境只作为兜底：主节点 EnvBundle 才是权威来源
+    // 本地同名环境只作为兜底：主节点 EnvBundle 才是权威来源，
+    // 从节点没有同名环境时不应直接失败，继续用主节点下发值
     let env_id = match env_name {
         Some(name) => {
             let conn = pool
                 .get()
                 .map_err(|error| prepare_failure(format!("节点本地数据库不可用：{error}")))?;
-            Some(query_env_id(&conn, name)?)
+            find_env_id(&conn, name)?
         }
         None => None,
     };
@@ -1368,21 +1369,16 @@ fn prepare_local(
     })
 }
 
-fn query_env_id(conn: &rusqlite::Connection, name: &str) -> Result<i64, PrepareFailure> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM environments WHERE name = ?1
-             ORDER BY is_active DESC, id ASC LIMIT 1",
-            params![name],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| prepare_failure(format!("查询本地环境失败：{error}")))?;
-    found.ok_or_else(|| {
-        prepare_failure(format!(
-            "本机未找到环境「{name}」，请在各节点创建同名环境并补全变量"
-        ))
-    })
+/// 查找本机同名环境；不存在时返回 None，由主节点 EnvBundle 兜底
+fn find_env_id(conn: &rusqlite::Connection, name: &str) -> Result<Option<i64>, PrepareFailure> {
+    conn.query_row(
+        "SELECT id FROM environments WHERE name = ?1
+         ORDER BY is_active DESC, id ASC LIMIT 1",
+        params![name],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|error| prepare_failure(format!("查询本地环境失败：{error}")))
 }
 
 /// 从节点资源采样：每秒跟随采样上报，主节点据此展示资源曲线并写入报告

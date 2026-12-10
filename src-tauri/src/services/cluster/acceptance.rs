@@ -651,10 +651,9 @@ async fn env_bundle_fills_slave_missing_vars() {
     let master = MockNode::new("env-master");
     let slave = MockNode::new("env-slave");
 
-    // 主节点环境齐全；从节点同名环境缺少 token：
-    // v1.1.2 起主节点会把环境加密下发（EnvBundle），从节点不再因此失败
+    // 主节点环境齐全；从节点完全没有同名环境：
+    // 主节点会把环境加密下发（EnvBundle），从节点不应再因本地缺环境而失败
     let master_env = create_env(&master, "prod", &[("token", "abc")]);
-    create_env(&slave, "prod", &[]);
 
     let mut config: StressConfig = serde_json::from_value(serde_json::json!({
         "name": "W6 缺变量",

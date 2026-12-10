@@ -390,6 +390,8 @@ fn build_load_generators(
         } else {
             None
         },
+        host_cpu_avg: None,
+        ingress_avg_kbps: None,
     }]
 }
 

@@ -286,6 +286,14 @@ export interface InviteNotice {
   receivedAt: number
 }
 
+/** 从节点展示用的接口摘要（不含请求体与密钥） */
+export interface SlaveRequestInfo {
+  name: string
+  method: string
+  url: string
+  weight: number
+}
+
 /** 从节点会话快照 */
 export interface ClusterSlaveSnapshot {
   /** idle / connecting / pending / preparing / ready / running / done / lost / left / rejected */
@@ -296,6 +304,8 @@ export interface ClusterSlaveSnapshot {
   planName?: string | null
   target?: string | null
   method?: string | null
+  /** 本次任务的全部接口（多接口压测时从节点也能看到完整计划） */
+  requests?: SlaveRequestInfo[]
   concurrent: number
   startAtMs?: number | null
   elapsedSec: number
@@ -587,4 +597,8 @@ export interface ClusterReportNode {
   tps?: number | null
   /** 出站带宽平均（KB/s） */
   egressAvgKbps?: number | null
+  /** 整机 CPU 平均使用率（%） */
+  hostCpuAvg?: number | null
+  /** 入站带宽平均（KB/s） */
+  ingressAvgKbps?: number | null
 }

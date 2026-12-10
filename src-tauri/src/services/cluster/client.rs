@@ -26,9 +26,9 @@ use super::protocol::{
     AbortPayload, ClusterMessage, ClusterSlaveSnapshot, DonePayload, EngineStats, EnvBundle,
     ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload, HelloRejectedPayload,
     HostSample, PingPayload, PongPayload, PoolRefreshRequestPayload, PoolRefreshResultPayload,
-    PreflightPayload, PrepareAckPayload, PreparePayload, StartPayload, TimeAckPayload,
-    TimeProbePayload, DEFAULT_PORT, ENV_BUNDLE_VERSION, HEARTBEAT_MISSES, HEARTBEAT_SEC,
-    MAX_PREPARE_BYTES, PROTOCOL_VERSION,
+    PreflightPayload, PrepareAckPayload, PreparePayload, SlaveRequestInfo, StartPayload,
+    TimeAckPayload, TimeProbePayload, DEFAULT_PORT, ENV_BUNDLE_VERSION, HEARTBEAT_MISSES,
+    HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
 };
 use super::server::local_node_name;
 use crate::commands::stress::{
@@ -165,6 +165,8 @@ struct SlaveState {
     plan_name: Option<String>,
     target: Option<String>,
     method: Option<String>,
+    /// 本次任务的全部接口摘要，供从节点页面展示完整压测计划
+    requests: Vec<SlaveRequestInfo>,
     concurrent: u32,
     start_at_ms: Option<i64>,
     elapsed_sec: u64,
@@ -225,6 +227,7 @@ impl SlaveState {
             plan_name: None,
             target: None,
             method: None,
+            requests: Vec::new(),
             concurrent: 0,
             start_at_ms: None,
             elapsed_sec: 0,
@@ -299,6 +302,7 @@ impl SlaveState {
             plan_name: self.plan_name.clone(),
             target: self.target.clone(),
             method: self.method.clone(),
+            requests: self.requests.clone(),
             concurrent: self.concurrent,
             start_at_ms: self.start_at_ms,
             elapsed_sec,
@@ -903,6 +907,68 @@ async fn run_slave(
                             guard.total_concurrent = payload.total_concurrent;
                             guard.error = None;
                             guard.missing_vars.clear();
+                            // 多接口：把完整接口清单带到从节点页面，避免只看到第一个接口
+                            let raw_requests = payload
+                                .config
+                                .get("requests")
+                                .and_then(|value| value.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            guard.requests = raw_requests
+                                .iter()
+                                .map(|item| {
+                                    let url = item
+                                        .get("url")
+                                        .and_then(|value| value.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let name = item
+                                        .get("name")
+                                        .and_then(|value| value.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    SlaveRequestInfo {
+                                        name: if name.is_empty() { url.clone() } else { name },
+                                        method: item
+                                            .get("method")
+                                            .and_then(|value| value.as_str())
+                                            .unwrap_or("GET")
+                                            .to_string(),
+                                        url,
+                                        weight: item
+                                            .get("weight")
+                                            .and_then(|value| value.as_f64())
+                                            .unwrap_or(0.0),
+                                    }
+                                })
+                                .collect();
+                            if guard.requests.is_empty() {
+                                let url = payload
+                                    .config
+                                    .get("url")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let name = payload
+                                    .config
+                                    .get("name")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                guard.requests.push(SlaveRequestInfo {
+                                    name: if name.is_empty() { url.clone() } else { name },
+                                    method: payload
+                                        .config
+                                        .get("method")
+                                        .and_then(|value| value.as_str())
+                                        .unwrap_or("GET")
+                                        .to_string(),
+                                    url,
+                                    weight: 1.0,
+                                });
+                            }
                         }
                         emit_state(app.as_ref(), &state);
                         // 主节点支持时建立刷新中继：token 刷新统一走主节点单飞

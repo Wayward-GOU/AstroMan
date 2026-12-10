@@ -398,6 +398,8 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             avg_rt_ms,
             tps,
             egress_avg_kbps,
+            host_cpu_avg: host_average(node, |host| host.host_cpu_percent),
+            ingress_avg_kbps: host_average(node, |host| host.net_rx_kbps),
         });
         node_requests.push((
             node.name.clone(),
@@ -941,6 +943,22 @@ fn host_peak(node: &MergeNode, pick: impl Fn(&HostSample) -> f64) -> f64 {
         .filter_map(|sample| sample.host.as_ref())
         .map(pick)
         .fold(0.0, f64::max)
+}
+
+/// 节点资源均值：按有上报的每秒采样求平均；旧节点没有 host 数据时返回 None
+fn host_average(node: &MergeNode, pick: impl Fn(&HostSample) -> f64) -> Option<f64> {
+    let values: Vec<f64> = node
+        .samples
+        .iter()
+        .filter_map(|sample| sample.host.as_ref())
+        .map(pick)
+        .filter(|value| value.is_finite())
+        .collect();
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.iter().sum::<f64>() / values.len() as f64)
+    }
 }
 
 /// 采集健康度快照：报告只关心「是否完整」，实时态由主节点会话维护

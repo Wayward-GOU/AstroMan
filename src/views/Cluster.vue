@@ -2874,6 +2874,25 @@ onBeforeUnmount(() => {
                       <span>目标</span>
                       <b class="mono">{{ slave.method || '—' }} {{ slave.target || '' }}</b>
                     </div>
+                    <div v-if="slave.requests?.length" class="kv wide">
+                      <span>接口</span>
+                      <b>
+                        {{ slave.requests.length }} 个
+                        <template v-if="slave.requests.length > 1">· 多接口压测</template>
+                      </b>
+                    </div>
+                  </div>
+                  <div v-if="(slave.requests?.length ?? 0) > 1" class="slave-plan-list">
+                    <div
+                      v-for="(item, index) in slave.requests"
+                      :key="`${index}-${item.url}`"
+                      class="slave-plan-item"
+                    >
+                      <span class="mono slave-plan-index">#{{ index + 1 }}</span>
+                      <span class="mono slave-plan-method">{{ item.method || '—' }}</span>
+                      <span class="slave-plan-name">{{ item.name || item.url }}</span>
+                      <span class="mono slave-plan-url">{{ item.url }}</span>
+                    </div>
                   </div>
                   <div v-if="slave.missingVars.length" class="notice warn">
                     <span class="nt">变量</span>
@@ -4277,6 +4296,49 @@ onBeforeUnmount(() => {
 
 .kv.wide {
   grid-column: 1 / -1;
+}
+
+.slave-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
+  background: var(--fm-bg-soft);
+}
+
+.slave-plan-item {
+  display: grid;
+  grid-template-columns: 32px 48px minmax(120px, 180px) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  font-size: 11.5px;
+  color: var(--fm-text);
+}
+
+.slave-plan-index,
+.slave-plan-method {
+  color: var(--fm-muted);
+  font-size: 10.5px;
+}
+
+.slave-plan-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slave-plan-url {
+  color: var(--fm-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (max-width: 760px) {

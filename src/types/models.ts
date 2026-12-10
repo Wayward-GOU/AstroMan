@@ -1421,6 +1421,10 @@ export interface PoolReportStat {
   requests: number
   refreshed: number
   invalid: number
+  /** 401 / 403 次数（refreshOn401 命中） */
+  unauthorized?: number
+  /** 冷却中的条目数 */
+  cooling?: number
   exhausted?: boolean
   /** 集群报告的统计范围：cluster 全部节点 / master 仅主节点 / 缺省为本机 */
   nodeScope?: string

@@ -368,21 +368,12 @@ interface BarRow {
   value: number
 }
 
-/** 左侧 URL 标签折行：超过一行可容纳的长度时按 / 断开，保证完整路径可读 */
-function wrapUrl(url: string, maxChars: number): string[] {
-  if (url.length <= maxChars) return [url]
-  const half = Math.ceil(url.length / 2)
-  const slash = url.lastIndexOf('/', half)
-  const cut = slash > half * 0.6 ? slash + 1 : half
-  return [url.slice(0, cut), url.slice(cut)]
-}
-
-/** 横向柱状图：复刻「耗时Top10」；接口全路径作为左侧类目标签，避免被截断 */
+/** 横向柱状图：复刻「耗时Top10」；接口全路径单行展示，完整地址放 title */
 function barChartSvg(rows: BarRow[]): string {
-  const W = 660
-  const H = 360
-  const L = 330
-  const R = 46
+  const W = 700
+  const H = 400
+  const L = 430
+  const R = 40
   const T = 58
   const B = 44
   const pw = W - L - R
@@ -405,24 +396,16 @@ function barChartSvg(rows: BarRow[]): string {
       const centerY = T + band * index + band / 2
       const y = centerY - barHeight / 2
       const width = Math.max(1, (row.value / maxValue) * pw)
-      const lines = wrapUrl(row.label, 46)
-      const labels = lines
-        .map(
-          (line, lineIndex) =>
-            `<text x="${L - 8}" y="${
-              centerY + (lineIndex - (lines.length - 1) / 2) * 13 + 4.2
-            }" text-anchor="end" fill="#606266" font-size="12">${
-              lineIndex === 0 ? `<title>${esc(row.label)}</title>` : ''
-            }${esc(line)}</text>`,
-        )
-        .join('')
+      const labels = `<text x="${L - 8}" y="${centerY + 3.2}" text-anchor="end" fill="#606266" font-size="9"><title>${esc(
+        row.label,
+      )}</title>${esc(row.label)}</text>`
       const valueOutside = width < 56
       const valueX = valueOutside ? L + width + 6 : L + width - 6
       const valueAnchor = valueOutside ? 'start' : 'end'
       const valueColor = valueOutside ? '#606266' : '#ffffff'
       return `${labels}
 <rect x="${L}" y="${y}" width="${width}" height="${barHeight}" fill="${WALDEN[0]}"/>
-<text x="${valueX}" y="${centerY}" text-anchor="${valueAnchor}" dominant-baseline="middle" fill="${valueColor}" font-size="10">${row.value.toFixed(
+<text x="${valueX}" y="${centerY}" text-anchor="${valueAnchor}" dominant-baseline="middle" fill="${valueColor}" font-size="9">${row.value.toFixed(
         4,
       )}</text>`
     })

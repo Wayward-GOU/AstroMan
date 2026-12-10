@@ -804,7 +804,8 @@ pub struct VarAuditItem {
     pub name: String,
     /// user / secret / os / pool
     pub kind: String,
-    /// 主节点环境里是否有值（os / pool 不参与环境下发，固定 false）
+    /// 主节点侧是否可用：普通变量 / 密钥看环境，系统变量看白名单与本机值，
+    /// 池变量看池是否存在且有启用条目
     pub master_has_value: bool,
     /// 取值来源：env / pool / os / none
     pub source: String,
@@ -839,6 +840,20 @@ pub struct VarAuditNode {
     pub status: String,
 }
 
+/// 从节点展示用的接口摘要：只含名称 / 方法 / 地址 / 权重，不含请求体与密钥
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlaveRequestInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub weight: f64,
+}
+
 /// 从节点会话快照
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -851,7 +866,13 @@ pub struct ClusterSlaveSnapshot {
     pub plan_name: Option<String>,
     pub target: Option<String>,
     pub method: Option<String>,
+    /// 本次任务的全部接口（多接口压测时让从节点也能看到完整计划）
+    #[serde(default)]
+    pub requests: Vec<SlaveRequestInfo>,
     pub concurrent: u32,
+    /// 集群总并发（主节点下发的全局值），从节点页面用来对照自己的份额
+    #[serde(default)]
+    pub total_concurrent: u32,
     pub start_at_ms: Option<i64>,
     pub elapsed_sec: u64,
     pub qps: f64,
@@ -1005,6 +1026,12 @@ pub struct ClusterReportNode {
     /// 出站带宽平均：发送字节 / 施压时长 / 1024（KB/s）
     #[serde(default)]
     pub egress_avg_kbps: Option<f64>,
+    /// 整机 CPU 平均使用率（%）：按每秒采样求均值
+    #[serde(default)]
+    pub host_cpu_avg: Option<f64>,
+    /// 入站带宽平均（KB/s）：按每秒网卡接收速率求均值
+    #[serde(default)]
+    pub ingress_avg_kbps: Option<f64>,
 }
 
 #[cfg(test)]

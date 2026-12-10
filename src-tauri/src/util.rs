@@ -201,6 +201,15 @@ fn resolve_expr(
         return format!("{{{{os:{name}}}}}");
     }
 
+    // {{pool:NAME}}：与 {{NAME}} 等价，值由数据池运行期注入
+    if let Some(pool_expr) = expr.strip_prefix("pool:") {
+        let name = pool_expr.trim();
+        if let Some(value) = vars.get(name) {
+            return value.clone();
+        }
+        return format!("{{{{pool:{name}}}}}");
+    }
+
     // {{faker:name}} / {{faker:int(1,100)}}：每次渲染重新取值（G-05）
     if let Some(faker_expr) = expr.strip_prefix("faker:") {
         if let Some(value) = crate::services::faker::runtime_value(faker_expr) {
@@ -792,6 +801,14 @@ mod tests {
             render("{{os:USER}}", &vars(&[("USER", "from-pool")])),
             "{{os:USER}}"
         );
+    }
+
+    #[test]
+    fn render_pool_prefix_reads_injected_var() {
+        let map = vars(&[("token", "pool-token")]);
+        assert_eq!(render("{{pool:token}}", &map), "pool-token");
+        // 池未注入时保留占位，交给预检点名缺失变量
+        assert_eq!(render("{{pool:missing}}", &map), "{{pool:missing}}");
     }
 
     #[test]

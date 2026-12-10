@@ -949,6 +949,8 @@ export interface StressConfig {
   params: KeyValueItem[]
   bodyType: string
   body?: string | null
+  /** 单接口认证配置：与多接口的 requests[].auth 同一套语义 */
+  auth?: RequestAuth | null
   envId?: number | null
   /** 集群变量策略：master_wins（默认）/ local_wins */
   varPolicy?: 'master_wins' | 'local_wins'
@@ -1421,6 +1423,10 @@ export interface PoolReportStat {
   requests: number
   refreshed: number
   invalid: number
+  /** 401 / 403 次数（refreshOn401 命中） */
+  unauthorized?: number
+  /** 冷却中的条目数 */
+  cooling?: number
   exhausted?: boolean
   /** 集群报告的统计范围：cluster 全部节点 / master 仅主节点 / 缺省为本机 */
   nodeScope?: string

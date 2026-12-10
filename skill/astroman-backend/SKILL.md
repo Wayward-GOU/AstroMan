@@ -193,10 +193,11 @@ note_file_links(note_id, file_id, created_at)   -- 联合主键 + ON DELETE CASC
 ## 分布式压测（`services/cluster/` + `commands/cluster.rs`）
 
 - 协议 `PROTOCOL_VERSION = 2`；主节点在 `server/`（`mod.rs` 会话与协议、`persist.rs` 落库、`pairing.rs` 配对、`tests.rs`），从节点 `client.rs`，载荷 `protocol.rs`，改动要这几处同步并更新 `src/types/cluster.ts`
-- 环境变量：`EnvBundle` 用 X25519 + HKDF-SHA256 + AES-256-GCM；从节点先读本机同名环境再 `merge_bundle_vars`，`master_wins` 主节点覆盖、`local_wins` 本机优先
+- 环境变量：`EnvBundle` 用 X25519 + HKDF-SHA256 + AES-256-GCM；只下发 `requiredVars` 引用的变量 / secret，接口 Cookie 按接口整理后同包下发；从节点先读本机同名环境再 `merge_bundle_vars`，`master_wins` 主节点覆盖、`local_wins` 本机优先；本机没有同名环境时不再失败
 - `{{os:NAME}}` 隔离：注入 OS 变量时双键写入——专用键 `__os__:NAME`（`util::os_var_key`）供 `{{os:NAME}}` 取值，裸名 `NAME` 继续供 `{{NAME}}` 按原优先级取值；`resolve_expr` 的 `os:` 分支**只读专用键且不回退裸名**，否则池里同名变量会污染系统值语义。改动点是主机 `prepare_stress_with_relay` 与从机 `prepare_local` 两处，打包 `EnvBundle` 的那处不用动
 - `requiredVars` 误报：`server/mod.rs::create_with` 生成后必须用 `pool_injected_names(bindings, columns_of)` 扣除池会注入的名字（`util` 里同一份算法），从机 `prepare_local` 再用 `payload.pool_slices.columns` 兜底；否则从机会把池列名当环境变量报「缺少变量」
-- 池切片：prepare 时主节点 `pool_slices_for` 读池并按全局 VU 切片，从节点只用 `config.pool_slices`；`per_vu` 不足时下发全量 + `startIndex`，`per_request` / `random` 按节点分片；单节点序列化上限 `MAX_POOL_SLICE_BYTES = 64 MB`
+- 池切片：prepare 时主节点 `load_pool_sources` 只读一次池，再用 `pool_slices_for` 按全局 VU 切片（`PoolSliceRequest` 聚合 VU 参数），从节点只用 `config.pool_slices`；`per_vu` 条目不足时只下发本节点窗口（长度 = min(并发, 条目数)，按 `vu_start % len` 对齐），`per_request` / `random` 按节点分片；单节点序列化上限 `MAX_POOL_SLICE_BYTES = 64 MB`
+- 目标预检：从节点 `preflight_target` 用应用 HTTP 客户端（沿用代理 / 客户端证书 / TLS 校验）先 HEAD 再 GET，任意 HTTP 响应即视为可达；`SETUP_TIMEOUT = 30s`，准备阶段不做 6s 心跳判死
 - 下发前校验：`ensure_pool_slice_size` 返回字节数（写入 `NodeState.pool_slice_bytes` 供前端展示），超限报 `E_POOL_SLICE_TOO_LARGE` 并指出最大来源池；`estimate_pool_bytes` 只做 COUNT / LENGTH 估算，不下发条目
 - 版本兼容：`NodeState.pool_columns` 来自 Hello；计划含非空 `column`（含 `*`）时必须让不支持的旧节点失败并列出节点名；`env_bundle` 能力位取决于是否收到公钥
 - Token 刷新：从节点 401 走 `PoolRefreshRequest / PoolRefreshResult`，主节点 `PoolRefreshCore` 按 `(pool, item_id)` 单飞；主节点本地引擎复用同一核心

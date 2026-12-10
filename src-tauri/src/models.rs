@@ -807,6 +807,10 @@ pub struct StressConfig {
     /// 集群模式由主节点切片下发；不参与序列化，避免 token 明文进入报告
     #[serde(default, skip_serializing)]
     pub pool_slices: Vec<crate::services::cluster::protocol::PoolSlice>,
+    /// 集群模式由主节点下发的每接口 Cookie 头（按生效接口顺序）；
+    /// 不参与序列化，避免会话 Cookie 进入报告或再次下发
+    #[serde(default, skip_serializing)]
+    pub cookie_headers: Vec<String>,
 }
 
 /// 池绑定：`{{TOKEN}}` 这类占位符在运行期从哪个池取值、如何轮换

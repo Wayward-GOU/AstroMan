@@ -13,13 +13,11 @@
 import type { ReportDetail, ReportRequestRecord, ReportSample, UrlStat } from '@/types/models'
 import { loadGeneratorsForReport, reportTitle, REPORT_DISCLAIMER } from './reportExport'
 import { qpsOverview } from './reportAnalytics'
-import { buildAdvice, buildFindings } from './reportNarrative'
+import { buildFindings } from './reportNarrative'
 
 /* ---------- 经典报告配色（echarts walden 主题） ---------- */
 
 const WALDEN = ['#3fb1e3', '#6be6c1', '#626c91', '#a0a7e6', '#c4ebad', '#96dee8']
-/** 接口曲线配色：接口数量可能超过 walden 主色数量，追加几个同风格色 */
-const INTERFACE_COLORS = [...WALDEN, '#ff6e76', '#FF9D00', '#008B8B', '#8a4b6b']
 const ERROR_LINE = '#ff6e76'
 const KPI_TEAL = '#008B8B'
 const KPI_ORANGE = '#FF9D00'
@@ -80,6 +78,7 @@ p{text-indent:2em}
 .reportTableClass .indexnum{width:30px;text-align:right}
 hr{display:block;margin-block-start:0.5em;margin-block-end:0.5em;margin-inline-start:auto;margin-inline-end:auto;border-top-style:inset;border-top-width:1px}
 .reportTableClass .requestid{width:200px;font-size:9px !important}
+.reportTableClass .date{white-space:nowrap;width:150px;}
 .cl-chart svg{display:block;width:100%}
 .cl-legend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 20px 0;font-size:12px;color:#999999}
 .cl-legend i{display:inline-block;width:14px;height:2px;margin-right:6px;vertical-align:middle}
@@ -288,14 +287,19 @@ function lineChartSvg(options: LineChartOptions): string {
     )}</text>`
   }).join('')
 
-  // 横轴标签向左下倾斜 60°，按完整日期时间的实际宽度自动计算能放下多少个，保证互不重叠
-  const labelAngle = 60
+  // 横轴标签向左下倾斜 45°，与参考报告 ECharts 的 rotate:45 保持一致
+  const labelAngle = 45
   const labelRad = (labelAngle * Math.PI) / 180
   const sampleLabel = points.reduce((longest, point) => (point.label.length > longest.length ? point.label : longest), '')
   const labelWidth = Math.max(48, sampleLabel.length * 6.6)
   const footprint = Math.ceil(labelWidth * Math.cos(labelRad) + 12 * Math.sin(labelRad))
-  const perLabel = footprint + 10
-  const tickCount = Math.max(2, Math.min(points.length, Math.floor(pw / perLabel) + 1))
+  // 中等密度：标签间距取完整占位宽度的 70%，再留一点安全间距；
+  // 最多 30 个，避免长压测横轴被文字挤满
+  const perLabel = Math.max(44, Math.round(footprint * 0.7) + 6)
+  const tickCount = Math.max(
+    2,
+    Math.min(points.length, 30, Math.floor(pw / perLabel) + 1),
+  )
   const tickIndices = [
     ...new Set(
       Array.from({ length: tickCount }, (_, index) =>
@@ -364,21 +368,12 @@ interface BarRow {
   value: number
 }
 
-/** 左侧 URL 标签折行：超过一行可容纳的长度时按 / 断开，保证完整路径可读 */
-function wrapUrl(url: string, maxChars: number): string[] {
-  if (url.length <= maxChars) return [url]
-  const half = Math.ceil(url.length / 2)
-  const slash = url.lastIndexOf('/', half)
-  const cut = slash > half * 0.6 ? slash + 1 : half
-  return [url.slice(0, cut), url.slice(cut)]
-}
-
-/** 横向柱状图：复刻「耗时Top10」；接口全路径作为左侧类目标签，避免被截断 */
+/** 横向柱状图：复刻「耗时Top10」；接口全路径单行展示，完整地址放 title */
 function barChartSvg(rows: BarRow[]): string {
-  const W = 660
-  const H = 360
-  const L = 330
-  const R = 46
+  const W = 700
+  const H = 400
+  const L = 430
+  const R = 40
   const T = 58
   const B = 44
   const pw = W - L - R
@@ -401,24 +396,16 @@ function barChartSvg(rows: BarRow[]): string {
       const centerY = T + band * index + band / 2
       const y = centerY - barHeight / 2
       const width = Math.max(1, (row.value / maxValue) * pw)
-      const lines = wrapUrl(row.label, 46)
-      const labels = lines
-        .map(
-          (line, lineIndex) =>
-            `<text x="${L - 8}" y="${
-              centerY + (lineIndex - (lines.length - 1) / 2) * 13 + 4.2
-            }" text-anchor="end" fill="#606266" font-size="12">${
-              lineIndex === 0 ? `<title>${esc(row.label)}</title>` : ''
-            }${esc(line)}</text>`,
-        )
-        .join('')
+      const labels = `<text x="${L - 8}" y="${centerY + 3.2}" text-anchor="end" fill="#606266" font-size="9"><title>${esc(
+        row.label,
+      )}</title>${esc(row.label)}</text>`
       const valueOutside = width < 56
       const valueX = valueOutside ? L + width + 6 : L + width - 6
       const valueAnchor = valueOutside ? 'start' : 'end'
       const valueColor = valueOutside ? '#606266' : '#ffffff'
       return `${labels}
 <rect x="${L}" y="${y}" width="${width}" height="${barHeight}" fill="${WALDEN[0]}"/>
-<text x="${valueX}" y="${centerY}" text-anchor="${valueAnchor}" dominant-baseline="middle" fill="${valueColor}" font-size="10">${row.value.toFixed(
+<text x="${valueX}" y="${centerY}" text-anchor="${valueAnchor}" dominant-baseline="middle" fill="${valueColor}" font-size="9">${row.value.toFixed(
         4,
       )}</text>`
     })
@@ -556,9 +543,6 @@ function workModeBlock(detail: ReportDetail, requests: ReportRequestRecord[]): s
   const report = detail.report
   const config = detail.config ?? undefined
   const clients = Math.max(1, loadGeneratorsForReport(detail).length)
-  // 单 / 多接口口径：缺 requestCount 时回退接口清单长度
-  const targetCount = detail.config?.requestCount ?? detail.config?.requests?.length ?? 0
-  const interfaceKind = targetCount > 1 ? `多接口压测（共 ${targetCount} 个接口）` : '单接口压测'
   const rows: Array<[string, string, string, string]> = [
     ['测试任务编号:', esc(report.id), '测试开始时间:', fmtSeconds(report.startTime)],
     ['测试机数量:', `${clients}台`, '测试持续时间:', durationText(elapsedSeconds(detail))],
@@ -568,7 +552,6 @@ function workModeBlock(detail: ReportDetail, requests: ReportRequestRecord[]): s
       '思考时间:',
       `${((config?.thinkTimeMs ?? 0) / 1000).toFixed(0)}秒`,
     ],
-    ['接口类型:', esc(interfaceKind), '接口数量:', targetCount > 1 ? `${targetCount} 个` : '1 个'],
     ['目标主机:', esc(targetHost(detail, requests)), '并发数量:', esc(concurrencyText(detail))],
   ]
   return `<div class="data-item">
@@ -587,23 +570,53 @@ function summaryBlock(detail: ReportDetail): string {
   const text = (detail.summaryText ?? '').trim()
   if (text) return inlineText(text)
   const findings = buildFindings(detail).slice(0, 4)
-  const advice = buildAdvice(detail).slice(0, 3)
-  if (!findings.length && !advice.length) return '暂无'
-  const blocks = findings.map(
-    (finding) => `<b>${esc(finding.title)}</b>：${esc(finding.detail)}`,
-  )
-  if (advice.length) {
-    blocks.push('<b>优化建议</b>')
-    for (const item of advice) {
-      blocks.push(`${esc(item.priority)} ${esc(item.title)}：${esc(item.detail)}`)
-    }
-  }
-  return blocks.join('<br/>')
+  if (!findings.length) return '暂无'
+  return findings
+    .map((finding) => `<b>${esc(finding.title)}</b>：${esc(finding.detail)}`)
+    .join('<br/>')
+}
+
+/** Token 池 / 参数池运行统计：只含计数与序号，不含明文 */
+function poolSectionHtml(detail: ReportDetail): string {
+  const pools = detail.config?.pools ?? []
+  if (!pools.length) return ''
+  const rows = pools
+    .map(
+      (pool, index) => `<tr>
+  <td class="indexnum">${index + 1}</td>
+  <td style="text-align:left;min-width:260px">${esc(pool.name)}</td>
+  <td class="tdnum">${plain(pool.items)}</td>
+  <td class="tdnum">${plain(pool.used)}</td>
+  <td class="tdnum">${plain(pool.requests)}</td>
+  <td class="tdnum">${plain(pool.unauthorized ?? 0)}</td>
+  <td class="tdnum">${plain(pool.invalid)}</td>
+  <td style="text-align:left;min-width:320px">${esc(
+    (pool.byNode ?? []).map((node) => `${node.name}：${node.used} 条 / ${node.requests} 次`).join('；') || '—',
+  )}</td>
+</tr>`,
+    )
+    .join('')
+  return `<div class="block-div PageNext1">
+      <div class="sub-title"><span class="sub-header-title">Token 池 / 参数池统计</span></div>
+      <table class="url-table reportTableClass" id="reportTable-pool">
+        <tr>
+          <th class="indexnum">序号</th>
+          <th>池名称</th>
+          <th class="thnum">条目数</th>
+          <th class="thnum">使用条目</th>
+          <th class="thnum">请求次数</th>
+          <th class="thnum">401/403</th>
+          <th class="thnum">失效条目</th>
+          <th>各节点用量</th>
+        </tr>
+        ${rows}
+      </table>
+    </div>`
 }
 
 function clientRowsHtml(detail: ReportDetail): string {
   const nodes = loadGeneratorsForReport(detail)
-  if (!nodes.length) return '<tr><td colspan="11">暂无施压机数据</td></tr>'
+  if (!nodes.length) return '<tr><td colspan="13">暂无施压机数据</td></tr>'
   return nodes
     .map((node, index) => {
       const total = node.totalRequests ?? 0
@@ -621,15 +634,25 @@ function clientRowsHtml(detail: ReportDetail): string {
   <td class="tdnum">${fixed(rate, 1)}%</td>
   <td class="tdnum">${fixed((node.avgRtMs ?? 0) / 1000, 5)}</td>
   <td class="tdnum">${plain(node.tps ?? node.qpsAvg)}</td>
-  <td class="tdnum">${fixed(node.egressAvgKbps ?? 0, 1)}</td>
+  <td class="tdnum">${node.hostCpuAvg == null ? '—' : fixed(node.hostCpuAvg, 1)}</td>
+  <td class="tdnum">${node.ingressAvgKbps == null ? '—' : fixed(node.ingressAvgKbps, 1)}</td>
+  <td class="tdnum">${node.egressAvgKbps == null ? '—' : fixed(node.egressAvgKbps, 1)}</td>
 </tr>`
     })
     .join('')
 }
 
+/** 地址统计里的最长耗时时刻：新报告存相对起跑毫秒，兼容旧数据里的绝对时间戳 */
+function statTime(startMs: number, maxAtMs?: number | null): number | null {
+  if (maxAtMs == null || maxAtMs <= 0) return null
+  if (maxAtMs > 1_000_000_000_000) return maxAtMs
+  return startMs > 0 ? startMs + maxAtMs : null
+}
+
 function urlRowsHtml(detail: ReportDetail): string {
   const stats = detail.urlStats ?? []
   if (!stats.length) return '<tr><td colspan="11">暂无地址统计</td></tr>'
+  const startMs = detail.report.startTime ?? 0
   return stats
     .map(
       (stat, index) => `<tr>
@@ -639,8 +662,8 @@ function urlRowsHtml(detail: ReportDetail): string {
   <td class="tdnum">${plain(stat.requests)}</td>
   <td class="tdnum">${fixed(stat.avgMs / 1000, 2)}</td>
   <td class="tdnum">${fixed(stat.maxMs / 1000, 2)}</td>
-  <td class="date">${fmtSeconds(stat.maxAtMs ?? null)}</td>
-  <td class="requestid"></td>
+  <td class="date">${fmtSeconds(statTime(startMs, stat.maxAtMs))}</td>
+  <td class="requestid">—</td>
   <td class="tdnum">${fixed(stat.totalHours, 1)}</td>
   <td class="tdnum">${fixed(stat.avgKb, 1)}</td>
   <td class="tdnum">${fixed(stat.totalMb, 1)}</td>
@@ -662,13 +685,14 @@ interface ErrorRow {
 function errorRows(detail: ReportDetail): ErrorRow[] {
   const stats = (detail.urlStats ?? []).filter((stat) => stat.errorCount > 0)
   if (stats.length) {
+    const startMs = detail.report.startTime ?? 0
     return stats.map((stat) => ({
       url: stat.url,
       status: stat.statusCode ? String(stat.statusCode) : '—',
       count: stat.errorCount,
       avg: fixed(stat.avgMs / 1000, 2),
       max: fixed(stat.maxMs / 1000, 2),
-      at: fmtSeconds(stat.maxAtMs ?? null),
+      at: fmtSeconds(statTime(startMs, stat.maxAtMs)),
       message: stat.errorMessage || stat.statusSummary || '—',
     }))
   }
@@ -705,7 +729,7 @@ function errorRowsHtml(rows: ErrorRow[]): string {
   <td class="tdnum">${esc(row.avg)}</td>
   <td class="tdnum">${esc(row.max)}</td>
   <td class="date">${esc(row.at)}</td>
-  <td class="requestid"></td>
+  <td class="requestid">—</td>
   <td style="text-align:left;min-width:450px">${esc(row.message)}</td>
 </tr>`,
     )
@@ -749,29 +773,6 @@ export function buildClassicReportHtml(
   ].join('\n')
 
   const qpsPoints = samplePoints(samples, startMs, (sample) => sample.qps)
-  // 多接口报告：按配置下标对齐每秒采样，缺失的秒补 0；图例带序号避免重名接口混淆
-  const interfaceTargets = (detail.config?.requests ?? []).map((target, index) => ({
-    index,
-    label: `#${index + 1} ${target.name || target.url || '未命名接口'}`,
-  }))
-  const interfaceSamples = detail.interfaceSamples ?? []
-  const interfaceSeries: LineSeries[] =
-    interfaceTargets.length > 1 && interfaceSamples.length && samples.length
-      ? interfaceTargets.map((target, order) => {
-          const bySec = new Map<number, number>()
-          for (const point of interfaceSamples) {
-            if (point.index === target.index) bySec.set(point.elapsedSec, point.qps)
-          }
-          return {
-            legend: target.label,
-            color: INTERFACE_COLORS[order % INTERFACE_COLORS.length],
-            points: samples.map((sample) => ({
-              label: wallClock(startMs, sample.elapsedSec),
-              value: bySec.get(sample.elapsedSec) ?? 0,
-            })),
-          }
-        })
-      : []
   const errorPoints = samplePoints(samples, startMs, (sample) => sample.errorCount)
   const concurrentPoints = samplePoints(samples, startMs, (sample) => sample.concurrent)
   const latencyPoints = samplePoints(samples, startMs, (sample) => sample.avgRt / 1000)
@@ -847,21 +848,6 @@ ${summaryItems}
               })
             : '<div class="cl-empty">暂无采样数据</div>',
         )}
-        ${
-          interfaceSeries.length
-            ? chartPanel(
-                'ifaceEChart',
-                '1360px',
-                lineChartSvg({
-                  legend: '接口QPS',
-                  color: WALDEN[0],
-                  points: [],
-                  smooth: true,
-                  series: interfaceSeries,
-                }),
-              )
-            : ''
-        }
         ${chartPanel(
           'errortimeEChart',
           '1360px',
@@ -940,6 +926,8 @@ ${summaryItems}
           <th class="thnum">成功率</th>
           <th class="thnum">平均耗时(秒)</th>
           <th class="thnum">事务数/秒(TPS)</th>
+          <th class="thnum">cpu平均值(%)</th>
+          <th class="thnum">入站带宽平均值(KB/s)</th>
           <th class="thnum">出站带宽平均值(KB/s)</th>
         </tr>
         ${clientRowsHtml(detail)}
@@ -986,6 +974,8 @@ ${summaryItems}
     </div>`
         : ''
     }
+
+    ${poolSectionHtml(detail)}
 
     <div class="block-div" style="margin-bottom:100px !important;">
       <div class="sub-title"><span class="sub-header-title">报告总结</span></div>

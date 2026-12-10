@@ -662,6 +662,7 @@ async function loadVarSources() {
       params: request.value.params,
       bodyType: request.value.bodyType,
       body: request.value.body,
+      auth: request.value.auth && request.value.auth.kind !== 'none' ? request.value.auth : null,
       requests: multiRequests,
       envId: modalEnvId.value ?? undefined,
       poolBindings: settings.poolBindings.map((item) => ({ ...item })),
@@ -1605,6 +1606,8 @@ async function start() {
       params: request.value.params,
       bodyType: request.value.bodyType,
       body: request.value.body,
+      // 单接口认证不在 headers 里，漏传会让压测请求全部 401
+      auth: request.value.auth && request.value.auth.kind !== 'none' ? request.value.auth : null,
       // 单接口模式不发送接口清单；多接口模式按选中列表下发全部接口与权重
       requests:
         stressMode.value === 'multi' && selectedDetails.value.length > 1

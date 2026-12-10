@@ -88,7 +88,17 @@ interface PlanSettings {
   concurrent?: number
   durationSec?: number
   rampUpSec?: number
+  /** 预热曲线：linear / step / spike */
+  rampUpMode?: string
+  /** 每个 VU 起始相位随机抖动上限（毫秒） */
+  vuStartJitterMs?: number
   thinkTimeMs?: number
+  /** 思考时间分布：fixed / uniform / normal / lognormal（8.7） */
+  thinkTimeMode?: string
+  thinkTimeMinMs?: number
+  thinkTimeMaxMs?: number
+  thinkTimeMeanMs?: number
+  thinkTimeStdMs?: number
   timeoutMs?: number
   connectTimeoutMs?: number
   followRedirects?: boolean
@@ -200,6 +210,12 @@ const planStageAlert = computed(() =>
     ? `分布式任务按固定并发执行：该阶梯计划将按峰值 ${planPeakConcurrent.value} 并发、总时长 ${planDuration.value}s 运行`
     : '',
 )
+
+/** 开环限速按节点生效：每个节点各自跑目标 RPS，集群合计随节点数放大 */
+const planRpsHint = computed(() => {
+  const rps = positiveOrNull(planSettings.value.targetRps)
+  return rps ? `每个节点按 ${rps} RPS 施压，集群合计约为 ${rps} × 参与节点数（含主节点）` : ''
+})
 
 /** 计划是否配置了多个接口：分布式任务按与单机相同的权重规则合并压测 */
 const planMultiTarget = computed(() => planRequestTargets.value.length > 1)
@@ -566,6 +582,16 @@ function capturePreset(value: unknown): CapturePreset {
   return value === 'capacity' || value === 'locate' ? value : 'auto'
 }
 
+function thinkTimeMode(value: unknown): string {
+  const mode = String(value ?? '').trim().toLowerCase()
+  return ['uniform', 'normal', 'lognormal'].includes(mode) ? mode : 'fixed'
+}
+
+function rampUpMode(value: unknown): string {
+  const mode = String(value ?? '').trim().toLowerCase()
+  return mode === 'step' || mode === 'spike' ? mode : 'linear'
+}
+
 function loadSlaveCache() {
   try {
     const saved = localStorage.getItem('astroman:cluster-master')
@@ -756,6 +782,9 @@ function buildConfig(details: HttpRequestDetail[], weights: number[]): StressCon
     params: primary.params,
     bodyType: primary.bodyType,
     body: primary.body,
+    // 单接口也要带上认证配置：主接口的 Bearer / API Key 不走 Headers，
+    // 漏传会让分布式压测全部 401（多接口时各接口的 auth 在 requests 里）
+    auth: primary.auth && primary.auth.kind !== 'none' ? primary.auth : null,
     // 多接口计划：与单机一致，各接口保留自己的定义，按权重共享同一 Token / 参数池
     requests:
       details.length > 1
@@ -783,7 +812,16 @@ function buildConfig(details: HttpRequestDetail[], weights: number[]): StressCon
     concurrent: total,
     durationSec: Math.max(1, planDuration.value),
     rampUpSec: stagesMode ? 0 : Math.max(0, numberOr(settings.rampUpSec, 0)),
+    // 预热曲线与起始抖动：各节点按自己的本地并发自行铺开，和单机语义一致
+    rampUpMode: rampUpMode(settings.rampUpMode),
+    vuStartJitterMs: Math.max(0, numberOr(settings.vuStartJitterMs, 0)),
     thinkTimeMs: Math.max(0, numberOr(settings.thinkTimeMs, 0)),
+    // 思考时间分布与单机保持一致：fixed 只用 thinkTimeMs，其余模式按对应参数取值
+    thinkTimeMode: thinkTimeMode(settings.thinkTimeMode),
+    thinkTimeMinMs: Math.max(0, numberOr(settings.thinkTimeMinMs, 0)),
+    thinkTimeMaxMs: Math.max(0, numberOr(settings.thinkTimeMaxMs, 0)),
+    thinkTimeMeanMs: Math.max(0, numberOr(settings.thinkTimeMeanMs, 0)),
+    thinkTimeStdMs: Math.max(0, numberOr(settings.thinkTimeStdMs, 0)),
     // 主从同步启动只支持单场景，阶梯计划在页面上已折算为峰值并发 + 总时长
     stages: [],
     targetRps: positiveOrNull(settings.targetRps),
@@ -1942,6 +1980,10 @@ onBeforeUnmount(() => {
                     <span class="preview-label">环境</span>
                     <span>{{ planEnvName || '未绑定环境（变量需在各节点本地同名环境中存在）' }}</span>
                   </div>
+                  <div v-if="planRpsHint" class="preview-row">
+                    <span class="preview-label">限速</span>
+                    <span>{{ planRpsHint }}</span>
+                  </div>
                 </div>
                 <div v-if="planStageAlert" class="notice warn">
                   <span class="nt">阶梯计划</span>
@@ -2718,9 +2760,10 @@ onBeforeUnmount(() => {
                 <span class="nt">数据池</span>
                 <span>
                   合计约 {{ fmtMb(poolEstimate.bytes) }}（{{ fmtInt(poolEstimate.items) }} 条 /
-                  {{ poolEstimate.pools }} 个池），单节点切片上限 {{ fmtMb(poolSliceLimit) }}。
+                  {{ poolEstimate.pools }} 个池），单节点切片上限 {{ fmtMb(poolSliceLimit) }}；
+                  实际按参与节点切分，节点越少单节点承载越多。
                   <template v-if="poolEstimate.bytes > poolSliceLimit">
-                    当前体量已超过单节点上限，建议增加从节点分摊或精简池条目。
+                    若参与节点较少，可能超过单节点上限，建议增加从节点分摊或精简池条目。
                   </template>
                 </span>
               </div>
@@ -2852,7 +2895,12 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="kv">
                       <span>分配并发</span>
-                      <b class="mono">{{ slave.concurrent || '—' }}</b>
+                      <b class="mono">
+                        {{ slave.concurrent || '—' }}
+                        <template v-if="slave.totalConcurrent">
+                          <span class="kv-sub">/ 集群 {{ slave.totalConcurrent }}</span>
+                        </template>
+                      </b>
                     </div>
                     <div class="kv">
                       <span>当前 QPS</span>
@@ -2873,6 +2921,25 @@ onBeforeUnmount(() => {
                     <div class="kv wide">
                       <span>目标</span>
                       <b class="mono">{{ slave.method || '—' }} {{ slave.target || '' }}</b>
+                    </div>
+                    <div v-if="slave.requests?.length" class="kv wide">
+                      <span>接口</span>
+                      <b>
+                        {{ slave.requests.length }} 个
+                        <template v-if="slave.requests.length > 1">· 多接口压测</template>
+                      </b>
+                    </div>
+                  </div>
+                  <div v-if="(slave.requests?.length ?? 0) > 1" class="slave-plan-list">
+                    <div
+                      v-for="(item, index) in slave.requests"
+                      :key="`${index}-${item.url}`"
+                      class="slave-plan-item"
+                    >
+                      <span class="mono slave-plan-index">#{{ index + 1 }}</span>
+                      <span class="mono slave-plan-method">{{ item.method || '—' }}</span>
+                      <span class="slave-plan-name">{{ item.name || item.url }}</span>
+                      <span class="mono slave-plan-url">{{ item.url }}</span>
                     </div>
                   </div>
                   <div v-if="slave.missingVars.length" class="notice warn">
@@ -3186,7 +3253,8 @@ onBeforeUnmount(() => {
           </div>
 
           <p class="audit-hint">
-            体检只读：不会下发配置、不会读取变量值。主节点「无值」的普通变量 / 密钥会在下发时被从节点拦截；
+            体检只读：不会下发配置、不会读取变量值。下发时只发送本次配置实际引用到的变量与密钥，
+            主节点 Cookie 会按接口加密下发给各从节点；主节点「无值」的普通变量 / 密钥会在下发时被从节点拦截；
             系统变量需要在「设置 → 压测 → OS 变量」加入白名单；数据池变量需要先在计划里绑定池。
           </p>
         </div>
@@ -4275,8 +4343,60 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 
+.kv .kv-sub {
+  margin-left: 4px;
+  font-weight: 400;
+  font-size: 10.5px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--fm-muted);
+}
+
 .kv.wide {
   grid-column: 1 / -1;
+}
+
+.slave-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
+  background: var(--fm-bg-soft);
+}
+
+.slave-plan-item {
+  display: grid;
+  grid-template-columns: 32px 48px minmax(120px, 180px) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  font-size: 11.5px;
+  color: var(--fm-text);
+}
+
+.slave-plan-index,
+.slave-plan-method {
+  color: var(--fm-muted);
+  font-size: 10.5px;
+}
+
+.slave-plan-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slave-plan-url {
+  color: var(--fm-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (max-width: 760px) {

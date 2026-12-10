@@ -130,9 +130,10 @@ describe('buildClassicReportHtml · 经典报告版式', () => {
     expect(html).toContain('width:1600px')
   })
 
-  it('工作模式区分单接口与多接口压测，接口图例带序号', () => {
+  it('工作模式使用参考报告的四行信息，多接口显示全部接口', () => {
     const single = buildClassicReportHtml(makeDetail(10))
-    expect(single).toContain('单接口压测')
+    expect(single).not.toContain('接口类型:')
+    expect(single).not.toContain('压测模式:')
 
     const detail = makeDetail(10)
     detail.config = {
@@ -142,14 +143,34 @@ describe('buildClassicReportHtml · 经典报告版式', () => {
         { name: '查询订单', method: 'GET', url: 'https://a.test/orders/v2' },
       ],
     } as ReportDetail['config']
-    detail.interfaceSamples = [
-      { elapsedSec: 1, index: 0, qps: 10, successCount: 10, errorCount: 0, avgRt: 5 },
-      { elapsedSec: 1, index: 1, qps: 20, successCount: 20, errorCount: 0, avgRt: 6 },
-    ]
     const multi = buildClassicReportHtml(detail)
-    expect(multi).toContain('多接口压测（共 2 个接口）')
-    expect(multi).toContain('#1 查询订单')
-    expect(multi).toContain('#2 查询订单')
+    expect(multi).toContain('全部接口（共 2 个）')
+    expect(multi).not.toContain('测试机(客户端)汇总')
+    expect(multi).not.toContain('优化建议')
+    expect(multi).not.toContain('Token 池 / 参数池统计')
+  })
+
+  it('有数据池时渲染 Token 池 / 参数池统计', () => {
+    const detail = makeDetail(5)
+    detail.config = {
+      ...(detail.config ?? {}),
+      pools: [
+        {
+          name: 'C端 token 池',
+          items: 100,
+          used: 20,
+          requests: 500,
+          refreshed: 3,
+          invalid: 2,
+          unauthorized: 7,
+          byNode: [{ name: 'master', used: 20, requests: 500, refreshed: 3 }],
+        },
+      ],
+    } as ReportDetail['config']
+    const output = buildClassicReportHtml(detail)
+    expect(output).toContain('Token 池 / 参数池统计')
+    expect(output).toContain('C端 token 池')
+    expect(output).toContain('401/403')
   })
 
   it('结果汇总使用经典配色与口径', () => {
@@ -205,7 +226,7 @@ describe('buildClassicReportHtml · 经典报告版式', () => {
     expect(output).toContain('502')
   })
 
-  it('多接口报告渲染接口 QPS 曲线图例', () => {
+  it('经典报告不渲染按接口 QPS 曲线，与参考报告保持一致', () => {
     const detail = makeDetail(5)
     detail.config = {
       ...(detail.config ?? {}),
@@ -223,21 +244,11 @@ describe('buildClassicReportHtml · 经典报告版式', () => {
         errorCount: 0,
         avgRt: sample.avgRt,
       },
-      {
-        elapsedSec: sample.elapsedSec,
-        index: 1,
-        qps: Math.round(sample.qps / 2),
-        successCount: sample.successCount,
-        errorCount: 0,
-        avgRt: sample.avgRt,
-      },
     ])
     detail.interfaceSamplesComplete = true
     const output = buildClassicReportHtml(detail)
-    expect(output).toContain('ifaceEChart')
-    expect(output).toContain('cl-legend')
-    expect(output).toContain('查询订单')
-    expect(output).toContain('创建订单')
+    expect(output).not.toContain('ifaceEChart')
+    expect(output).not.toContain('接口QPS')
   })
 
   it('包含标题与免责声明', () => {

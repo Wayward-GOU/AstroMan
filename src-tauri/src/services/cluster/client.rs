@@ -26,9 +26,9 @@ use super::protocol::{
     AbortPayload, ClusterMessage, ClusterSlaveSnapshot, DonePayload, EngineStats, EnvBundle,
     ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload, HelloRejectedPayload,
     HostSample, PingPayload, PongPayload, PoolRefreshRequestPayload, PoolRefreshResultPayload,
-    PreflightPayload, PrepareAckPayload, PreparePayload, StartPayload, TimeAckPayload,
-    TimeProbePayload, DEFAULT_PORT, ENV_BUNDLE_VERSION, HEARTBEAT_MISSES, HEARTBEAT_SEC,
-    MAX_PREPARE_BYTES, PROTOCOL_VERSION,
+    PreflightPayload, PrepareAckPayload, PreparePayload, SlaveRequestInfo, StartPayload,
+    TimeAckPayload, TimeProbePayload, DEFAULT_PORT, ENV_BUNDLE_VERSION, HEARTBEAT_MISSES,
+    HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
 };
 use super::server::local_node_name;
 use crate::commands::stress::{
@@ -47,7 +47,7 @@ const MASTER_SILENCE: Duration = Duration::from_secs(HEARTBEAT_SEC * HEARTBEAT_M
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// 目标预检的总预算：必须小于主节点的失联阈值，避免误判
-const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
+const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 发往主节点的消息队列上限：主节点偶发卡顿时，采样在这里堆积而不是无限吃内存
 const SLAVE_QUEUE: usize = 1024;
 /// 给控制消息预留的空位：队列占用超过该水位时，采样主动丢弃
@@ -165,6 +165,8 @@ struct SlaveState {
     plan_name: Option<String>,
     target: Option<String>,
     method: Option<String>,
+    /// 本次任务的全部接口摘要，供从节点页面展示完整压测计划
+    requests: Vec<SlaveRequestInfo>,
     concurrent: u32,
     start_at_ms: Option<i64>,
     elapsed_sec: u64,
@@ -225,6 +227,7 @@ impl SlaveState {
             plan_name: None,
             target: None,
             method: None,
+            requests: Vec::new(),
             concurrent: 0,
             start_at_ms: None,
             elapsed_sec: 0,
@@ -299,7 +302,9 @@ impl SlaveState {
             plan_name: self.plan_name.clone(),
             target: self.target.clone(),
             method: self.method.clone(),
+            requests: self.requests.clone(),
             concurrent: self.concurrent,
+            total_concurrent: self.total_concurrent,
             start_at_ms: self.start_at_ms,
             elapsed_sec,
             qps: self.qps,
@@ -903,6 +908,68 @@ async fn run_slave(
                             guard.total_concurrent = payload.total_concurrent;
                             guard.error = None;
                             guard.missing_vars.clear();
+                            // 多接口：把完整接口清单带到从节点页面，避免只看到第一个接口
+                            let raw_requests = payload
+                                .config
+                                .get("requests")
+                                .and_then(|value| value.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            guard.requests = raw_requests
+                                .iter()
+                                .map(|item| {
+                                    let url = item
+                                        .get("url")
+                                        .and_then(|value| value.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let name = item
+                                        .get("name")
+                                        .and_then(|value| value.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    SlaveRequestInfo {
+                                        name: if name.is_empty() { url.clone() } else { name },
+                                        method: item
+                                            .get("method")
+                                            .and_then(|value| value.as_str())
+                                            .unwrap_or("GET")
+                                            .to_string(),
+                                        url,
+                                        weight: item
+                                            .get("weight")
+                                            .and_then(|value| value.as_f64())
+                                            .unwrap_or(0.0),
+                                    }
+                                })
+                                .collect();
+                            if guard.requests.is_empty() {
+                                let url = payload
+                                    .config
+                                    .get("url")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let name = payload
+                                    .config
+                                    .get("name")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                guard.requests.push(SlaveRequestInfo {
+                                    name: if name.is_empty() { url.clone() } else { name },
+                                    method: payload
+                                        .config
+                                        .get("method")
+                                        .and_then(|value| value.as_str())
+                                        .unwrap_or("GET")
+                                        .to_string(),
+                                    url,
+                                    weight: 1.0,
+                                });
+                            }
                         }
                         emit_state(app.as_ref(), &state);
                         // 主节点支持时建立刷新中继：token 刷新统一走主节点单飞
@@ -918,6 +985,15 @@ async fn run_slave(
                         let relay: Option<Arc<dyn PoolRefreshRelay>> = relay_handle
                             .clone()
                             .map(|relay| relay as Arc<dyn PoolRefreshRelay>);
+                        // 预检与压测走同一条网络链路：沿用应用代理 / 证书设置
+                        let preflight_client = app.try_state().map(|app_state| {
+                            let insecure = payload
+                                .config
+                                .get("insecure")
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(false);
+                            app_state.client_with_options(insecure, 5_000, false, None)
+                        });
                         let result = match app.try_state() {
                             Some(app_state) => prepare_local(
                                 app_state.inner(),
@@ -952,7 +1028,8 @@ async fn run_slave(
                                     .as_ref()
                                     .map(|item| item.url_text.clone())
                                     .unwrap_or_default();
-                                let preflight = preflight_target(&target).await;
+                                let preflight =
+                                    preflight_target(&target, preflight_client.as_ref()).await;
                                 // 预检期间没有读连接，缓冲的 Ping 尚未消费；
                                 // 以预检结束时刻为准，避免紧接着的 tick 误判失联
                                 last_rx = Instant::now();
@@ -1121,6 +1198,22 @@ fn merge_bundle_vars(vars: &mut HashMap<String, String>, bundle: &serde_json::Va
     }
 }
 
+/// 从环境包读取主节点下发的每接口 Cookie 头
+///
+/// 旧主节点没有该字段时返回空表，从节点继续读本机 Cookie 库。
+fn cookies_from_bundle(bundle: &serde_json::Value) -> Vec<String> {
+    bundle
+        .get("cookies")
+        .and_then(|item| item.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 本地准备：解密主节点环境包 → 核对变量 → 用本机引擎准备 → 登记本地任务
 fn prepare_local(
     state: &AppState,
@@ -1145,13 +1238,14 @@ fn prepare_local(
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty());
-    // 本地同名环境只作为兜底：主节点 EnvBundle 才是权威来源
+    // 本地同名环境只作为兜底：主节点 EnvBundle 才是权威来源，
+    // 从节点没有同名环境时不应直接失败，继续用主节点下发值
     let env_id = match env_name {
         Some(name) => {
             let conn = pool
                 .get()
                 .map_err(|error| prepare_failure(format!("节点本地数据库不可用：{error}")))?;
-            Some(query_env_id(&conn, name)?)
+            find_env_id(&conn, name)?
         }
         None => None,
     };
@@ -1166,7 +1260,8 @@ fn prepare_local(
         None => HashMap::new(),
     };
 
-    // 1) 解密主节点环境包（含主节点独有变量与 secret）
+    // 1) 解密主节点环境包（含主节点独有变量、secret 与接口 Cookie）
+    let mut cookie_headers: Vec<String> = Vec::new();
     if let Some(bundle) = &payload.env_bundle {
         let peer = master_public.ok_or_else(|| {
             prepare_failure("缺少主节点公钥，无法解密环境变量包；请升级主从版本后重试")
@@ -1176,6 +1271,8 @@ fn prepare_local(
         let value: serde_json::Value = serde_json::from_slice(&plaintext)
             .map_err(|error| prepare_failure(format!("环境变量包格式错误：{error}")))?;
         merge_bundle_vars(&mut vars, &value, payload.var_policy.as_str());
+        // 主节点下发的接口 Cookie：优先于本机 Cookie 库，保证各节点登录态一致
+        cookie_headers = cookies_from_bundle(&value);
     }
 
     // 1.5) 解密池切片：新主节点把池条目（含 token 明文）加密下发，
@@ -1247,6 +1344,8 @@ fn prepare_local(
     let ignore_overlap = config.ignore_overlap;
     let mut config = config;
     config.env_id = env_id;
+    // 主节点下发的接口 Cookie（空表时沿用本机 Cookie 库）
+    config.cookie_headers = cookie_headers;
     // 主节点的计划 / 请求 / 项目 ID 属于主节点数据库，不能用来解析本机环境
     config.project_id = None;
     config.plan_id = None;
@@ -1302,21 +1401,16 @@ fn prepare_local(
     })
 }
 
-fn query_env_id(conn: &rusqlite::Connection, name: &str) -> Result<i64, PrepareFailure> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM environments WHERE name = ?1
-             ORDER BY is_active DESC, id ASC LIMIT 1",
-            params![name],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| prepare_failure(format!("查询本地环境失败：{error}")))?;
-    found.ok_or_else(|| {
-        prepare_failure(format!(
-            "本机未找到环境「{name}」，请在各节点创建同名环境并补全变量"
-        ))
-    })
+/// 查找本机同名环境；不存在时返回 None，由主节点 EnvBundle 兜底
+fn find_env_id(conn: &rusqlite::Connection, name: &str) -> Result<Option<i64>, PrepareFailure> {
+    conn.query_row(
+        "SELECT id FROM environments WHERE name = ?1
+         ORDER BY is_active DESC, id ASC LIMIT 1",
+        params![name],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|error| prepare_failure(format!("查询本地环境失败：{error}")))
 }
 
 /// 从节点资源采样：每秒跟随采样上报，主节点据此展示资源曲线并写入报告
@@ -1662,8 +1756,14 @@ struct Preflight {
     error: Option<String>,
 }
 
-/// DNS + TCP 可达性检查：只验证目标是否可连，不发送业务请求
-async fn preflight_target(url_text: &str) -> Preflight {
+/// 目标可达性检查
+///
+/// 有应用客户端时按与压测完全相同的网络链路探测（代理、客户端证书、TLS 校验），
+/// 避免「只验收直连 TCP」把只能走代理的目标误判为不可达；没有客户端时退回 DNS + TCP。
+async fn preflight_target(
+    url_text: &str,
+    client: Option<&Result<reqwest::Client, String>>,
+) -> Preflight {
     let url = match reqwest::Url::parse(url_text) {
         Ok(url) => url,
         Err(error) => {
@@ -1677,6 +1777,47 @@ async fn preflight_target(url_text: &str) -> Preflight {
         return Preflight {
             ok: false,
             error: Some(format!("不支持的目标协议：{}", url.scheme())),
+        };
+    }
+    if let Some(result) = client {
+        let client = match result {
+            Ok(client) => client,
+            Err(error) => {
+                return Preflight {
+                    ok: false,
+                    error: Some(format!(
+                        "本机网络客户端不可用（请检查代理 / 客户端证书设置）：{error}"
+                    )),
+                }
+            }
+        };
+        // HEAD 优先；部分服务会直接断开 HEAD，再用 GET 兜底。
+        // 只要拿到任意 HTTP 响应（含 401 / 403 / 405）都说明链路可达。
+        let deadline = Instant::now() + PREFLIGHT_TIMEOUT;
+        let mut last_error = String::new();
+        for method in [reqwest::Method::HEAD, reqwest::Method::GET] {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(left, client.request(method.clone(), url.clone()).send())
+                .await
+            {
+                Ok(Ok(_)) => {
+                    return Preflight {
+                        ok: true,
+                        error: None,
+                    }
+                }
+                Ok(Err(error)) => last_error = format!("{} {error}", method.as_str()),
+                Err(_) => last_error = format!("{} 超时", method.as_str()),
+            }
+        }
+        return Preflight {
+            ok: false,
+            error: Some(format!(
+                "目标 {url} 请求失败（已按本节点代理 / 证书设置探测）：{last_error}"
+            )),
         };
     }
     let Some(host) = url.host_str().map(str::to_string) else {
@@ -1886,5 +2027,20 @@ mod tests {
             (peaks.net_kbps - 1_000.0).abs() < 1e-9,
             "网络按收发合计取峰"
         );
+    }
+
+    #[test]
+    fn cookies_from_bundle_reads_headers_and_tolerates_missing() {
+        let value = serde_json::json!({
+            "vars": {},
+            "secrets": {},
+            "cookies": ["sid=abc", ""],
+        });
+        assert_eq!(
+            cookies_from_bundle(&value),
+            vec!["sid=abc".to_string(), String::new()]
+        );
+        // 旧主节点没有 cookies 字段：空表，从节点回退本机 Cookie 库
+        assert!(cookies_from_bundle(&serde_json::json!({ "vars": {} })).is_empty());
     }
 }

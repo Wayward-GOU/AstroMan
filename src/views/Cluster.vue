@@ -211,6 +211,12 @@ const planStageAlert = computed(() =>
     : '',
 )
 
+/** 开环限速按节点生效：每个节点各自跑目标 RPS，集群合计随节点数放大 */
+const planRpsHint = computed(() => {
+  const rps = positiveOrNull(planSettings.value.targetRps)
+  return rps ? `每个节点按 ${rps} RPS 施压，集群合计约为 ${rps} × 参与节点数（含主节点）` : ''
+})
+
 /** 计划是否配置了多个接口：分布式任务按与单机相同的权重规则合并压测 */
 const planMultiTarget = computed(() => planRequestTargets.value.length > 1)
 
@@ -1973,6 +1979,10 @@ onBeforeUnmount(() => {
                   <div class="preview-row">
                     <span class="preview-label">环境</span>
                     <span>{{ planEnvName || '未绑定环境（变量需在各节点本地同名环境中存在）' }}</span>
+                  </div>
+                  <div v-if="planRpsHint" class="preview-row">
+                    <span class="preview-label">限速</span>
+                    <span>{{ planRpsHint }}</span>
                   </div>
                 </div>
                 <div v-if="planStageAlert" class="notice warn">

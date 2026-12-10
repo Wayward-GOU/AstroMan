@@ -804,7 +804,8 @@ pub struct VarAuditItem {
     pub name: String,
     /// user / secret / os / pool
     pub kind: String,
-    /// 主节点环境里是否有值（os / pool 不参与环境下发，固定 false）
+    /// 主节点侧是否可用：普通变量 / 密钥看环境，系统变量看白名单与本机值，
+    /// 池变量看池是否存在且有启用条目
     pub master_has_value: bool,
     /// 取值来源：env / pool / os / none
     pub source: String,

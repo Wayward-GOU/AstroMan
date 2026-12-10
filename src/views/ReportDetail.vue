@@ -3138,7 +3138,15 @@ function remove() {
           <div>
             <h2 class="section-title">错误明细</h2>
             <div class="section-desc">
-              {{ errors.length ? `共记录 ${errors.length} 条，最多保留 500 条` : '本次压测没有出现错误' }}
+              {{
+                errors.length
+                  ? `共记录 ${errors.length} 条，最多保留 500 条${
+                      metrics?.errorsDetailOmitted
+                        ? `，另有 ${metrics.errorsDetailOmitted.toLocaleString()} 条明细因上限未保存`
+                        : ''
+                    }`
+                  : '本次压测没有出现错误'
+              }}
             </div>
           </div>
         </div>
@@ -3148,6 +3156,7 @@ function remove() {
             <div class="error-head">
               <span class="error-type" :class="{ http: e.errorType === 'HTTP' }">{{ e.errorType }}</span>
               <span v-if="e.responseStatus" class="error-status mono">{{ e.responseStatus }}</span>
+              <span v-if="e.node" class="error-time">{{ e.node }}</span>
               <span class="error-time">第 {{ e.elapsedSec }} 秒</span>
               <span class="error-url mono" :title="e.requestUrl">{{ e.requestUrl }}</span>
             </div>

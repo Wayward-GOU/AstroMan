@@ -355,8 +355,8 @@ pub fn run() {
             ));
             setup_tray(app.handle())?;
 
-            // 自动捕获：启动即接管，用户不用先去抓包页点「开始录制」。
-            // 默认只代理 LLM 接口域名（PAC 分流），拿不到系统代理权限时只记日志，不挡启动。
+            // 自动捕获：仅当用户显式开启过才在启动时接管（默认关闭，不修改系统代理）。
+            // 开启后只代理 LLM 接口域名（PAC 分流），拿不到系统代理权限时只记日志，不挡启动。
             {
                 let state = app.state::<state::AppState>();
                 if capture::auto::load(&state.data_dir).enabled {

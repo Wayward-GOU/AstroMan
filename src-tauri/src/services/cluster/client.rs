@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::host::ClusterApp;
+use super::protocol::take_error_samples;
 use super::protocol::{
     AbortPayload, ClusterMessage, ClusterSlaveSnapshot, DonePayload, EngineStats, EnvBundle,
     ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload, HelloRejectedPayload,
@@ -1542,6 +1543,9 @@ where
             stats.success = stats.success.saturating_add(sample.success_count);
             stats.errors = stats.errors.saturating_add(sample.error_count);
             stats.bytes = stats.bytes.saturating_add(sample.bytes);
+            // 心跳带累计错误类型；采样本身不再逐秒重复保存这份快照
+            stats.error_types = sample.error_types.clone();
+            sample.error_types.clear();
         }
         // 给控制消息留空位：队列接近上限时丢弃本秒采样，避免无限堆积
         if tx_for_sink.capacity() <= SLAVE_QUEUE_RESERVED
@@ -1677,7 +1681,13 @@ where
         payload.dropped_samples = payload
             .dropped_samples
             .saturating_add(dropped_out.load(Ordering::Relaxed));
-        let _ = tx.try_send(ClusterMessage::Done(payload));
+        // Done 体积更大且决定报告能否合并：不能像采样一样在队列满时直接丢，
+        // 给它一个有界等待，保证关键结果能排进发送队列。
+        let _ = tokio::time::timeout(
+            Duration::from_secs(10),
+            tx.send(ClusterMessage::Done(payload)),
+        )
+        .await;
     } else {
         state.lock().qps = 0.0;
     }
@@ -1696,6 +1706,7 @@ fn done_payload(outcome: &EngineOutcome, offset_ms: f64) -> DonePayload {
     );
     let snapshot: serde_json::Value =
         serde_json::from_str(&outcome.config_snapshot).unwrap_or(serde_json::Value::Null);
+    let (errors, errors_omitted) = take_error_samples(&outcome.errors);
     DonePayload {
         start_ms,
         end_ms,
@@ -1738,6 +1749,8 @@ fn done_payload(outcome: &EngineOutcome, offset_ms: f64) -> DonePayload {
         url_stats: outcome.url_stats.clone(),
         url_stats_complete: outcome.url_stats_complete,
         interface_stats: outcome.interface_stats.clone(),
+        error_samples: errors,
+        errors_omitted,
     }
 }
 

@@ -293,8 +293,13 @@ function lineChartSvg(options: LineChartOptions): string {
   const sampleLabel = points.reduce((longest, point) => (point.label.length > longest.length ? point.label : longest), '')
   const labelWidth = Math.max(48, sampleLabel.length * 6.6)
   const footprint = Math.ceil(labelWidth * Math.cos(labelRad) + 12 * Math.sin(labelRad))
-  const perLabel = footprint + 10
-  const tickCount = Math.max(2, Math.min(points.length, Math.floor(pw / perLabel) + 1))
+  // 中等密度：标签间距取完整占位宽度的 70%，再留一点安全间距；
+  // 最多 30 个，避免长压测横轴被文字挤满
+  const perLabel = Math.max(44, Math.round(footprint * 0.7) + 6)
+  const tickCount = Math.max(
+    2,
+    Math.min(points.length, 30, Math.floor(pw / perLabel) + 1),
+  )
   const tickIndices = [
     ...new Set(
       Array.from({ length: tickCount }, (_, index) =>

@@ -369,7 +369,38 @@ describe('接口 QPS 导出', () => {
     expect(sheet).toBeTruthy()
     expect(sheet!.rows[0]).toEqual(['秒', '接口', 'QPS', '成功数', '失败数', '平均耗时(ms)'])
     expect(sheet!.rows).toHaveLength(5)
-    expect(sheet!.rows[1]).toEqual([1, '查询订单', 3000, 3000, 0, 18])
+    expect(sheet!.rows[1]).toEqual([1, '#1 查询订单', 3000, 3000, 0, 18])
+  })
+
+  it('单接口报告不输出接口维度，并明确标注压测类型', () => {
+    const detail = makeDetail(3)
+    const sheets = buildReportSheets(detail, [])
+    expect(sheets.find((item) => item.name === '接口汇总')).toBeFalsy()
+    expect(sheets.find((item) => item.name === '接口采样')).toBeFalsy()
+    const overview = sheets.find((item) => item.name === '结果汇总')!
+    expect(overview.rows.flat()).toContain('单接口压测')
+    const snapshot = sheets.find((item) => item.name === '配置快照')!
+    expect(snapshot.rows.flat()).toContain('单接口压测')
+
+    const html = buildReportHtml(detail, [])
+    expect(html).not.toContain('接口 QPS 趋势')
+    // 口径说明里会提到「按接口汇总」这个名词，这里只断言表格标题没有渲染
+    expect(html).not.toContain('按接口汇总<span')
+    expect(html).toContain('单接口压测')
+    expect(html).toContain('<span>压测类型</span><b>单接口</b>')
+  })
+
+  it('多接口报告在结果汇总与配置快照标注接口数量', () => {
+    const detail = withInterfaces()
+    const sheets = buildReportSheets(detail, [])
+    const overview = sheets.find((item) => item.name === '结果汇总')!
+    expect(overview.rows.flat()).toContain('多接口压测（共 2 个接口）')
+    const snapshot = sheets.find((item) => item.name === '配置快照')!
+    expect(snapshot.rows.flat()).toContain('多接口压测（共 2 个接口）')
+    const html = buildReportHtml(detail, [])
+    expect(html).toContain('多接口压测（共 2 个接口）')
+    expect(html).toContain('<span>压测类型</span><b>多接口（2 个）</b>')
+    expect(html).not.toContain('单接口压测')
   })
 })
 

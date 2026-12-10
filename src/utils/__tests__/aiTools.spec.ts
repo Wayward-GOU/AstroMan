@@ -89,6 +89,40 @@ describe('工具目录', () => {
     expect(isWriteTool('notes_snooze')).toBe(true)
     expect(isWriteTool('system_process_list')).toBe(false)
   })
+
+  it('v1.1.8 新增能力工具已注册，写操作边界正确', () => {
+    const names = toolNames()
+    for (const tool of [
+      'cluster_presence_get',
+      'cluster_invite_device',
+      'stress_budget_set',
+      'stress_stop_all',
+      'token_usage_summary',
+      'token_usage_clients',
+      'capture_auto_get',
+      'capture_auto_set',
+      'report_interface_series',
+      'report_node_series',
+      'report_export_xlsx',
+      'pool_columns_set',
+      'pool_item_toggle',
+      'pool_health_refresh',
+      'plan_templates',
+      'plan_duplicate',
+      'plan_export',
+    ]) {
+      expect(names).toContain(tool)
+    }
+    expect(isWriteTool('cluster_invite_device')).toBe(true)
+    expect(isWriteTool('cluster_presence_get')).toBe(false)
+    expect(isWriteTool('token_usage_summary')).toBe(false)
+    expect(isWriteTool('capture_auto_set')).toBe(true)
+    expect(validateToolArgs('stress_budget_set', { mode: 'manual', manualLimit: 500 })).toContain(
+      '不能小于',
+    )
+    expect(validateToolArgs('pool_columns_set', { pool: 'p', columns: [] })).toContain('至少')
+    expect(toolTimeoutOf('report_export_xlsx', { id: 1, path: '/tmp/a.xlsx' })).toBe(120_000)
+  })
 })
 
 describe('toolTimeoutOf', () => {
@@ -244,8 +278,10 @@ describe('阶段四：工具生态', () => {
     expect(TOOL_CATALOG).not.toContain('把 JSON 转成 Java')
     // 目录整体保持精简（v1.0.9 新增抓包 7 + 测试 10 + 批量创建 1 个长尾工具，
     // W5 列表工具补 offset / limit 参数；v1.1.2 新增 cluster_* / pool_* 只进名字清单，
-    // v1.1.6 压测 / 报告工具补多接口说明；上限随清单放宽，仍以 ratio ≤ 0.7 约束提示词占比）
-    expect(TOOL_CATALOG.length).toBeLessThan(5400)
+    // v1.1.6 压测 / 报告工具补多接口说明；v1.1.7 补接口汇总与限速口径；
+    // v1.1.8 新增局域网设备 / Token 看板 / 自动捕获 / 报告曲线 / 池列与计划模板工具，
+    // 只进名字清单；上限随清单放宽，仍以 ratio ≤ 0.7 约束提示词占比
+    expect(TOOL_CATALOG.length).toBeLessThan(6200)
     // 验收：注入字符数相比全量目录下降 ≥30%
     const stats = toolCatalogStats()
     expect(stats.ratio).toBeLessThanOrEqual(0.7)

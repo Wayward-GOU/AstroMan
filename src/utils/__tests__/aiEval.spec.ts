@@ -39,11 +39,14 @@ describe('AI 评测集结构', () => {
     const cases = loadEvalCases()
     const byInput = new Map(cases.map((item) => [item.input, item]))
     const server = createServer((req, res) => {
-      let body = ''
-      req.on('data', (chunk) => {
-        body += chunk
+      // 必须按 Buffer 收齐再解码：逐 chunk 拼接会在多字节字符被切开时产生乱码，
+      // 导致按原文匹配的评测用例随机 miss
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => {
+        chunks.push(chunk)
       })
       req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8')
         const payload = JSON.parse(body) as { messages: { role: string; content: string }[] }
         const user = [...payload.messages].reverse().find((item) => item.role === 'user')
         const testCase = byInput.get(user?.content ?? '')

@@ -231,8 +231,23 @@ export function reportReviewPrompt(detail: ReportDetail): string {
       return `${(method || '').toUpperCase()} ${String(url).split('?')[0]}`
     }
   }
+  const interfaceStats = config?.metrics?.interfaceStats
   const interfaceSummary = multiTarget
-    ? requestTargets.map((item) => {
+    ? requestTargets.map((item, index) => {
+        if (interfaceStats?.length) {
+          const stat = interfaceStats.find((row) => row.index === index)
+          const requests = stat?.requests ?? 0
+          const success = stat?.successCount ?? 0
+          return {
+            接口: item.name || item.url || '未命名接口',
+            方法: item.method ?? '',
+            权重: item.weight && item.weight > 0 ? `${(item.weight * 100).toFixed(1)}%` : '平均',
+            请求数: requests,
+            成功率: requests > 0 ? `${((success / requests) * 100).toFixed(2)}%` : '—',
+            平均耗时: `${(requests > 0 ? (stat?.sumMs ?? 0) / requests : 0).toFixed(1)}ms`,
+            最长耗时: `${(stat?.maxMs ?? 0).toFixed(1)}ms`,
+          }
+        }
         const key = urlKeyOf(item.method ?? '', item.url ?? '')
         const rows = (detail.urlStats ?? []).filter(
           (row) => urlKeyOf(row.method, row.url) === key,
@@ -249,6 +264,7 @@ export function reportReviewPrompt(detail: ReportDetail): string {
           成功率: requests > 0 ? `${((success / requests) * 100).toFixed(2)}%` : '—',
           平均耗时: `${(requests > 0 ? sumMs / requests : 0).toFixed(1)}ms`,
           最长耗时: `${maxMs.toFixed(1)}ms`,
+          口径: 'URL 归并（旧报告，仅供参考）',
         }
       })
     : []
@@ -264,7 +280,13 @@ export function reportReviewPrompt(detail: ReportDetail): string {
       : '单接口'
   }
 并发：${report.concurrency}
-目标 QPS：${qps.target || '未设置'}
+目标 QPS：${
+    qps.target
+      ? config?.targetRpsScope === 'per_node'
+        ? `每节点 ${config.targetRps} × ${config.targetRpsNodes ?? 1} 节点 = 合计 ${qps.target}`
+        : qps.target
+      : '未设置'
+  }
 总请求：${report.totalRequests}，成功 ${report.successCount}，失败 ${report.errorCount}
 错误率：${((report.errorRate ?? 0) * 100).toFixed(2)}%
 平均耗时：${Math.round(report.avgRt)}ms，P50 ${Math.round(report.p50Rt)}ms，P95 ${Math.round(report.p95Rt)}ms，P99 ${Math.round(report.p99Rt)}ms

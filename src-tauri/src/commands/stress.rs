@@ -294,6 +294,7 @@ struct InterfaceCounter {
     success: AtomicU64,
     errors: AtomicU64,
     sum_ms: AtomicU64,
+    max_ms: AtomicU64,
 }
 
 struct Metrics {
@@ -466,6 +467,7 @@ impl Metrics {
                 counter.errors.fetch_add(1, Ordering::Relaxed);
             }
             counter.sum_ms.fetch_add(latency_ms, Ordering::Relaxed);
+            counter.max_ms.fetch_max(latency_ms, Ordering::Relaxed);
         }
     }
 
@@ -480,6 +482,25 @@ impl Metrics {
                     counter.errors.load(Ordering::Relaxed),
                     counter.sum_ms.load(Ordering::Relaxed),
                 )
+            })
+            .collect()
+    }
+
+    /// 按接口累计统计：报告「按接口汇总」的权威来源，不受 URL 键 / 采样抽稀影响
+    fn interface_stats(&self) -> Vec<crate::models::InterfaceStat> {
+        self.interface_counters
+            .iter()
+            .enumerate()
+            .filter_map(|(index, counter)| {
+                let requests = counter.total.load(Ordering::Relaxed);
+                (requests > 0).then(|| crate::models::InterfaceStat {
+                    index: index as u32,
+                    requests,
+                    success_count: counter.success.load(Ordering::Relaxed),
+                    error_count: counter.errors.load(Ordering::Relaxed),
+                    sum_ms: counter.sum_ms.load(Ordering::Relaxed) as f64,
+                    max_ms: counter.max_ms.load(Ordering::Relaxed) as f64,
+                })
             })
             .collect()
     }
@@ -934,6 +955,40 @@ impl RuntimeItem {
     }
 }
 
+/// 轮换 / 随机模式的可选条目：优先可用，其次未失效，全部失效时退回全量
+fn available_candidates(items: &[RuntimeItem], now: i64) -> Vec<usize> {
+    let mut candidates: Vec<usize> = (0..items.len())
+        .filter(|position| items[*position].available(now))
+        .collect();
+    if candidates.is_empty() {
+        candidates = (0..items.len())
+            .filter(|position| !items[*position].invalid)
+            .collect();
+    }
+    if candidates.is_empty() {
+        candidates = (0..items.len()).collect();
+    }
+    candidates
+}
+
+/// per_vu 定位：全量下标决定起点，起点不可用时按环形顺序向后探测
+///
+/// 起点由 `(全局 VU + 切片偏移 + 401 平移) % 全量条目数` 决定，不会因为
+/// 某节点本地把条目标失效而整体前移，保证同一全局 VU 在所有节点身份一致。
+fn pick_available(items: &[RuntimeItem], start: usize, now: i64) -> usize {
+    let len = items.len();
+    if items[start].available(now) {
+        return start;
+    }
+    if let Some(offset) = (1..len).find(|offset| items[(start + offset) % len].available(now)) {
+        return (start + offset) % len;
+    }
+    if let Some(offset) = (0..len).find(|offset| !items[(start + offset) % len].invalid) {
+        return (start + offset) % len;
+    }
+    start
+}
+
 /// 把一条绑定作用到本次变量：`*` 注入全部非空列，`""` 注入 value，其它注入指定列
 fn apply_binding_vars(
     vars: &mut HashMap<String, String>,
@@ -1006,6 +1061,8 @@ struct PoolRuntime {
     refresh: parking_lot::Mutex<HashMap<String, usize>>,
     /// 集群切片：本节点在全局 VU 轴上的起点（key = 池名）
     offsets: HashMap<String, usize>,
+    /// 集群切片：池全局条目数（切片只是其中一部分，报告容量按全量展示）
+    pool_totals: HashMap<String, usize>,
     /// 报告统计：每条被使用的次数（key = 池名，下标 = 条目位置）
     stat_items: HashMap<String, Vec<AtomicU64>>,
     /// 报告统计：刷新成功次数（key = 池名）
@@ -1062,6 +1119,7 @@ impl PoolRuntime {
             rng: AtomicU64::new(0x243F_6A88_85A3_08D3),
             refresh: parking_lot::Mutex::new(HashMap::new()),
             offsets: HashMap::new(),
+            pool_totals: HashMap::new(),
             stat_items,
             stat_refresh: parking_lot::Mutex::new(HashMap::new()),
             stat_unauthorized: parking_lot::Mutex::new(HashMap::new()),
@@ -1093,7 +1151,16 @@ impl PoolRuntime {
             .map(|binding| {
                 let name = binding.pool.trim();
                 let state = pools.get(name);
-                let total = state.map(|state| state.items.len()).unwrap_or(0);
+                // 集群切片只持有部分条目，容量按主节点下发的全局条目数展示
+                let total = state
+                    .map(|state| {
+                        self.pool_totals
+                            .get(name)
+                            .copied()
+                            .filter(|total| *total >= state.items.len())
+                            .unwrap_or(state.items.len())
+                    })
+                    .unwrap_or(0);
                 let invalid = state
                     .map(|state| {
                         state
@@ -1170,6 +1237,12 @@ impl PoolRuntime {
         self
     }
 
+    /// 注入池全局条目数：集群切片时报告容量仍按整池展示
+    fn with_totals(mut self, totals: HashMap<String, usize>) -> Self {
+        self.pool_totals = totals;
+        self
+    }
+
     /// 注入集群刷新中继：Some 时刷新交由主节点单飞
     fn with_relay(mut self, relay: Option<Arc<dyn PoolRefreshRelay>>) -> Self {
         self.relay = relay;
@@ -1237,39 +1310,37 @@ impl PoolRuntime {
                 if state.items.is_empty() {
                     continue;
                 }
-                // 优先在可用条目里选；全部不可用时退回未失效条目，保证压测继续
-                let mut candidates: Vec<usize> = (0..state.items.len())
-                    .filter(|position| state.items[*position].available(now))
-                    .collect();
-                if candidates.is_empty() {
-                    candidates = (0..state.items.len())
-                        .filter(|position| !state.items[*position].invalid)
-                        .collect();
-                }
-                if candidates.is_empty() {
-                    candidates = (0..state.items.len()).collect();
-                }
-                let len = candidates.len();
+                // per_vu 直接用全量下标定位，失效条目不再压缩候选列表；
+                // per_request / random 仍按可用条目紧凑排列，避免把失效条目计入轮次
                 let mode = binding_mode(group[0]);
                 // 游标 / 集群偏移都按池计算一次：同一池的多条绑定共用同一条身份
                 let cursor_key = pool.clone();
-                let base = match mode {
-                    "per_request" | "sequence" | "round_robin" => {
-                        let entry = cursors.entry(cursor_key).or_insert(0);
-                        let value = *entry;
-                        *entry = entry.wrapping_add(1);
-                        value % len
-                    }
-                    "random" => self.next_random() % len,
-                    // per_vu：同一 VU 在整个压测生命周期固定同一条；集群按全局 VU 偏移
-                    _ => {
-                        (vu as usize + self.offsets.get(pool.as_str()).copied().unwrap_or(0)) % len
-                    }
-                };
                 // 401 换条只做整体平移，不接管轮换：否则 per_request 会退化成 per_vu
                 let shift = refresh.get(pool.as_str()).copied().unwrap_or(0);
-                let position = (base + shift) % len;
-                let picked = candidates[position % len];
+                let picked = match mode {
+                    "per_request" | "sequence" | "round_robin" | "random" => {
+                        let candidates = available_candidates(&state.items, now);
+                        let len = candidates.len();
+                        let base = if mode == "random" {
+                            self.next_random() % len
+                        } else {
+                            let entry = cursors.entry(cursor_key).or_insert(0);
+                            let value = *entry;
+                            *entry = entry.wrapping_add(1);
+                            value % len
+                        };
+                        candidates[(base + shift) % len]
+                    }
+                    // per_vu：同一全局 VU 在所有节点都从同一条开始，不可用时按固定顺序探测
+                    _ => {
+                        let len = state.items.len();
+                        let start = (vu as usize
+                            + self.offsets.get(pool.as_str()).copied().unwrap_or(0)
+                            + shift)
+                            % len;
+                        pick_available(&state.items, start, now)
+                    }
+                };
                 picks.push((pool.clone(), picked));
                 if let Some(config) = state.refresh.as_ref() {
                     if config.is_http() {
@@ -2629,6 +2700,10 @@ pub(crate) struct PreparedStress {
     /// 渲染后的目标 URL（注册表展示与同目标判定）
     pub(crate) url_text: String,
     pub(crate) target_key: String,
+    /// 多接口任务的全部目标键（任一接口冲突即视为同目标）
+    pub(crate) target_keys: Vec<String>,
+    /// 本次任务的接口清单（刷新后恢复多接口编辑）
+    pub(crate) request_ids: Vec<i64>,
     errors_rx: mpsc::Receiver<ReportError>,
     records_rx: mpsc::UnboundedReceiver<ReportRequestRecord>,
     slow_rx: mpsc::Receiver<SlowRequest>,
@@ -3005,6 +3080,7 @@ fn build_pool_runtime(
     if !config.pool_slices.is_empty() {
         let mut items: HashMap<String, Vec<PoolItem>> = HashMap::new();
         let mut offsets: HashMap<String, usize> = HashMap::new();
+        let mut totals: HashMap<String, usize> = HashMap::new();
         let mut refresh = HashMap::new();
         let mut columns: HashMap<String, Vec<String>> = HashMap::new();
         for slice in &config.pool_slices {
@@ -3017,6 +3093,7 @@ fn build_pool_runtime(
             }
             items.insert(slice.name.clone(), slice.items.clone());
             offsets.insert(slice.name.clone(), slice.start_index);
+            totals.insert(slice.name.clone(), slice.total_items.max(slice.items.len()));
             columns.insert(slice.name.clone(), slice.columns.clone());
             if let Some(config) = slice.refresh.clone() {
                 refresh.insert(slice.name.clone(), config);
@@ -3047,6 +3124,7 @@ fn build_pool_runtime(
         return Ok(Some(Arc::new(
             PoolRuntime::new(bindings, items, columns, refresh)
                 .with_offsets(offsets)
+                .with_totals(totals)
                 .with_relay(relay),
         )));
     }
@@ -3486,10 +3564,13 @@ pub(crate) fn prepare_stress_with_relay(
     let (slow_tx, slow_rx) = mpsc::channel::<SlowRequest>(4096);
     let slow_threshold_ms = config.slow_threshold_ms.unwrap_or(0);
 
-    // 报告记录每个接口的最终目标与权重：前端据此把 URL 汇总「翻译」成接口视图
+    // 报告记录每个接口的最终目标与权重：前端据此把 URL 汇总「翻译」成接口视图。
+    // weight 是归一后的实际占比（展示 / 占比口径）；weightInput 保留用户原始输入，
+    // 报告页「再次运行」按原始权重回填，避免整数输入框把 3:1:1 压成平均分配
     let request_targets = requests
         .iter()
-        .map(|item| {
+        .zip(defs.iter())
+        .map(|(item, def)| {
             json!({
                 "requestId": item.request_id,
                 "name": item.name,
@@ -3497,6 +3578,7 @@ pub(crate) fn prepare_stress_with_relay(
                 "url": item.url_text,
                 "urlTemplate": item.url_template,
                 "weight": item.weight,
+                "weightInput": def.weight.unwrap_or(0.0),
             })
         })
         .collect::<Vec<_>>();
@@ -3574,6 +3656,20 @@ pub(crate) fn prepare_stress_with_relay(
         primary.url_text.clone()
     };
 
+    // 多接口任务：所有接口的目标键与接口清单，供注册表判定冲突与刷新恢复
+    let target_keys: Vec<String> = requests
+        .iter()
+        .filter_map(|request| {
+            reqwest::Url::parse(&request.url_text)
+                .ok()
+                .map(|url| target_key_of(request.method.as_str(), &url))
+        })
+        .collect();
+    let request_ids: Vec<i64> = requests
+        .iter()
+        .filter_map(|request| request.request_id)
+        .collect();
+
     let ctx = RunCtx {
         client,
         config,
@@ -3608,6 +3704,8 @@ pub(crate) fn prepare_stress_with_relay(
         concurrent,
         url_text,
         target_key,
+        target_keys,
+        request_ids,
         errors_rx,
         records_rx,
         slow_rx,
@@ -3649,6 +3747,8 @@ pub(crate) struct EngineOutcome {
     pub url_stats_complete: bool,
     /// 按接口（配置 requests 下标）的每秒曲线
     pub interface_samples: Vec<crate::models::InterfaceSamplePoint>,
+    /// 按接口的累计统计（请求数 / 成功失败 / 平均耗时 / 最长耗时）
+    pub interface_stats: Vec<crate::models::InterfaceStat>,
     pub message: Option<String>,
 }
 
@@ -3739,6 +3839,8 @@ pub(crate) async fn run_engine(
         concurrent,
         url_text: _,
         target_key: _,
+        target_keys: _,
+        request_ids: _,
         mut errors_rx,
         mut records_rx,
         mut slow_rx,
@@ -4009,15 +4111,18 @@ pub(crate) async fn run_engine(
                 });
             }
             prev_interfaces = iface_now;
-            for point in &iface_points {
-                interface_samples.push(crate::models::InterfaceSamplePoint {
-                    elapsed_sec: elapsed,
-                    index: point.index,
-                    qps: point.qps,
-                    success_count: point.success_count,
-                    error_count: point.error_count,
-                    avg_rt: point.avg_rt,
-                });
+            // 单接口报告不需要接口曲线：与整体 QPS 完全重复，跳过以减小报告体积
+            if ctx.requests.len() > 1 {
+                for point in &iface_points {
+                    interface_samples.push(crate::models::InterfaceSamplePoint {
+                        elapsed_sec: elapsed,
+                        index: point.index,
+                        qps: point.qps,
+                        success_count: point.success_count,
+                        error_count: point.error_count,
+                        avg_rt: point.avg_rt,
+                    });
+                }
             }
 
             // 阶梯汇总：用区间增量累加到所属阶段，阶段内 P95 由真实直方图重算
@@ -4216,6 +4321,8 @@ pub(crate) async fn run_engine(
     let error_types = metrics.error_types();
     // URL 聚合与明细采集解耦：这里拿到最终（已脱敏）的逐地址统计
     let (url_stats, url_stats_complete) = metrics.url_stats();
+    // 按接口累计统计：不经过每秒采样，长压测抽稀后仍保持准确
+    let interface_stats = metrics.interface_stats();
 
     // 运行期指标并入配置快照：避免为统计项新增表列，读取集中在 ReportDetail.config
     let config_snapshot = with_runtime_metrics(
@@ -4234,6 +4341,9 @@ pub(crate) async fn run_engine(
             "cpuPeakCores": (monitor.cpu_peak * 10.0).round() / 10.0,
             "memPeakMb": monitor.mem_peak_mb,
             "sampleIntervalSec": sample_step,
+            // 多接口报告「按接口汇总」与按接口 QPS 同源，避免用 URL 统计近似归并
+            "interfaceStats": interface_stats.clone(),
+            "interfaceStatsComplete": true,
         }),
     );
     // 峰值专题与集群报告同一口径：报告页 / 导出 / AI 都读 config.metricsPeaks
@@ -4341,6 +4451,7 @@ pub(crate) async fn run_engine(
         url_stats,
         url_stats_complete,
         interface_samples: decimate_interface_samples(interface_samples),
+        interface_stats,
         message: auto_stop,
     }
 }
@@ -4426,6 +4537,8 @@ pub async fn stress_start(
         name: prepared.name.clone(),
         target: prepared.url_text.clone(),
         target_key: prepared.target_key.clone(),
+        target_keys: prepared.target_keys.clone(),
+        request_ids: prepared.request_ids.clone(),
         plan_id: config.plan_id,
         request_id: config.request_id,
         concurrent: prepared.peak,
@@ -4496,6 +4609,8 @@ pub async fn run_stress_case(
         name: prepared.name.clone(),
         target: prepared.url_text.clone(),
         target_key: prepared.target_key.clone(),
+        target_keys: prepared.target_keys.clone(),
+        request_ids: prepared.request_ids.clone(),
         plan_id: config.plan_id,
         request_id: config.request_id,
         concurrent: prepared.peak,
@@ -5203,6 +5318,81 @@ mod tests {
     }
 
     #[test]
+    fn normalize_request_weights_multi_interface() {
+        // 16 个接口全部未设置：各 1/16
+        let equal = normalize_request_weights(&[0.0; 16]);
+        assert_eq!(equal.len(), 16);
+        assert!((equal.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(equal.iter().all(|weight| (weight - 0.0625).abs() < 1e-9));
+        // 3:1:1，未设置按 1 参与
+        let mixed = normalize_request_weights(&[3.0, 1.0, 0.0]);
+        assert!((mixed[0] - 0.6).abs() < 1e-9);
+        assert!((mixed[1] - 0.2).abs() < 1e-9);
+        assert!((mixed[2] - 0.2).abs() < 1e-9);
+        // 负数与 0 一样按未设置处理
+        let negative = normalize_request_weights(&[2.0, -5.0]);
+        assert!((negative[0] - 2.0 / 3.0).abs() < 1e-9);
+        assert!((negative[1] - 1.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pick_request_follows_normalized_weights() {
+        let prepared = |name: &str, weight: f64| PreparedRequest {
+            request_id: None,
+            name: name.to_string(),
+            method: reqwest::Method::GET,
+            url_template: "http://127.0.0.1/x".to_string(),
+            url_text: "http://127.0.0.1/x".to_string(),
+            headers: Vec::new(),
+            params: Vec::new(),
+            body_type: "none".to_string(),
+            body: None,
+            raw_auth: None,
+            auth: RequestAuth::default(),
+            cookie: None,
+            req_bytes: 0,
+            weight,
+        };
+        let config: StressConfig = serde_json::from_str(r#"{"url":"http://127.0.0.1/x"}"#).unwrap();
+        let (errors_tx, _errors_rx) = mpsc::channel::<ReportError>(8);
+        let (records_tx, _records_rx) = mpsc::unbounded_channel::<ReportRequestRecord>();
+        let (slow_tx, _slow_rx) = mpsc::channel::<SlowRequest>(8);
+        let ctx = RunCtx {
+            client: reqwest::Client::new(),
+            config,
+            vars: HashMap::new(),
+            pools: None,
+            requests: vec![prepared("a", 0.6), prepared("b", 0.3), prepared("c", 0.1)],
+            total_weight: 1.0,
+            metrics: Arc::new(Metrics::new_with_interfaces(3)),
+            control: Arc::new(Control::new(1, 0)),
+            start: Instant::now(),
+            deadline: Instant::now() + Duration::from_secs(1),
+            cancel: Arc::new(AtomicBool::new(false)),
+            errors: errors_tx,
+            records: records_tx,
+            slow_tx,
+            slow_limit: 0,
+            slow_threshold_ms: 0,
+            capture: Arc::new(AtomicU8::new(0)),
+        };
+        let mut rng = Rng::new(42);
+        let mut counts = [0u32; 3];
+        for _ in 0..100_000 {
+            counts[pick_request(&ctx, &mut rng)] += 1;
+        }
+        let total: f64 = counts.iter().sum::<u32>() as f64;
+        // 10 万次抽样下，各接口实际占比应贴近配置权重（允许 1.5 个百分点抽样误差）
+        for (count, weight) in counts.iter().zip([0.6, 0.3, 0.1]) {
+            let ratio = *count as f64 / total;
+            assert!(
+                (ratio - weight).abs() < 0.015,
+                "接口占比 {ratio} 偏离权重 {weight}"
+            );
+        }
+    }
+
+    #[test]
     fn effective_requests_falls_back_to_single_definition() {
         let config: StressConfig =
             serde_json::from_str(r#"{"url":"http://127.0.0.1/x","method":"POST"}"#).unwrap();
@@ -5399,6 +5589,79 @@ mod tests {
             counts.values().all(|count| *count == 10),
             "逐请求轮换应当均匀覆盖每个条目：{counts:?}"
         );
+    }
+
+    /// per_vu 起点稳定：其它条目失效不会把起点整体前移，只从起点向后探测
+    #[test]
+    fn per_vu_probe_keeps_global_start() {
+        let now = 1_000;
+        let mut items: Vec<RuntimeItem> = (0..5)
+            .map(|index| {
+                RuntimeItem::from_pool_item(
+                    PoolItem {
+                        id: index as i64 + 1,
+                        value: format!("t{index}"),
+                        account: None,
+                        weight: 1.0,
+                        expires_at: 0,
+                        data: HashMap::new(),
+                    },
+                    &[],
+                )
+            })
+            .collect();
+        assert_eq!(pick_available(&items, 2, now), 2);
+        // 前面的条目标失效不影响起点
+        items[0].invalid = true;
+        assert_eq!(pick_available(&items, 2, now), 2);
+        // 起点本身不可用：固定向后探测
+        items[2].invalid = true;
+        assert_eq!(pick_available(&items, 2, now), 3);
+        // 全部不可用：退回起点，保证压测继续
+        for item in &mut items {
+            item.invalid = true;
+        }
+        assert_eq!(pick_available(&items, 2, now), 2);
+    }
+
+    /// 两台机器各自的失效条目不同，但同一全局 VU 仍取同一条目
+    #[tokio::test]
+    async fn per_vu_identity_does_not_drift_with_other_entries_invalid() {
+        let base: HashMap<String, String> = HashMap::new();
+        let client = reqwest::Client::new();
+        for expired in [0usize, 1] {
+            let items: Vec<PoolItem> = (0..5)
+                .map(|index| PoolItem {
+                    id: index as i64 + 1,
+                    value: format!("t{index}"),
+                    account: None,
+                    weight: 1.0,
+                    // 两个节点各自让不同条目过期，其他条目状态不同
+                    expires_at: if index == expired { 1 } else { 0 },
+                    data: HashMap::new(),
+                })
+                .collect();
+            let runtime = PoolRuntime::new(
+                vec![PoolBinding {
+                    pool: "tokens".to_string(),
+                    target: "token".to_string(),
+                    ..Default::default()
+                }],
+                HashMap::from([("tokens".to_string(), items)]),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .with_offsets(HashMap::from([("tokens".to_string(), 0)]));
+            let overlay = runtime
+                .overlay(&client, &base, 2)
+                .await
+                .expect("per_vu 应产生覆盖层");
+            assert_eq!(
+                overlay.vars.get("token").map(String::as_str),
+                Some("t2"),
+                "全局 VU 2 在条目 {expired} 失效时仍应从第 2 条开始"
+            );
+        }
     }
 
     /// 跨池注入同名变量会静默覆盖，必须在启动前拦下
@@ -5599,6 +5862,65 @@ mod tests {
 
         // 桶没有变化时不产生空增量
         assert!(bucket_delta(&buckets, &mut previous).is_empty());
+    }
+
+    #[test]
+    fn interface_stats_track_counts_sum_and_max() {
+        let metrics = Metrics::new_with_interfaces(2);
+        metrics.record(
+            "GET",
+            "https://a.test/a",
+            0,
+            10,
+            5,
+            5,
+            200,
+            10,
+            10,
+            true,
+            None,
+            0,
+        );
+        metrics.record(
+            "GET",
+            "https://a.test/a",
+            0,
+            30,
+            5,
+            5,
+            200,
+            10,
+            10,
+            true,
+            None,
+            0,
+        );
+        metrics.record(
+            "POST",
+            "https://a.test/b",
+            0,
+            20,
+            5,
+            5,
+            500,
+            10,
+            10,
+            false,
+            Some("boom"),
+            1,
+        );
+        let stats = metrics.interface_stats();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0].index, 0);
+        assert_eq!(stats[0].requests, 2);
+        assert_eq!(stats[0].success_count, 2);
+        assert_eq!(stats[0].error_count, 0);
+        assert_eq!(stats[0].sum_ms, 40.0);
+        assert_eq!(stats[0].max_ms, 30.0);
+        assert_eq!(stats[1].index, 1);
+        assert_eq!(stats[1].requests, 1);
+        assert_eq!(stats[1].error_count, 1);
+        assert_eq!(stats[1].max_ms, 20.0);
     }
 
     #[test]

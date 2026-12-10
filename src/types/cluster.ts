@@ -119,6 +119,8 @@ export interface ClusterNodeInfo {
   missingVars?: string[]
   /** 从节点是否支持池自定义列 / 自动注入（v20） */
   poolColumns: boolean
+  /** 从节点是否支持加密池切片；false 时池数据（token 等）明文下发 */
+  poolCrypto: boolean
   /** 是否提供加密公钥：旧节点为 false 时只能读取本机同名环境 */
   envBundle: boolean
   /** 本次下发给该节点的池切片字节数（prepare 后才有） */

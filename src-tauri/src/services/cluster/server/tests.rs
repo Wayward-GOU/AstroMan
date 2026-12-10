@@ -12,6 +12,128 @@ fn pool_slice_size_limit_rejects_oversized() {
     assert!(message.contains("缩小池条目或增加节点"));
 }
 
+fn pool_items(range: std::ops::RangeInclusive<i64>) -> Vec<PoolItem> {
+    range
+        .map(|id| PoolItem {
+            id,
+            value: format!("v{id}"),
+            account: None,
+            weight: 1.0,
+            expires_at: 0,
+            data: std::collections::HashMap::new(),
+        })
+        .collect()
+}
+
+/// per_vu + 条目充足：按全局 VU 区间切连续窗口，节点之间不重叠且拼起来正好覆盖 0..total
+#[test]
+fn per_vu_slices_contiguous_windows_when_items_enough() {
+    let pool = pool_items(1..=100);
+    // (node_index, vu_start, vu_count)，共 10 个 VU、3 个节点
+    let layout = [(0usize, 0u32, 3u32), (1, 3, 4), (2, 7, 3)];
+    let mut seen = Vec::new();
+    for (node_index, vu_start, vu_count) in layout {
+        let (slice, start_index) = slice_pool_items(
+            pool.clone(),
+            "per_vu",
+            node_index,
+            layout.len(),
+            vu_start,
+            vu_count,
+            10,
+        );
+        assert_eq!(start_index, 0);
+        assert_eq!(slice.len(), vu_count as usize);
+        assert_eq!(slice.first().unwrap().id, vu_start as i64 + 1);
+        seen.extend(slice.into_iter().map(|item| item.id));
+    }
+    assert_eq!(seen, (1..=10).collect::<Vec<_>>());
+}
+
+/// per_vu + 条目不足：整份下发并带上全局偏移，同一全局 VU 在任意节点命中同一条
+#[test]
+fn per_vu_keeps_global_identity_when_items_short() {
+    let pool = pool_items(1..=5);
+    let layout = [(0usize, 0u32, 3u32), (1, 3, 4), (2, 7, 3)];
+    for (node_index, vu_start, vu_count) in layout {
+        let (slice, offset) = slice_pool_items(
+            pool.clone(),
+            "per_vu",
+            node_index,
+            layout.len(),
+            vu_start,
+            vu_count,
+            10,
+        );
+        assert_eq!(slice.len(), 5);
+        assert_eq!(offset, vu_start as usize);
+        for local_vu in 0..vu_count {
+            let picked = &slice[(local_vu as usize + offset) % slice.len()];
+            let global_vu = vu_start + local_vu;
+            assert_eq!(picked.id, (global_vu as usize % 5) as i64 + 1);
+        }
+    }
+}
+
+/// 边界：条目数恰好等于总 VU、以及单节点时，切片仍完整覆盖且不重复
+#[test]
+fn pool_slices_cover_exactly_at_boundary() {
+    let pool = pool_items(1..=10);
+    let layout = [(0usize, 0u32, 3u32), (1, 3, 4), (2, 7, 3)];
+    let mut seen = Vec::new();
+    for (node_index, vu_start, vu_count) in layout {
+        let (slice, offset) = slice_pool_items(
+            pool.clone(),
+            "per_vu",
+            node_index,
+            layout.len(),
+            vu_start,
+            vu_count,
+            10,
+        );
+        assert_eq!(offset, 0);
+        assert_eq!(slice.len(), vu_count as usize);
+        seen.extend(slice.into_iter().map(|item| item.id));
+    }
+    assert_eq!(seen, (1..=10).collect::<Vec<_>>());
+
+    // 单节点：per_vu 与 per_request 都应拿到整池
+    let (single, offset) = slice_pool_items(pool.clone(), "per_vu", 0, 1, 0, 10, 10);
+    assert_eq!(offset, 0);
+    assert_eq!(single.len(), 10);
+
+    let (single, offset) = slice_pool_items(pool, "per_request", 0, 1, 0, 10, 10);
+    assert_eq!(offset, 0);
+    assert_eq!(single.len(), 10);
+}
+
+/// per_request / random 按节点序号分片：互不重叠，合起来正好覆盖整池（主节点也参与分片）
+#[test]
+fn per_request_shards_partition_the_pool() {
+    let pool = pool_items(1..=10);
+    let mut seen = Vec::new();
+    for node_index in 0..3 {
+        let (slice, offset) =
+            slice_pool_items(pool.clone(), "per_request", node_index, 3, 0, 0, 10);
+        assert_eq!(offset, 0);
+        seen.extend(slice.into_iter().map(|item| item.id));
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, (1..=10).collect::<Vec<_>>());
+
+    let random = (0..3)
+        .flat_map(|node_index| {
+            slice_pool_items(pool.clone(), "random", node_index, 3, 0, 0, 10)
+                .0
+                .into_iter()
+                .map(|item| item.id)
+        })
+        .collect::<Vec<_>>();
+    let mut random = random;
+    random.sort_unstable();
+    assert_eq!(random, (1..=10).collect::<Vec<_>>());
+}
+
 #[test]
 fn pair_code_is_fixed_width_digits() {
     for _ in 0..20 {

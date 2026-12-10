@@ -70,6 +70,11 @@ const planId = ref<number | null>(null)
 const planSettings = ref<PlanSettings>({})
 const planStages = ref<StressStage[]>([])
 const planEnvId = ref<number | null>(null)
+/** 计划里的接口清单与权重；多接口计划才会非空，为空时退回 plan.requestId 单接口 */
+const planRequestTargets = ref<{ requestId: number; weight: number }[]>([])
+/** 计划配置加载状态：加载中/加载失败时禁止创建，避免用默认并发或只下发主接口 */
+const planLoading = ref(false)
+const planLoadError = ref('')
 const environments = ref<Environment[]>([])
 const totalConcurrent = ref(20)
 const port = ref(17801)
@@ -112,11 +117,18 @@ const projectOptions = computed(() =>
 )
 
 const planOptions = computed(() =>
-  plans.value.map((item) => ({
-    value: item.id,
-    label: `#${item.id} ${item.name}${item.requestMissing ? '（接口缺失）' : ''}`,
-    disabled: item.requestMissing || !item.requestId,
-  })),
+  plans.value.map((item) => {
+    const available =
+      item.availableCount ?? (item.requestMissing ? 0 : item.requestId ? 1 : 0)
+    const total = item.requestCount ?? (item.requestId ? 1 : 0)
+    const missing = total > 0 && available < total
+    return {
+      value: item.id,
+      label: `#${item.id} ${item.name}${missing ? `（${total - available} 个接口缺失）` : ''}`,
+      // 只要还有可用接口就允许创建；全部缺失才禁用
+      disabled: available === 0,
+    }
+  }),
 )
 
 const selectedPlan = computed(
@@ -189,12 +201,31 @@ const planStageAlert = computed(() =>
     : '',
 )
 
+/** 计划是否配置了多个接口：分布式任务按与单机相同的权重规则合并压测 */
+const planMultiTarget = computed(() => planRequestTargets.value.length > 1)
+
+/** 本次分布式任务实际要压的接口数 */
+const planTargetCount = computed(
+  () =>
+    planRequestTargets.value.length ||
+    selectedPlan.value?.requestCount ||
+    (selectedPlan.value?.requestId ? 1 : 0),
+)
+
+/** 计划当前仍可用的接口数：任一接口存在即可创建任务 */
+const planAvailableCount = computed(() => {
+  const plan = selectedPlan.value
+  if (!plan) return 0
+  return plan.availableCount ?? (plan.requestMissing ? 0 : plan.requestId ? 1 : 0)
+})
+
 const canCreate = computed(
   () =>
     !!projectId.value &&
     !!selectedPlan.value &&
-    !!selectedPlan.value.requestId &&
-    !selectedPlan.value.requestMissing,
+    !planLoading.value &&
+    !planLoadError.value &&
+    planAvailableCount.value > 0,
 )
 
 /* ---------- 主节点：会话 ---------- */
@@ -605,13 +636,20 @@ watch(planId, async (id) => {
   planSettings.value = {}
   planStages.value = []
   planEnvId.value = null
-  if (!id) return
+  planRequestTargets.value = []
+  planLoadError.value = ''
+  if (!id) {
+    planLoading.value = false
+    return
+  }
+  planLoading.value = true
   try {
     const plan = await api.planGet(id)
     const config = plan.config as {
       settings?: PlanSettings
       stages?: StressStage[]
       envId?: number | null
+      requests?: { requestId?: number | null; weight?: number | null }[]
     } | null
     planSettings.value = config?.settings ?? {}
     planStages.value = Array.isArray(config?.stages)
@@ -620,12 +658,22 @@ watch(planId, async (id) => {
           durationSec: Math.max(1, numberOr(item.durationSec, 1)),
         }))
       : []
+    // 多接口计划：恢复接口清单与权重，创建任务时逐个取最新定义下发
+    planRequestTargets.value = (config?.requests ?? [])
+      .map((item) => ({
+        requestId: Number(item.requestId) || 0,
+        weight: Number(item.weight) || 0,
+      }))
+      .filter((item) => item.requestId > 0)
     planEnvId.value = config?.envId ?? null
     totalConcurrent.value = planStagesMode.value
       ? Math.max(1, planPeakConcurrent.value)
       : Math.max(1, numberOr(planSettings.value.concurrent, 20))
   } catch (error) {
+    planLoadError.value = String(error)
     message.error(String(error))
+  } finally {
+    planLoading.value = false
   }
 })
 
@@ -678,9 +726,10 @@ function limitText(node: ClusterNodeInfo) {
   return max >= nodeBudgetCap(node, masterBudget) ? `${min} ~ 预算` : `${min} ~ ${max}`
 }
 
-function buildConfig(detail: HttpRequestDetail): StressConfig {
+function buildConfig(details: HttpRequestDetail[], weights: number[]): StressConfig {
   const settings = planSettings.value
   const stagesMode = planStagesMode.value
+  const primary = details[0]
   const total = Math.max(
     1,
     Math.min(
@@ -697,16 +746,32 @@ function buildConfig(detail: HttpRequestDetail): StressConfig {
       }
     : null
   return {
-    requestId: detail.id,
+    requestId: primary.id,
     projectId: selectedPlan.value?.projectId ?? projectId.value ?? undefined,
     planId: selectedPlan.value?.id ?? undefined,
-    name: selectedPlan.value?.name ?? detail.name,
-    method: detail.method,
-    url: detail.url,
-    headers: detail.headers,
-    params: detail.params,
-    bodyType: detail.bodyType,
-    body: detail.body,
+    name: selectedPlan.value?.name ?? primary.name,
+    method: primary.method,
+    url: primary.url,
+    headers: primary.headers,
+    params: primary.params,
+    bodyType: primary.bodyType,
+    body: primary.body,
+    // 多接口计划：与单机一致，各接口保留自己的定义，按权重共享同一 Token / 参数池
+    requests:
+      details.length > 1
+        ? details.map((item, index) => ({
+            requestId: item.id ?? null,
+            name: item.name,
+            method: item.method,
+            url: item.url,
+            headers: item.headers,
+            params: item.params,
+            bodyType: item.bodyType,
+            body: item.body,
+            auth: item.auth ?? null,
+            weight: weights[index] || 0,
+          }))
+        : undefined,
     envId: planEnvId.value,
     varPolicy: varPolicy.value,
     insecure: settings.insecure === true,
@@ -737,8 +802,21 @@ function buildConfig(detail: HttpRequestDetail): StressConfig {
 
 async function createSession() {
   const plan = selectedPlan.value
-  const requestId = plan?.requestId
-  if (!plan || !requestId) {
+  // 计划配置还在加载/加载失败时禁止创建：否则会用默认并发并只下发主接口
+  if (planLoading.value) {
+    message.warning('计划配置还在加载，请稍后再创建任务')
+    return
+  }
+  if (planLoadError.value) {
+    message.error('计划配置加载失败，请重新选择计划后再创建')
+    return
+  }
+  const targets = planRequestTargets.value.length
+    ? planRequestTargets.value
+    : plan?.requestId
+      ? [{ requestId: plan.requestId, weight: 0 }]
+      : []
+  if (!plan || !targets.length) {
     message.warning('请选择已绑定接口的计划')
     return
   }
@@ -748,10 +826,29 @@ async function createSession() {
   }
   creating.value = true
   try {
-    const detail = await api.requestGet(requestId)
-    if (!detail.url.trim()) {
-      message.warning('该计划的接口还没有填写 URL，请先到请求编辑器补全')
+    // 多接口计划：逐个取定义，已删除或缺少 URL 的接口跳过并提示，避免整份计划不可用
+    const details: HttpRequestDetail[] = []
+    const targetWeights: number[] = []
+    const skipped: string[] = []
+    for (const target of targets) {
+      try {
+        const detail = await api.requestGet(target.requestId)
+        if (!detail.url.trim()) {
+          skipped.push(detail.name || `#${target.requestId}`)
+          continue
+        }
+        details.push(detail)
+        targetWeights.push(target.weight)
+      } catch {
+        skipped.push(`#${target.requestId}`)
+      }
+    }
+    if (!details.length) {
+      message.error('计划里的接口都已不存在，请重新选择接口或更新计划')
       return
+    }
+    if (skipped.length) {
+      message.warning(`以下接口已不存在或缺少 URL，本次跳过：${skipped.join('、')}`)
     }
     weightDirty.value = {}
     weights.value = {}
@@ -760,7 +857,7 @@ async function createSession() {
     const snapshot = await api.clusterMasterCreate({
       planId: plan.id,
       planName: plan.name,
-      config: buildConfig(detail),
+      config: buildConfig(details, targetWeights),
       envName: planEnvName.value,
       port: numberOr(port.value, protocol.value?.defaultPort ?? 17801),
       pairCodeTtlSec: pairTtlSeconds.value,
@@ -1196,11 +1293,12 @@ function compatTitle(node: ClusterNodeInfo): string {
   const lacks: string[] = []
   if (!node.poolColumns) lacks.push('数据池自定义列 / 自动注入')
   if (!node.envBundle) lacks.push('加密环境变量下发（将只读本机同名环境）')
-  return lacks.length ? `旧版节点：不支持${lacks.join('、')}` : '支持数据池自定义列与加密环境变量'
+  if (!node.poolCrypto) lacks.push('池数据加密下发（Token / 账号将明文传输）')
+  return lacks.length ? `旧版节点：不支持${lacks.join('、')}` : '支持数据池自定义列、加密环境变量与加密池数据'
 }
 
 function nodeCompatText(node: ClusterNodeInfo): string {
-  return node.poolColumns && node.envBundle ? '新版' : '旧版'
+  return node.poolColumns && node.envBundle && node.poolCrypto ? '新版' : '旧版'
 }
 
 function peakText(node: ClusterNodeInfo): string {
@@ -1804,7 +1902,7 @@ onBeforeUnmount(() => {
                       <a-select
                         v-model:value="planId"
                         :options="planOptions"
-                        :loading="plansLoading"
+                        :loading="plansLoading || planLoading"
                         show-search
                         option-filter-prop="label"
                         placeholder="选择已绑定接口的计划"
@@ -1825,8 +1923,15 @@ onBeforeUnmount(() => {
                   <div class="preview-row">
                     <span class="preview-label">目标</span>
                     <span class="mono preview-value">
-                      {{ selectedPlan.method || 'GET' }}
-                      {{ selectedPlan.resolvedUrl || selectedPlan.urlTemplate || '—' }}
+                      <template v-if="planMultiTarget">
+                        {{ planTargetCount }} 个接口 · 按权重合并（首个
+                        {{ selectedPlan.method || 'GET' }}
+                        {{ selectedPlan.resolvedUrl || selectedPlan.urlTemplate || '—' }}）
+                      </template>
+                      <template v-else>
+                        {{ selectedPlan.method || 'GET' }}
+                        {{ selectedPlan.resolvedUrl || selectedPlan.urlTemplate || '—' }}
+                      </template>
                     </span>
                   </div>
                   <div class="preview-row">
@@ -2397,7 +2502,7 @@ onBeforeUnmount(() => {
                   <span
                     v-if="record.role === 'slave'"
                     class="st-pill"
-                    :class="record.poolColumns && record.envBundle ? 'ok' : 'warn'"
+                    :class="record.poolColumns && record.envBundle && record.poolCrypto ? 'ok' : 'warn'"
                     :title="compatTitle(record)"
                   >
                     {{ nodeCompatText(record) }}
@@ -2479,7 +2584,7 @@ onBeforeUnmount(() => {
                   <span
                     v-else
                     class="st-pill"
-                    :class="record.poolColumns && record.envBundle ? 'ok' : 'warn'"
+                    :class="record.poolColumns && record.envBundle && record.poolCrypto ? 'ok' : 'warn'"
                     :title="compatTitle(record)"
                   >
                     {{ nodeCompatText(record) }}

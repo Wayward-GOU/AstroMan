@@ -194,8 +194,12 @@ function apdexGrade(apdex: number): string {
 
 function durationSeconds(detail: ReportDetail): number {
   const report = detail.report
-  if (!report.startTime || !report.endTime) return 1
-  return Math.max(1, (report.endTime - report.startTime) / 1000)
+  if (report.startTime && report.endTime && report.endTime > report.startTime) {
+    return (report.endTime - report.startTime) / 1000
+  }
+  // 旧报告没有起止时间：退回最后一条采样的相对秒，避免按 1 秒折算把带宽放大
+  const last = detail.samples?.[detail.samples.length - 1]?.elapsedSec ?? 0
+  return Math.max(1, last)
 }
 
 function bandwidthKb(bytes: number, seconds: number): string {
@@ -626,8 +630,86 @@ function interfaceTargetsOf(detail: ReportDetail): Array<{ index: number; label:
   const targets = detail.config?.requests ?? []
   return targets.map((target, index) => ({
     index,
-    label: target.name || target.url || `接口 ${index + 1}`,
+    // 带序号：接口可能重名，曲线图例与采样表只靠名称无法区分
+    label: `#${index + 1} ${target.name || target.url || '未命名接口'}`,
   }))
+}
+
+/** 按接口汇总行：优先取引擎上报的终态统计，旧报告回退 URL 归并（仅供参考） */
+interface InterfaceSummaryRow {
+  index: number
+  name: string
+  method: string
+  url: string
+  weight: number
+  requests: number
+  success: number
+  errors: number
+  avgMs: number
+  maxMs: number
+  /** true = 旧报告没有接口终态统计，按 URL 归并 */
+  estimated: boolean
+}
+
+/** 接口匹配键：忽略查询串差异（与报告详情保持一致） */
+function requestUrlKey(method: string, url: string): string {
+  let path = url
+  try {
+    const parsed = new URL(url)
+    path = `${parsed.origin}${parsed.pathname}`
+  } catch {
+    path = url.split('?')[0]
+  }
+  return `${(method || '').toUpperCase()} ${path}`
+}
+
+function interfaceSummaryRows(detail: ReportDetail): InterfaceSummaryRow[] {
+  const targets = detail.config?.requests ?? []
+  if (targets.length < 2) return []
+  const stats = detail.config?.metrics?.interfaceStats
+  if (stats?.length) {
+    return targets.map((target, index) => {
+      const stat = stats.find((item) => item.index === index)
+      const requests = stat?.requests ?? 0
+      return {
+        index,
+        name: target.name || target.url || `接口 ${index + 1}`,
+        method: target.method ?? '',
+        url: target.url ?? target.urlTemplate ?? '',
+        weight: target.weight ?? 0,
+        requests,
+        success: stat?.successCount ?? 0,
+        errors: stat?.errorCount ?? 0,
+        avgMs: requests > 0 ? (stat?.sumMs ?? 0) / requests : 0,
+        maxMs: stat?.maxMs ?? 0,
+        estimated: false,
+      }
+    })
+  }
+  // 旧报告没有接口终态统计：按 URL 归并（同路径不同查询串会合并，仅供参考）
+  const urlStats = detail.urlStats ?? []
+  return targets.map((target, index) => {
+    const key = requestUrlKey(target.method ?? '', target.url ?? '')
+    const rows = urlStats.filter((row) => requestUrlKey(row.method, row.url) === key)
+    const requests = rows.reduce((sum, row) => sum + row.requests, 0)
+    const success = rows.reduce((sum, row) => sum + row.successCount, 0)
+    const errors = rows.reduce((sum, row) => sum + row.errorCount, 0)
+    const sumMs = rows.reduce((sum, row) => sum + row.avgMs * row.requests, 0)
+    const maxMs = rows.reduce((max, row) => Math.max(max, row.maxMs), 0)
+    return {
+      index,
+      name: target.name || target.url || `接口 ${index + 1}`,
+      method: target.method ?? '',
+      url: target.url ?? target.urlTemplate ?? '',
+      weight: target.weight ?? 0,
+      requests,
+      success,
+      errors,
+      avgMs: requests > 0 ? sumMs / requests : 0,
+      maxMs,
+      estimated: true,
+    }
+  })
 }
 let gradientSeq = 0
 
@@ -799,7 +881,7 @@ function lineChart(title: string, options: LineChartOptions): string {
         const time = pointsX[Math.min(index, pointsX.length - 1)] ?? t0
         return `${X(time).toFixed(1)},${Y(value).toFixed(1)}`
       })
-      return `<polyline fill="none" stroke="${item.color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"${
+      return `<polyline fill="none" stroke="${item.color}" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"${
         item.dashed ? ' stroke-dasharray="4 3"' : ''
       } points="${segments.join(' ')}"/>`
     })
@@ -1107,7 +1189,7 @@ ${grids}<line x1="${pad.left}" y1="${pad.top + plotH}" x2="${width - pad.right}"
   }" stroke="#cfd7db" stroke-width="1"/>
 <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + plotH}" stroke="#cfd7db" stroke-width="1"/>
 ${xAxis}<path d="${area}" fill="#14655a" fill-opacity=".07"/>
-<polyline fill="none" stroke="#14655a" stroke-width="1.8" stroke-linejoin="round" points="${line}"/>
+<polyline fill="none" stroke="#14655a" stroke-width="1.3" stroke-linejoin="round" points="${line}"/>
 ${markers}
 </svg></figure>`
 }
@@ -1162,7 +1244,7 @@ function radarChart(dims: Array<{ label: string; score: number | null }>): strin
     .join('')
 
   return `<svg viewBox="0 0 ${size} ${size}" style="max-width:250px;margin:0 auto;display:block" role="img" aria-label="四维体检雷达图">
-${rings}${axes}<polygon points="${shape}" fill="rgba(20,101,90,.14)" stroke="#14655a" stroke-width="1.6"/>${dots}${labels}
+${rings}${axes}<polygon points="${shape}" fill="rgba(20,101,90,.14)" stroke="#14655a" stroke-width="1.2"/>${dots}${labels}
 </svg>`
 }
 
@@ -1626,13 +1708,16 @@ function clusterBlock(detail: ReportDetail): string {
   const cluster = detail.config?.cluster
   if (!cluster) return ''
   const nodes = cluster.nodes ?? []
-  const totalQps = nodes.reduce((sum, node) => sum + (node.qpsAvg ?? 0), 0)
+  const nodeQpsSum = nodes.reduce((sum, node) => sum + (node.qpsAvg ?? 0), 0)
+  // 集群总 QPS 与报告 KPI 同口径：合并总请求 ÷ 墙钟窗口
+  const totalQps = detail.report.avgQps || nodeQpsSum
 
   const headRows = kvRows([
     ['协议版本', `v${cluster.protocolVersion}`],
     ['主节点', escapeHtml(cluster.masterNode || '—')],
     ['节点数', fmtInt(nodes.length)],
     ['集群总 QPS', `${fmtInt(totalQps)} req/s`],
+    ['节点平均 QPS 合计', `${fmtInt(nodeQpsSum)} req/s`],
     ['分配总并发', fmtInt(cluster.totalConcurrent)],
     ['起跑 / 结束', `${fmtTime(cluster.startedAt)} / ${fmtTime(cluster.finishedAt)}`],
     ['丢弃采样', `${fmtInt(cluster.droppedSamples)} 条`],
@@ -1732,7 +1817,7 @@ ${
 }
 ${
   nodeRows.length
-    ? `<div class="sub">节点贡献<span class="hint">贡献占比 = 节点平均 QPS ÷ 集群总 QPS</span></div>
+    ? `<div class="sub">节点贡献<span class="hint">贡献占比 = 节点请求数 ÷ 总请求数</span></div>
 ${tableHtml(
   ['节点', '角色', '地址', '权重', '分配并发', '平均 QPS', '峰值 QPS', '峰值并发', '贡献占比', '采集健康', '资源峰值', '时钟偏移', '丢弃采样', '施压窗口'],
   nodeRows,
@@ -1821,6 +1906,32 @@ function renderHtml(
           startMs,
         })
       : ''
+
+  // 多接口报告：按接口下标的终态统计，不受 URL 归并与采样抽稀影响
+  const interfaceRows = interfaceSummaryRows(detail)
+  const interfaceEstimated = interfaceRows.some((row) => row.estimated)
+  const interfaceSummaryTable = interfaceRows.length
+    ? `<div class="sub">按接口汇总<span class="hint">请求按权重分摊；整体 KPI 为全接口合并口径${
+        detail.config?.metrics?.interfaceStatsComplete === false
+          ? ' · 部分节点未上报终态统计，数值可能偏低'
+          : ''
+      }${interfaceEstimated ? ' · 旧报告缺少接口终态统计，按 URL 归并，仅供参考' : ''}</span></div>
+${tableHtml(
+  ['#', '接口', '方法', '权重', '请求数', '成功 / 失败', '成功率', '平均耗时', '最长耗时'],
+  interfaceRows.map((row) => [
+    String(row.index + 1),
+    `<span>${escapeHtml(row.name)}</span><div class="hint break">${escapeHtml(row.url)}</div>`,
+    escapeHtml(row.method),
+    `${(row.weight * 100).toFixed(1)}%`,
+    fmtInt(row.requests),
+    `${fmtInt(row.success)} / ${fmtInt(row.errors)}`,
+    row.requests > 0 ? `${((row.success / row.requests) * 100).toFixed(2)}%` : '—',
+    row.requests > 0 ? `${fmtNum(row.avgMs)} ms` : '—',
+    row.maxMs > 0 ? `${fmtNum(row.maxMs)} ms` : '—',
+  ]),
+  [4, 5, 6, 7, 8],
+)}`
+    : ''
 
   const concurrencyTrend = lineChart('并发数趋势', {
     xs: rows.map((item) => item.elapsedSec),
@@ -2126,6 +2237,11 @@ ${tableHtml(
   })
 
   /* ---- 组装 ---- */
+  // 单 / 多接口口径：封面、结果汇总、配置快照共用同一判断，缺 requestCount 时回退接口清单长度
+  const targetCount = config?.requestCount ?? config?.requests?.length ?? 0
+  const multiTarget = targetCount > 1
+  const interfaceKindText = multiTarget ? `多接口压测（共 ${targetCount} 个接口）` : '单接口压测'
+  const interfaceKindShort = multiTarget ? `多接口（${targetCount} 个）` : '单接口'
   const cover = `<header class="cover">
   <div class="cover-top">
     <div class="brand"><span class="brand-mark">A</span><div>AstroMan<span class="brand-sub" style="display:block">Performance Report</span></div></div>
@@ -2137,8 +2253,8 @@ ${tableHtml(
   <span class="badge plain">${escapeHtml(statusLabel(report.status))}</span>
   <dl class="meta">
     <div><dt>被测目标</dt><dd class="mono target-url">${escapeHtml(
-      (config?.requestCount ?? 0) > 1
-        ? `全部接口（共 ${config?.requestCount} 个）`
+      (config?.requestCount ?? config?.requests?.length ?? 0) > 1
+        ? `全部接口（共 ${config?.requestCount ?? config?.requests?.length} 个）`
         : resolvedTargetUrl(detail, requests),
     )}</dd></div>
     <div><dt>压测模式</dt><dd>${escapeHtml(modeText)}<small>${escapeHtml(
@@ -2228,6 +2344,7 @@ ${tableHtml(
 <div class="sub">核心指标</div>
 ${kpiBlock(detail, qps, peaks)}
 <div class="strip">
+  <div><span>压测类型</span><b>${interfaceKindShort}</b></div>
   <div><span>目标 / 达成</span><b>${
     qps.target
       ? `${fmtInt(qps.target)} / ${fmtNum(qps.attainment, 1)}%`
@@ -2251,12 +2368,11 @@ ${
   )
 
   // 多接口报告：目标写「全部接口」，不再只展示第一个
-  const targetCount = config?.requestCount ?? 0
-  const multiTarget = targetCount > 1
   const targetUrl = multiTarget
     ? `全部接口（共 ${targetCount} 个）`
     : resolvedTargetUrl(detail, requests)
   const targetRows = kvRows([
+    ['压测类型', multiTarget ? `多接口压测（共 ${targetCount} 个接口）` : '单接口压测'],
     ['请求方法', multiTarget ? '多个接口' : escapeHtml(config?.method ?? '—')],
     ['请求地址', multiTarget ? escapeHtml(targetUrl) : urlCell(targetUrl)],
     ['请求头 / URL 参数', `${config?.headers ?? 0} / ${config?.params ?? 0}`],
@@ -2277,7 +2393,14 @@ ${
     ],
     ['升压时间', rampUp ? `${rampUp} s` : '—'],
     ['思考时间', config?.thinkTimeMs ? `${config.thinkTimeMs} ms` : '无'],
-    ['目标 QPS', report.targetRps ? `${fmtInt(report.targetRps)}（限速）` : '不限速'],
+    [
+      '目标 QPS',
+      report.targetRps
+        ? config?.targetRpsScope === 'per_node'
+          ? `${fmtInt(report.targetRps)}（限速：每节点 ${fmtInt(config.targetRps ?? 0)} × ${config.targetRpsNodes ?? 1} 节点）`
+          : `${fmtInt(report.targetRps)}（限速）`
+        : '不限速',
+    ],
     ['明细采集', escapeHtml(recordModeLabel(recordMode))],
     [
       '熔断条件',
@@ -2358,7 +2481,7 @@ ${
     '03',
     '吞吐与并发',
     'Throughput & Concurrency',
-    `${throughput}${interfaceTrend}${concurrencyTrend}${successQpsTrend}${failureQpsTrend}${bandwidth}${stageQpsBar}${stageP95Bar}${stageBlock}`,
+    `${throughput}${interfaceTrend}${interfaceSummaryTable}${concurrencyTrend}${successQpsTrend}${failureQpsTrend}${bandwidth}${stageQpsBar}${stageP95Bar}${stageBlock}`,
   )
 
   const sec4 = section(
@@ -2543,7 +2666,8 @@ ${tableHtml(
     ['峰值 QPS', '所有采样点中的最大每秒请求数，仅反映瞬时能力，不代表可持续承载。'],
     ['最低 QPS', '稳态窗口内的最小每秒请求数（与 90% 分布同口径，已剔除升压段与末点），用于观察抖动下限，不作为容量结论依据。'],
     ['单并发 QPS', '平均 QPS ÷ 并发数，反映单连接吞吐效率；并发翻倍而该值接近减半，说明新增并发只在排队、吞吐已到瓶颈。'],
-    ['目标达成率', '平均 QPS ÷ 目标 QPS；与 SLA「最小 QPS」同一口径，超过 100% 表示超出限速目标。'],
+    ['多接口合并', '一次计划可配置多个接口，按权重为每个 VU 每轮独立抽样，长期占比收敛到权重；所有接口共享同一 Token / 参数池，整体 KPI 为合并口径，「按接口汇总」按配置下标单独统计。'],
+    ['目标达成率', '平均 QPS ÷ 目标 QPS；与 SLA「最小 QPS」同一口径，超过 100% 表示超出限速目标。集群下目标按「每节点目标 × 参与节点数」合计，达成率与趋势图参考线都按合计值计算。'],
     ['TTFB', '首字节时间，从请求发出到收到响应首字节的耗时，可区分网络/排队与服务端处理。'],
     ['APDEX', '(满意请求数 + 容忍请求数 / 2) / 总请求数，容忍阈值 T = 4 × 平均响应时间。'],
     ['错误率', '失败请求数 / 总请求数。SLA 判定以此口径为准。'],
@@ -2786,9 +2910,16 @@ export function buildReportSheets(
   const body = bodyLatencyStats(detail)
   const receivedBytes = report.bytesTotal ?? 0
   const sentBytes = metrics?.bytesSent ?? 0
+  // 单 / 多接口口径：requestCount 是新报告的权威字段，旧报告回退接口清单长度
+  const interfaceCount = config?.requestCount ?? config?.requests?.length ?? 0
+  const multiInterface = interfaceCount > 1
+  const interfaceKindText = multiInterface
+    ? `多接口压测（共 ${interfaceCount} 个接口）`
+    : '单接口压测'
 
   const overview: CellValue[][] = [
     ['压测报告', reportTitle(report)],
+    ['压测类型', interfaceKindText],
     ['报告编号', `R-${report.id}`],
     ['执行状态', statusLabel(report.status)],
     ['开始时间', fmtTime(report.startTime)],
@@ -2808,7 +2939,14 @@ export function buildReportSheets(
     ['90% 分布 QPS', Number(qps.ninety.toFixed(1))],
     ['最低 QPS', qps.used > 0 ? Number(qps.min.toFixed(1)) : '—'],
     ['单并发 QPS', Number(qps.perConcurrent.toFixed(4))],
-    ['目标 QPS', qps.target || '不限速'],
+    [
+      '目标 QPS',
+      qps.target
+        ? detail.config?.targetRpsScope === 'per_node'
+          ? `${qps.target}（每节点 ${detail.config.targetRps ?? 0} × ${detail.config.targetRpsNodes ?? 1} 节点）`
+          : qps.target
+        : '不限速',
+    ],
     ['目标达成率(%)', qps.attainment === null ? '未设目标' : Number(qps.attainment.toFixed(2))],
     ['并发数', report.concurrency],
     ['平均响应时间(ms)', report.avgRt],
@@ -2905,21 +3043,23 @@ export function buildReportSheets(
     ]),
   ]
 
+  const statusTotal = detail.statusCodes.reduce((sum, item) => sum + item.count, 0)
   const statusCodes: CellValue[][] = [
     ['状态码', '次数', '占比(%)'],
     ...detail.statusCodes.map((item: StatusCount) => [
       item.code,
       item.count,
-      Number(((item.count / Math.max(1, report.totalRequests)) * 100).toFixed(4)),
+      Number(((item.count / Math.max(1, statusTotal)) * 100).toFixed(4)),
     ]),
   ]
 
+  const errorTypeTotal = detail.errorTypes.reduce((sum, item) => sum + item.count, 0)
   const errorTypes: CellValue[][] = [
     ['错误类型', '次数', '占比(%)'],
     ...detail.errorTypes.map((item) => [
       item.errorType,
       item.count,
-      Number(((item.count / Math.max(1, report.totalRequests)) * 100).toFixed(4)),
+      Number(((item.count / Math.max(1, errorTypeTotal || report.errorCount)) * 100).toFixed(4)),
     ]),
   ]
 
@@ -3000,6 +3140,8 @@ export function buildReportSheets(
     ]
   })()
 
+  // 直方图占比按落入直方图的请求数归一，避免分母用总请求导致合计不为 100%
+  const histogramTotal = detail.histogram.reduce((sum, item) => sum + item.count, 0)
   const histogram: CellValue[][] = [
     ['区间', '最小值(ms)', '最大值(ms)', '数量', '占比(%)'],
     ...detail.histogram.map((item) => [
@@ -3007,7 +3149,7 @@ export function buildReportSheets(
       item.minMs,
       item.maxMs,
       item.count,
-      Number(((item.count / Math.max(1, report.totalRequests)) * 100).toFixed(4)),
+      Number(((item.count / Math.max(1, histogramTotal)) * 100).toFixed(4)),
     ]),
   ]
 
@@ -3029,8 +3171,9 @@ export function buildReportSheets(
     ? [
         ['配置项', '取值'],
         ['压测模式', modeLabelText(config.mode, config.stages?.length ?? 0)],
-        ['请求方法', config.method ?? '-'],
-        ['请求地址', resolvedTargetUrl(detail, requests)],
+        ['压测类型', interfaceKindText],
+        ['请求方法', multiInterface ? '多个接口' : config.method ?? '-'],
+        ['请求地址', multiInterface ? `全部接口（共 ${interfaceCount} 个）` : resolvedTargetUrl(detail, requests)],
         ['请求头数量', config.headers ?? 0],
         ['参数数量', config.params ?? 0],
         ['请求体类型', config.bodyType ?? '-'],
@@ -3042,7 +3185,14 @@ export function buildReportSheets(
         ['跟随重定向', config.followRedirects ? '是' : '否'],
         ['思考时间(ms)', config.thinkTimeMs ?? '-'],
         ['加压时间(s)', config.rampUpSec ?? '-'],
-        ['目标 QPS', config.targetRps || '不限速'],
+        [
+          '目标 QPS',
+          config.targetRps
+            ? config.targetRpsScope === 'per_node'
+              ? `每节点 ${config.targetRps} × ${config.targetRpsNodes ?? 1} 节点 = ${config.targetRpsTotal ?? config.targetRps}`
+              : config.targetRps
+            : '不限速',
+        ],
         ['明细记录模式', recordModeLabel(config.recordDetail)],
         ['采集预设', config.captureMode ?? '-'],
         ['TopN 慢请求', config.topN ?? '-'],
@@ -3077,7 +3227,12 @@ export function buildReportSheets(
     : [['配置项', '取值'], ['说明', '该报告未保存配置快照']]
 
   const clusterMeta = (config as unknown as { cluster?: ClusterReportMeta } | null)?.cluster
-  const clusterTotalQps = (clusterMeta?.nodes ?? []).reduce((sum, node) => sum + (node.qpsAvg ?? 0), 0)
+  const clusterNodeQpsSum = (clusterMeta?.nodes ?? []).reduce(
+    (sum, node) => sum + (node.qpsAvg ?? 0),
+    0,
+  )
+  // 与报告 KPI 同口径：合并总请求 ÷ 墙钟窗口；各节点平均之和另列
+  const clusterTotalQps = report.avgQps || clusterNodeQpsSum
   // 集群概览放在峰值页顶部，避免与「概览」工作表重复
   const clusterHead: CellValue[][] = clusterMeta
     ? [
@@ -3086,6 +3241,7 @@ export function buildReportSheets(
         ['主节点', clusterMeta.masterNode || '—'],
         ['节点数', clusterMeta.nodes.length],
         ['集群总 QPS', Number(clusterTotalQps.toFixed(1))],
+        ['节点平均 QPS 合计', Number(clusterNodeQpsSum.toFixed(1))],
         ['总并发', clusterMeta.totalConcurrent],
         ['起跑时间', fmtTime(clusterMeta.startedAt)],
         ['结束时间', fmtTime(clusterMeta.finishedAt)],
@@ -3260,6 +3416,7 @@ export function buildReportSheets(
   }
 
   const bodyBucketsAll = detail.bodyHistogram ?? []
+  const bodyTotal = bodyBucketsAll.reduce((sum, item) => sum + item.count, 0)
   const bodyHistogramSheet: CellValue[][] = bodyBucketsAll.length
     ? [
         ['区间', '最小值(ms)', '最大值(ms)', '数量', '占比(%)'],
@@ -3268,7 +3425,29 @@ export function buildReportSheets(
           item.minMs,
           item.maxMs,
           item.count,
-          Number(((item.count / Math.max(1, report.totalRequests)) * 100).toFixed(4)),
+          Number(((item.count / Math.max(1, bodyTotal)) * 100).toFixed(4)),
+        ]),
+      ]
+    : []
+
+  // 接口终态汇总：按配置下标，不受 URL 归并与采样抽稀影响
+  const interfaceSummary = interfaceSummaryRows(detail)
+  const interfaceSummarySheet: CellValue[][] = interfaceSummary.length
+    ? [
+        ['#', '接口', '方法', 'URL', '权重(%)', '请求数', '成功数', '失败数', '成功率(%)', '平均耗时(ms)', '最长耗时(ms)', '口径'],
+        ...interfaceSummary.map((row) => [
+          row.index + 1,
+          row.name,
+          row.method,
+          row.url,
+          Number((row.weight * 100).toFixed(2)),
+          row.requests,
+          row.success,
+          row.errors,
+          row.requests > 0 ? Number(((row.success / row.requests) * 100).toFixed(2)) : '—',
+          row.requests > 0 ? Number(row.avgMs.toFixed(1)) : '—',
+          row.maxMs > 0 ? Number(row.maxMs.toFixed(1)) : '—',
+          row.estimated ? 'URL 归并（旧报告）' : '引擎终态',
         ]),
       ]
     : []
@@ -3300,6 +3479,10 @@ export function buildReportSheets(
       '平均 QPS = 总请求数 ÷ 实际施压时长；P50 / P95 / P99 为逐请求耗时线性插值分位数。',
     ],
     [
+      '限速口径',
+      '目标 QPS 按每节点各自生效；集群报告中的目标与达成率按「每节点目标 × 参与节点数」合计，达成率 = 平均 QPS ÷ 合计目标。',
+    ],
+    [
       '吞吐口径',
       '峰值 QPS 取每秒采样最大值，仅反映瞬时能力；90% 分布 QPS 为每秒采样 QPS 的 P10。',
     ],
@@ -3313,7 +3496,7 @@ export function buildReportSheets(
     ],
     [
       '接口口径',
-      '接口 QPS 曲线按配置快照 requests 下标统计；多节点下同秒同接口的 QPS 相加，平均耗时按该接口请求数加权。',
+      '多接口压测按配置权重分摊请求：每个 VU 每轮独立抽样，长期占比收敛到权重；所有接口共享同一 Token / 参数池，整体 KPI 为全接口合并口径。按接口汇总取自引擎按下标的终态计数（请求数、成功失败、平均/最长耗时），接口 QPS 曲线按秒对齐后多节点同秒相加。',
     ],
     [
       '数据完整性',
@@ -3329,6 +3512,12 @@ export function buildReportSheets(
         detail.interfaceSamples?.length
           ? detail.interfaceSamplesComplete === false
             ? '不完整（部分节点未上报）'
+            : '完整'
+          : '未记录'
+      }；接口汇总${
+        interfaceSummary.length
+          ? metrics?.interfaceStatsComplete === false
+            ? '不完整（旧节点或失联节点未上报终态统计）'
             : '完整'
           : '未记录'
       }。`,
@@ -3393,7 +3582,11 @@ export function buildReportSheets(
   if (options.includePools !== false && (detail.config?.pools?.length ?? 0) > 0) {
     sheets.push({ name: '池统计', rows: poolSheet(detail) })
   }
-  if (interfaceSheet.length) {
+  if (interfaceSummarySheet.length) {
+    sheets.push({ name: '接口汇总', rows: interfaceSummarySheet })
+  }
+  // 「接口采样」只对多接口报告输出：单接口没有接口维度，避免与整体采样重复
+  if (multiInterface && interfaceSheet.length) {
     sheets.push({ name: '接口采样', rows: interfaceSheet })
   }
   return sheets

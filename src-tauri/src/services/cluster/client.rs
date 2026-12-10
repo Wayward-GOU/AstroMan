@@ -737,6 +737,7 @@ async fn run_slave(
         node_capacity,
         public_key: Some(slave_public),
         pool_columns: true,
+        pool_crypto: true,
         clock_recheck: true,
         url_stats: true,
     }));
@@ -1177,6 +1178,22 @@ fn prepare_local(
         merge_bundle_vars(&mut vars, &value, payload.var_policy.as_str());
     }
 
+    // 1.5) 解密池切片：新主节点把池条目（含 token 明文）加密下发，
+    // 此时 poolSlices 为空；旧主节点仍走明文字段
+    let pool_slices: Vec<super::protocol::PoolSlice> = if let Some(bundle) = &payload.pool_bundle {
+        let peer = master_public.ok_or_else(|| {
+            prepare_failure("缺少主节点公钥，无法解密池数据；请升级主从版本后重试")
+        })?;
+        let plaintext = super::env_bundle::decrypt_bundle(slave_secret, &peer, bundle)
+            .map_err(prepare_failure)?;
+        let value: serde_json::Value = serde_json::from_slice(&plaintext)
+            .map_err(|error| prepare_failure(format!("池数据格式错误：{error}")))?;
+        serde_json::from_value(value.get("pools").cloned().unwrap_or_default())
+            .map_err(|error| prepare_failure(format!("池数据解析失败：{error}")))?
+    } else {
+        payload.pool_slices.clone()
+    };
+
     // 2) OS 环境变量：只注入白名单内的变量
     let allow = state.settings().stress_os_env_allow;
     let mut os_missing: Vec<String> = Vec::new();
@@ -1199,8 +1216,7 @@ fn prepare_local(
     // 池切片运行期会注入绑定变量（列名或 target），这些不该算环境变量缺失；
     // 主节点新版本已从 requiredVars 扣除，这里对旧主节点再兜底一次
     let provided = super::pool_injected_names(&config.pool_bindings, |name| {
-        payload
-            .pool_slices
+        pool_slices
             .iter()
             .find(|slice| slice.name == name)
             .map(|slice| slice.columns.clone())
@@ -1240,9 +1256,9 @@ fn prepare_local(
     config.concurrent = payload.concurrent.max(1);
     // 解密后的变量直接作为运行期变量，后续渲染不再依赖本机库
     config.vars = vars;
-    // 参数池由主节点切片下发，从节点按池名取用
-    if !payload.pool_slices.is_empty() {
-        config.pool_slices = payload.pool_slices;
+    // 参数池由主节点切片下发，从节点按池名取用（新主节点为加密包解密结果）
+    if !pool_slices.is_empty() {
+        config.pool_slices = pool_slices;
     }
     // 长稳确认已在主节点完成，各节点不再重复拦截
     config.long_run_ack = true;
@@ -1265,6 +1281,8 @@ fn prepare_local(
         name: prepared.name.clone(),
         target: prepared.url_text.clone(),
         target_key: prepared.target_key.clone(),
+        target_keys: prepared.target_keys.clone(),
+        request_ids: prepared.request_ids.clone(),
         plan_id: None,
         request_id: None,
         concurrent: prepared.peak,
@@ -1625,6 +1643,7 @@ fn done_payload(outcome: &EngineOutcome, offset_ms: f64) -> DonePayload {
             .unwrap_or_default(),
         url_stats: outcome.url_stats.clone(),
         url_stats_complete: outcome.url_stats_complete,
+        interface_stats: outcome.interface_stats.clone(),
     }
 }
 

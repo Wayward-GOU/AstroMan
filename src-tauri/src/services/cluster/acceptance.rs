@@ -436,6 +436,56 @@ async fn two_node_smoke_matches_sum_of_independent_runs() {
     );
 }
 
+/// 本机（非分布式）多接口压测：同一引擎按权重给每个接口发请求，
+/// 报告要能按接口下标给出各自的请求数，而不是只压第一个接口。
+#[tokio::test]
+async fn local_multi_interface_engine_requests_every_target() {
+    let node = MockNode::new("multi-local");
+    let target = TestTarget::start(0);
+    let base = target.url();
+    let config: StressConfig = serde_json::from_value(serde_json::json!({
+        "name": "本机多接口",
+        "method": "GET",
+        "url": base,
+        "concurrent": 8,
+        "durationSec": 1,
+        "timeoutMs": 5000,
+        "ignoreOverlap": true,
+        "requests": [
+            {"name": "a", "method": "GET", "url": format!("{base}a")},
+            {"name": "b", "method": "GET", "url": format!("{base}b")},
+            {"name": "c", "method": "GET", "url": format!("{base}c")}
+        ]
+    }))
+    .expect("构造本机多接口配置");
+    let prepared = prepare_stress(&node.state(), config, Arc::new(AtomicBool::new(false)))
+        .expect("本机多接口准备");
+    let outcome = run_engine(
+        prepared,
+        0,
+        None,
+        None,
+        EngineOptions {
+            start_at_ms: None,
+            sink: None,
+        },
+    )
+    .await;
+    assert_eq!(outcome.report.status, "completed");
+    let stats = &outcome.interface_stats;
+    assert_eq!(stats.len(), 3, "三个接口都应产生统计");
+    for stat in stats {
+        assert!(stat.requests > 0, "接口下标 {} 没有请求", stat.index);
+    }
+    let total: u64 = stats.iter().map(|item| item.requests).sum();
+    assert_eq!(total, outcome.report.total_requests.max(0) as u64);
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&outcome.config_snapshot).expect("解析配置快照");
+    assert_eq!(snapshot["requestCount"], 3);
+    assert_eq!(snapshot["requests"].as_array().map(Vec::len), Some(3));
+    node.cleanup();
+}
+
 #[tokio::test]
 async fn unreachable_target_is_blocked_at_preflight() {
     // 先占一个端口再释放：保证该端口上没有监听

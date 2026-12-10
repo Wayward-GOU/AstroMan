@@ -239,6 +239,10 @@ pub struct StressJob {
     pub target: String,
     /// 归一化目标键 method + scheme://host:port/path，用于同目标判定
     pub target_key: String,
+    /// 多接口任务的全部目标键：任一接口与运行中任务重合即视为同目标
+    pub target_keys: Vec<String>,
+    /// 本次任务的接口清单（多接口计划恢复编辑用）
+    pub request_ids: Vec<i64>,
     pub plan_id: Option<i64>,
     pub request_id: Option<i64>,
     /// 本次运行峰值并发（跨任务求和用）
@@ -261,6 +265,8 @@ pub struct StressJobSummary {
     pub target: String,
     pub plan_id: Option<i64>,
     pub request_id: Option<i64>,
+    /// 本次任务的接口清单（刷新后恢复多接口编辑用）
+    pub request_ids: Vec<i64>,
     pub concurrent: u32,
     pub started_at: i64,
     pub elapsed_sec: u64,
@@ -274,6 +280,9 @@ pub struct StressJobDraft {
     pub name: String,
     pub target: String,
     pub target_key: String,
+    /// 多接口任务的全部目标键；单接口时与 target_key 相同
+    pub target_keys: Vec<String>,
+    pub request_ids: Vec<i64>,
     pub plan_id: Option<i64>,
     pub request_id: Option<i64>,
     pub concurrent: u32,
@@ -344,7 +353,11 @@ impl StressJobRegistry {
         }
         let overlaps: Vec<u64> = jobs
             .values()
-            .filter(|job| job.target_key == draft.target_key)
+            .filter(|job| {
+                job.target_keys
+                    .iter()
+                    .any(|key| draft.target_keys.iter().any(|item| item == key))
+            })
             .map(|job| job.id)
             .collect();
         if !overlaps.is_empty() && !ignore_overlap {
@@ -369,6 +382,8 @@ impl StressJobRegistry {
                 name: draft.name,
                 target: draft.target,
                 target_key: draft.target_key,
+                target_keys: draft.target_keys,
+                request_ids: draft.request_ids,
                 plan_id: draft.plan_id,
                 request_id: draft.request_id,
                 concurrent: draft.concurrent,
@@ -467,6 +482,7 @@ impl StressJobRegistry {
                 target: job.target.clone(),
                 plan_id: job.plan_id,
                 request_id: job.request_id,
+                request_ids: job.request_ids.clone(),
                 concurrent: job.concurrent,
                 started_at: job.started_at,
                 elapsed_sec: (now - job.started_at).max(0) as u64 / 1000,
@@ -1535,10 +1551,27 @@ mod tests {
             name: name.to_string(),
             target: "http://127.0.0.1/api".to_string(),
             target_key: target_key.to_string(),
+            target_keys: vec![target_key.to_string()],
+            request_ids: Vec::new(),
             plan_id: None,
             request_id: None,
             concurrent,
         }
+    }
+
+    #[test]
+    fn registry_rejects_overlap_on_any_interface() {
+        let registry = StressJobRegistry::new();
+        let mut multi = draft("multi", "GET http://h:80/a", 10);
+        multi.target_keys = vec![
+            "GET http://h:80/a".to_string(),
+            "POST http://h:80/b".to_string(),
+        ];
+        let (_, multi_cancel, _) = registry.try_reserve(multi, 0, 1000, false).unwrap();
+        // 与多接口任务的第二个接口相同：同样判定为同目标冲突
+        let conflict = draft("second", "POST http://h:80/b", 10);
+        assert!(registry.try_reserve(conflict, 0, 1000, false).is_err());
+        multi_cancel.store(true, Ordering::SeqCst);
     }
 
     #[test]

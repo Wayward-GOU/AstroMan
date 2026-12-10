@@ -756,6 +756,9 @@ function buildConfig(details: HttpRequestDetail[], weights: number[]): StressCon
     params: primary.params,
     bodyType: primary.bodyType,
     body: primary.body,
+    // 单接口也要带上认证配置：主接口的 Bearer / API Key 不走 Headers，
+    // 漏传会让分布式压测全部 401（多接口时各接口的 auth 在 requests 里）
+    auth: primary.auth && primary.auth.kind !== 'none' ? primary.auth : null,
     // 多接口计划：与单机一致，各接口保留自己的定义，按权重共享同一 Token / 参数池
     requests:
       details.length > 1

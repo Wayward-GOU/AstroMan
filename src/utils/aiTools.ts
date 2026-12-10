@@ -2108,6 +2108,8 @@ async function clusterConfigFromPlan(
     params: detail.params,
     bodyType: detail.bodyType,
     body: detail.body,
+    // 单接口认证不随 headers 下发，漏传会让集群压测全部 401
+    auth: detail.auth && detail.auth.kind !== 'none' ? detail.auth : null,
     envId: raw.envId ?? null,
     insecure: settings.insecure === true,
     timeoutMs: positive(settings.timeoutMs, 30_000),

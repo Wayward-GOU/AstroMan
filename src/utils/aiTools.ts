@@ -2075,20 +2075,62 @@ async function poolIdByName(name: string): Promise<number> {
 async function clusterConfigFromPlan(
   planId: number,
   poolBindings?: PoolBinding[],
-): Promise<{ config: StressConfig; planName: string; projectId: number; envId: number | null }> {
+): Promise<{
+  config: StressConfig
+  planName: string
+  projectId: number
+  envId: number | null
+  skipped: string[]
+}> {
   const plan = await planGet(planId)
-  if (!plan.requestId) throw new Error('该计划没有绑定接口，无法启动集群压测')
-  const detail = await requestGet(plan.requestId)
   const raw = (plan.config ?? {}) as {
     settings?: Record<string, unknown>
     stages?: StressStage[]
     envId?: number | null
+    requests?: { requestId?: number | null; weight?: number | null }[]
   }
+  // 多接口计划：与集群页一致，逐个取最新接口定义；失效接口跳过并回报
+  const planned = (Array.isArray(raw.requests) ? raw.requests : [])
+    .map((item) => ({
+      requestId: Number(item.requestId) || 0,
+      weight: Number(item.weight) || 0,
+    }))
+    .filter((item) => item.requestId > 0)
+  const targets = planned.length
+    ? planned
+    : plan.requestId
+      ? [{ requestId: plan.requestId, weight: 0 }]
+      : []
+  if (!targets.length) throw new Error('该计划没有绑定接口，无法启动集群压测')
+  const details: { detail: HttpRequestDetail; weight: number }[] = []
+  const skipped: string[] = []
+  for (const target of targets) {
+    try {
+      const detail = await requestGet(target.requestId)
+      if (!detail.url.trim()) {
+        skipped.push(detail.name || `#${target.requestId}`)
+        continue
+      }
+      details.push({ detail, weight: target.weight })
+    } catch {
+      skipped.push(`#${target.requestId}`)
+    }
+  }
+  if (!details.length) {
+    throw new Error('计划里的接口都已不存在，请重新选择接口或更新计划')
+  }
+  const primary = details[0].detail
   const settings = raw.settings ?? {}
+  // 计划里保存的池绑定：AI 未显式传参时沿用，避免漏下发 Token / 参数池
+  const savedBindings = parsePoolBindings(settings.poolBindings)
   const stages = Array.isArray(raw.stages) ? raw.stages : []
   const positive = (value: unknown, fallback: number) => {
     const parsed = Number(value)
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+  }
+  const thinkTimeMode = (value: unknown) => {
+    const mode = String(value ?? '').trim().toLowerCase()
+    return ['uniform', 'normal', 'lognormal'].includes(mode) ? mode : 'fixed'
   }
   const concurrent = stages.length
     ? Math.max(1, ...stages.map((item) => Math.max(1, Number(item.concurrent) || 1)))
@@ -2098,18 +2140,34 @@ async function clusterConfigFromPlan(
     : positive(settings.durationSec, 60)
   const slaEnabled = settings.slaEnabled === true
   const config: StressConfig = {
-    requestId: detail.id,
+    requestId: primary.id,
     projectId: plan.projectId,
     planId: plan.id,
     name: plan.name,
-    method: detail.method,
-    url: detail.url,
-    headers: detail.headers,
-    params: detail.params,
-    bodyType: detail.bodyType,
-    body: detail.body,
+    method: primary.method,
+    url: primary.url,
+    headers: primary.headers,
+    params: primary.params,
+    bodyType: primary.bodyType,
+    body: primary.body,
     // 单接口认证不随 headers 下发，漏传会让集群压测全部 401
-    auth: detail.auth && detail.auth.kind !== 'none' ? detail.auth : null,
+    auth: primary.auth && primary.auth.kind !== 'none' ? primary.auth : null,
+    // 多接口：保留各接口自己的定义与权重，共享同一份池绑定
+    requests:
+      details.length > 1
+        ? details.map(({ detail: item, weight }) => ({
+            requestId: item.id ?? null,
+            name: item.name,
+            method: item.method,
+            url: item.url,
+            headers: item.headers,
+            params: item.params,
+            bodyType: item.bodyType,
+            body: item.body,
+            auth: item.auth ?? null,
+            weight,
+          }))
+        : undefined,
     envId: raw.envId ?? null,
     insecure: settings.insecure === true,
     timeoutMs: positive(settings.timeoutMs, 30_000),
@@ -2121,6 +2179,12 @@ async function clusterConfigFromPlan(
     durationSec,
     rampUpSec: stages.length ? 0 : Math.max(0, Number(settings.rampUpSec) || 0),
     thinkTimeMs: Math.max(0, Number(settings.thinkTimeMs) || 0),
+    // 思考时间分布与单机保持一致
+    thinkTimeMode: thinkTimeMode(settings.thinkTimeMode),
+    thinkTimeMinMs: Math.max(0, Number(settings.thinkTimeMinMs) || 0),
+    thinkTimeMaxMs: Math.max(0, Number(settings.thinkTimeMaxMs) || 0),
+    thinkTimeMeanMs: Math.max(0, Number(settings.thinkTimeMeanMs) || 0),
+    thinkTimeStdMs: Math.max(0, Number(settings.thinkTimeStdMs) || 0),
     stages: [],
     targetRps: positive(settings.targetRps, 0) || null,
     recordDetail: settings.recordDetail as StressConfig['recordDetail'],
@@ -2139,9 +2203,15 @@ async function clusterConfigFromPlan(
           minRps: optionalNum(settings.slaMinRps) ?? null,
         }
       : null,
-    poolBindings,
+    poolBindings: poolBindings ?? savedBindings,
   }
-  return { config, planName: plan.name, projectId: plan.projectId, envId: raw.envId ?? null }
+  return {
+    config,
+    planName: plan.name,
+    projectId: plan.projectId,
+    envId: raw.envId ?? null,
+    skipped,
+  }
 }
 
 /** 数据池自定义列：绑定可指定列 */
@@ -3988,7 +4058,10 @@ const SPECS: ToolSpec[] = [
     handler: async (args) => {
       const planId = needNum(args.planId, 'planId')
       const bindings = parsePoolBindings(args.poolBindings)
-      const { config, planName, projectId, envId } = await clusterConfigFromPlan(planId, bindings)
+      const { config, planName, projectId, envId, skipped } = await clusterConfigFromPlan(
+        planId,
+        bindings,
+      )
       if (config.durationSec > 7200 && args.longRunAck !== true) {
         throw new Error('集群时长超过 2 小时，需要用户知悉同机施压风险后再传 longRunAck=true')
       }
@@ -4015,6 +4088,7 @@ const SPECS: ToolSpec[] = [
       })
       return {
         ...clusterDigest(snapshot),
+        ...(skipped.length ? { 已跳过接口: skipped } : {}),
         提示: '把配对码发给从节点；从节点在集群页输入地址和配对码加入，全部到齐后再下发配置',
       }
     },

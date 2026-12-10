@@ -89,6 +89,12 @@ interface PlanSettings {
   durationSec?: number
   rampUpSec?: number
   thinkTimeMs?: number
+  /** 思考时间分布：fixed / uniform / normal / lognormal（8.7） */
+  thinkTimeMode?: string
+  thinkTimeMinMs?: number
+  thinkTimeMaxMs?: number
+  thinkTimeMeanMs?: number
+  thinkTimeStdMs?: number
   timeoutMs?: number
   connectTimeoutMs?: number
   followRedirects?: boolean
@@ -566,6 +572,11 @@ function capturePreset(value: unknown): CapturePreset {
   return value === 'capacity' || value === 'locate' ? value : 'auto'
 }
 
+function thinkTimeMode(value: unknown): string {
+  const mode = String(value ?? '').trim().toLowerCase()
+  return ['uniform', 'normal', 'lognormal'].includes(mode) ? mode : 'fixed'
+}
+
 function loadSlaveCache() {
   try {
     const saved = localStorage.getItem('astroman:cluster-master')
@@ -787,6 +798,12 @@ function buildConfig(details: HttpRequestDetail[], weights: number[]): StressCon
     durationSec: Math.max(1, planDuration.value),
     rampUpSec: stagesMode ? 0 : Math.max(0, numberOr(settings.rampUpSec, 0)),
     thinkTimeMs: Math.max(0, numberOr(settings.thinkTimeMs, 0)),
+    // 思考时间分布与单机保持一致：fixed 只用 thinkTimeMs，其余模式按对应参数取值
+    thinkTimeMode: thinkTimeMode(settings.thinkTimeMode),
+    thinkTimeMinMs: Math.max(0, numberOr(settings.thinkTimeMinMs, 0)),
+    thinkTimeMaxMs: Math.max(0, numberOr(settings.thinkTimeMaxMs, 0)),
+    thinkTimeMeanMs: Math.max(0, numberOr(settings.thinkTimeMeanMs, 0)),
+    thinkTimeStdMs: Math.max(0, numberOr(settings.thinkTimeStdMs, 0)),
     // 主从同步启动只支持单场景，阶梯计划在页面上已折算为峰值并发 + 总时长
     stages: [],
     targetRps: positiveOrNull(settings.targetRps),

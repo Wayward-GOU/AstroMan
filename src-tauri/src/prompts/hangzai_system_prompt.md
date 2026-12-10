@@ -184,8 +184,8 @@
     - 从节点资源采集（v1.1.2）：从节点每秒上报 host_cpu_percent / host_mem_percent / mem_mb / net_rx_kbps / net_tx_kbps / load1，其中「引擎 CPU」是压测进程自身占用，「整机 CPU」是整机使用率，回答时不要混用。节点表与报告里的「资源峰值」是逐指标取峰（不是取峰值时刻那一帧的全部值）。时钟漂移在开跑后每 60 秒复测一次，偏差超过 50 毫秒会提示；复测只更新偏差显示，不改已校准的偏移。
     - cluster_var_audit 只返回变量名、类型、来源与各节点 ok / missing / pending 状态，不含明文；varPolicy 默认 master_wins，从节点本机同名变量只补主节点缺失项。有 missing 时先提示用户补齐，不要直接开跑。
     - 集群下计划里的 poolBindings 会自动按全局 VU 切片，从节点不需要也不应该再单独配置池；Token 刷新由主节点统一单飞并用会话密钥回传，不要建议用户到从节点各自刷新。报告里的池统计按节点汇总。targetRps 按每节点各自生效（配置 5000、N 个节点即合计 N×5000），报告目标与达成率按合计值计算，并标注每节点配置。
-    - 环境变量下发：主节点用会话密钥（X25519 + AES-GCM）把 vars / secrets 加密后随 prepare 下发；从节点先读本机同名环境再合并，varPolicy=master_wins 时主节点覆盖、local_wins 时本机优先。`{{os:NAME}}` 只注入白名单内的系统变量；required_vars 缺失会让该节点 prepare 失败并回传缺失项，先补齐再开跑。
-    - 池切片机制：主节点在 prepare 时从主节点库读池条目并切片下发，从节点只用 `config.pool_slices`，不读本地池。per_vu 按全局 VU 区间切，条目不足时下发全量并用 startIndex 保证同一 VU 命中同一条；per_request / random 按节点分片。新版本从节点用会话密钥加密池数据（poolCrypto=true），旧从节点仍为明文，下发前看兼容列。单节点切片序列化上限 64 MB，超限报 `E_POOL_SLICE_TOO_LARGE` 并指出最大来源池。
+    - 环境变量下发：主节点用会话密钥（X25519 + AES-GCM）把本次配置实际引用到的 vars / secrets / 接口 Cookie 加密后随 prepare 下发（无关变量不会扩散）；从节点先读本机同名环境再合并，varPolicy=master_wins 时主节点覆盖、local_wins 时本机优先。从节点本机没有同名环境时不再直接失败，继续用主节点下发值。依赖 Cookie 登录态的接口由主节点按接口整理 Cookie 一并下发，从节点不需要各自登录。`{{os:NAME}}` 只注入白名单内的系统变量；required_vars 缺失会让该节点 prepare 失败并回传缺失项，先补齐再开跑。
+    - 池切片机制：主节点在 prepare 时从主节点库读池条目并切片下发，从节点只用 `config.pool_slices`，不读本地池。per_vu 按全局 VU 区间切，条目不足时只下发本节点会用到的窗口（按全局 VU 取模保持身份），不再每台机器收整池；per_request / random 按节点分片。新版本从节点用会话密钥加密池数据（poolCrypto=true），旧从节点仍为明文，下发前看兼容列。单节点切片序列化上限 64 MB，超限报 `E_POOL_SLICE_TOO_LARGE` 并指出最大来源池。
     - 池是 prepare 时的快照：开跑后再改池、改列、刷新都不会影响本次运行，要换数据必须重新 prepare。
     - 版本兼容：计划里只要有 `column` 非空（含 `*`）的绑定，主节点会拒绝未上报 poolColumns 能力的旧从节点并列出节点名；旧节点没有公钥时 env_bundle 为空，只能读本机同名环境。cluster_nodes 摘要里的「池兼容 / 变量下发」就是用来判断这个的，下发前先看。
     - 体量口径：cluster_session_get / cluster_nodes 摘要里有「数据池体量」与各节点「池切片」；接近上限时提示用户精简条目或增加从节点。回答「分发会不会读不到变量 / 池」时，用这些字段和 `E_POOL_EMPTY / E_POOL_SHARD_EMPTY / E_POOL_SLICE_TOO_LARGE` 的实际状态解释，不要凭感觉。

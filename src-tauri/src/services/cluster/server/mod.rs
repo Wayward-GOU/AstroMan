@@ -106,7 +106,8 @@ pub struct ClusterMasterStartPayload {
     #[serde(default)]
     pub plan_name: Option<String>,
     pub config: StressConfig,
-    /// 环境名：从节点按名称在本地库查找，主节点不下发变量值
+    /// 环境名：从节点用于查找本机同名环境做兜底；
+    /// 本次配置实际引用的变量 / 密钥 / Cookie 会通过加密环境包下发
     #[serde(default)]
     pub env_name: Option<String>,
     #[serde(default)]

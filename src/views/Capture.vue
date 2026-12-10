@@ -147,8 +147,8 @@ const repeatSkipHeaders = new Set([
   'content-encoding',
 ])
 const exporting = ref(false)
-/** 折叠的域名 / 目录节点键（h:域名、d:域名:/路径） */
-const collapsedNodes = ref<Set<string>>(new Set())
+/** 已展开的域名 / 目录节点键（h:域名、d:域名:/路径）；默认为空，即全部折叠 */
+const expandedNodes = ref<Set<string>>(new Set())
 const groupMenu = ref<GroupMenu | null>(null)
 const requestPretty = ref(true)
 const responsePretty = ref(true)
@@ -461,14 +461,14 @@ const responseCookies = computed(() =>
 function isCollapsed(key: string) {
   // 过滤时强制展开，确保命中的请求一眼可见
   if (filterActive.value) return false
-  return collapsedNodes.value.has(key)
+  return !expandedNodes.value.has(key)
 }
 
 function toggleNode(key: string) {
-  const next = new Set(collapsedNodes.value)
+  const next = new Set(expandedNodes.value)
   if (next.has(key)) next.delete(key)
   else next.add(key)
-  collapsedNodes.value = next
+  expandedNodes.value = next
 }
 
 /** 该域名下所有层级的请求 ID，供右键菜单导出 / 删除使用 */
@@ -505,11 +505,11 @@ function closeGroupMenu() {
 }
 
 function expandAll() {
-  collapsedNodes.value = new Set()
+  expandedNodes.value = new Set(captureTreeKeys(hostTree.value))
 }
 
 function collapseAll() {
-  collapsedNodes.value = new Set(captureTreeKeys(hostTree.value))
+  expandedNodes.value = new Set()
 }
 
 function methodClass(method: string) {
@@ -884,6 +884,7 @@ async function clearFlows() {
   try {
     status.value = await api.captureFlowClear()
     flows.value = []
+    expandedNodes.value = new Set()
     lastFlowCount = 0
     selectedId.value = null
     detail.value = null
@@ -902,6 +903,7 @@ async function start() {
   starting.value = true
   try {
     flows.value = []
+    expandedNodes.value = new Set()
     lastFlowCount = 0
     selectedId.value = null
     detail.value = null

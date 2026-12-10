@@ -29,7 +29,8 @@ mod seed;
 /// 22 = 报告列表汇总列（test_reports.is_cluster / peak_qps），列表页不再解析 config_json
 /// 23 = 按 URL 聚合的 report_url_stats + 报告标题列 test_reports.report_title
 /// 24 = 按接口的每秒 QPS 曲线（report_interface_samples）
-pub const DB_VERSION: i64 = 24;
+/// 25 = 错误明细记录施压节点（report_errors.node）
+pub const DB_VERSION: i64 = 25;
 
 /// 每条连接都要应用的 SQLite 参数（P-06）。
 ///
@@ -340,6 +341,8 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     // v22：报告列表汇总列，避免列表查询解析大体积 config_json
     ("test_reports", "is_cluster", "INTEGER DEFAULT 0"),
     ("test_reports", "peak_qps", "REAL DEFAULT 0"),
+    // v25：集群报告的错误明细需要标明来自哪个施压节点
+    ("report_errors", "node", "TEXT"),
 ];
 
 fn column_exists(conn: &rusqlite::Connection, table: &str, column: &str) -> Result<bool, String> {

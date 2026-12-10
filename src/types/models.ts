@@ -1237,6 +1237,8 @@ export interface ReportError {
   requestUrl: string
   responseStatus?: number | null
   responseBody: string
+  /** 产生该错误的施压节点；单机报告为空 */
+  node?: string | null
 }
 
 export interface ReportRequestRecord {
@@ -1497,6 +1499,8 @@ export interface AgentInfo {
 export interface RuntimeMetrics {
   bytesSent?: number
   errorsDropped?: number
+  /** 错误明细因单节点/报告上限未保存的数量 */
+  errorsDetailOmitted?: number
   recordsDropped?: number
   recordMode?: string
   cpuPeakCores?: number

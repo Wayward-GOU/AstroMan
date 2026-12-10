@@ -12,7 +12,66 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// 协议版本：主从版本不一致时从节点拒绝加入，避免字段缺省导致误算
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
+
+/// 单个从节点随 done 回传的错误明细上限：错误类型分布仍是全量，
+/// 这里只限制用于报告「错误明细」的样例数量，避免 done 消息过大。
+pub const MAX_ERROR_SAMPLES_PER_NODE: usize = 200;
+
+/// 截取用于回传的错误明细样例，返回 (样例, 被截断数量)
+///
+/// 先按 `(错误类型, 接口地址, 状态码)` 分组，再给每组分配保底额度，
+/// 避免高频接口把 200 条样例全部占满，导致其他接口一条都看不到。
+pub fn take_error_samples(
+    errors: &[crate::models::ReportError],
+) -> (Vec<crate::models::ReportError>, u64) {
+    if errors.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let mut groups: Vec<Vec<&crate::models::ReportError>> = Vec::new();
+    let mut group_index: HashMap<(String, String, Option<i64>), usize> = HashMap::new();
+    for error in errors {
+        let key = (
+            error.error_type.clone(),
+            error.request_url.clone(),
+            error.response_status,
+        );
+        let index = *group_index.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[index].push(error);
+    }
+
+    let quota = (MAX_ERROR_SAMPLES_PER_NODE / groups.len()).max(1);
+    let mut taken = vec![0usize; groups.len()];
+    let mut kept: Vec<crate::models::ReportError> =
+        Vec::with_capacity(MAX_ERROR_SAMPLES_PER_NODE.min(errors.len()));
+    for (index, group) in groups.iter().enumerate() {
+        let take = group
+            .len()
+            .min(quota)
+            .min(MAX_ERROR_SAMPLES_PER_NODE.saturating_sub(kept.len()));
+        kept.extend(group[..take].iter().map(|error| (*error).clone()));
+        taken[index] = take;
+    }
+    if kept.len() < MAX_ERROR_SAMPLES_PER_NODE {
+        for (index, group) in groups.iter().enumerate() {
+            for error in &group[taken[index]..] {
+                if kept.len() >= MAX_ERROR_SAMPLES_PER_NODE {
+                    break;
+                }
+                kept.push((*error).clone());
+            }
+            if kept.len() >= MAX_ERROR_SAMPLES_PER_NODE {
+                break;
+            }
+        }
+    }
+    kept.sort_by_key(|error| error.elapsed_sec);
+    let omitted = errors.len().saturating_sub(kept.len()) as u64;
+    (kept, omitted)
+}
 /// 默认监听端口
 pub const DEFAULT_PORT: u16 = 17801;
 /// 端口自动递增上限：17801 → 17811..17860，仍占用则交给系统分配临时端口
@@ -483,6 +542,10 @@ pub struct SamplePayload {
     /// 本机资源快照；旧节点为 None
     #[serde(default)]
     pub host: Option<HostSample>,
+    /// 截至本秒的累计错误类型（仅用于主节点在节点失联时补全类型分布）。
+    /// 从节点转发采样前会清空，避免主节点为每秒采样重复保存一份。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_types: Vec<crate::models::ErrorTypeCount>,
 }
 
 /// 从节点最终结果：合并报告的唯一输入
@@ -541,6 +604,12 @@ pub struct DonePayload {
     /// 本节点按接口的累计统计；旧节点为空，主节点据此标记接口汇总不完整
     #[serde(default)]
     pub interface_stats: Vec<crate::models::InterfaceStat>,
+    /// 本节点错误明细样例（最多 MAX_ERROR_SAMPLES_PER_NODE 条）；旧节点为空
+    #[serde(default)]
+    pub error_samples: Vec<crate::models::ReportError>,
+    /// 因明细上限未回传的错误数（错误类型分布仍包含这些请求）
+    #[serde(default)]
+    pub errors_omitted: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -564,6 +633,9 @@ pub struct EngineStats {
     pub bytes: u64,
     pub cpu: f64,
     pub mem_mb: u64,
+    /// 截至当前的累计错误类型：节点失联时主节点用它补全类型分布
+    #[serde(default)]
+    pub error_types: Vec<crate::models::ErrorTypeCount>,
 }
 
 /// 采集健康度：把「没采到」和「采到了但没显示」区分开
@@ -1056,6 +1128,49 @@ mod tests {
     }
 
     #[test]
+    fn caps_error_samples_per_node() {
+        let errors: Vec<crate::models::ReportError> = (0..250)
+            .map(|index| crate::models::ReportError {
+                elapsed_sec: index,
+                error_type: "CONNECT".into(),
+                error_message: format!("错误 {index}"),
+                request_url: "http://a.test".into(),
+                response_status: None,
+                response_body: String::new(),
+                node: None,
+            })
+            .collect();
+        let (kept, omitted) = take_error_samples(&errors);
+        assert_eq!(kept.len(), MAX_ERROR_SAMPLES_PER_NODE);
+        assert_eq!(omitted, 250 - MAX_ERROR_SAMPLES_PER_NODE as u64);
+    }
+
+    #[test]
+    fn error_samples_cover_multiple_interfaces() {
+        let errors: Vec<crate::models::ReportError> = (0..500)
+            .map(|index| crate::models::ReportError {
+                elapsed_sec: index,
+                error_type: "HTTP".into(),
+                error_message: format!("错误 {index}"),
+                request_url: format!("http://a.test/{}", index % 5),
+                response_status: Some(500),
+                response_body: String::new(),
+                node: None,
+            })
+            .collect();
+        let (kept, omitted) = take_error_samples(&errors);
+        assert_eq!(kept.len(), MAX_ERROR_SAMPLES_PER_NODE);
+        assert_eq!(omitted, 300);
+        for iface in 0..5 {
+            let count = kept
+                .iter()
+                .filter(|error| error.request_url.ends_with(&format!("/{iface}")))
+                .count();
+            assert_eq!(count, MAX_ERROR_SAMPLES_PER_NODE / 5);
+        }
+    }
+
+    #[test]
     fn done_payload_roundtrip_keeps_sparse_buckets() {
         let payload = DonePayload {
             start_ms: 1,
@@ -1089,10 +1204,21 @@ mod tests {
             url_stats: Vec::new(),
             url_stats_complete: true,
             interface_stats: Vec::new(),
+            error_samples: vec![crate::models::ReportError {
+                elapsed_sec: 1,
+                error_type: "CONNECT".into(),
+                error_message: "连接被拒绝".into(),
+                request_url: "http://a.test".into(),
+                response_status: None,
+                response_body: String::new(),
+                node: None,
+            }],
+            errors_omitted: 0,
         };
         let text = serde_json::to_string(&payload).unwrap();
         let back: DonePayload = serde_json::from_str(&text).unwrap();
         assert_eq!(back.latency_buckets, vec![(1, 2), (9, 1)]);
+        assert_eq!(back.error_samples[0].error_message, "连接被拒绝");
         assert_eq!(back.status_codes, vec![(200, 2), (500, 1)]);
     }
 

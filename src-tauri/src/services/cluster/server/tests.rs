@@ -632,6 +632,25 @@ fn resource_peak_only_goes_up() {
 }
 
 #[test]
+fn health_uses_received_count_and_stops_growing_after_done() {
+    let start = 1_000_000;
+    let mut node = NodeState::master("m".to_string(), "127.0.0.1".to_string(), start);
+    node.status = "done".to_string();
+    // 运行 1 小时：累计计数是 3600，但结束后的快照只保留最近 300 条
+    node.received_samples = 3_600;
+    node.last_sample_ms = Some(start + 3_600_000);
+    node.samples = Vec::new();
+
+    // 结束一分钟后再次取快照：expected 不能继续按 now 增长
+    let health = node.health(Some(start), start + 3_660_000);
+    assert_eq!(health.expected, 3_600);
+    assert_eq!(health.received, 3_600);
+    assert_eq!(health.lost, 0);
+    assert_eq!(health.state, "done");
+    assert_eq!(health.gap_sec, 0);
+}
+
+#[test]
 fn var_node_state_only_marks_reported_missing_names() {
     let mut node = NodeState::master("s".to_string(), String::new(), 1);
     node.prepare_ok = Some(false);

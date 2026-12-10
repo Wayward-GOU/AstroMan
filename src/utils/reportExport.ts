@@ -2963,6 +2963,7 @@ export function buildReportSheets(
     ['总流量(B)', receivedBytes + sentBytes],
     ['明细丢弃(条)', metrics?.recordsDropped ?? 0],
     ['错误丢弃(条)', metrics?.errorsDropped ?? 0],
+    ['错误明细省略(条)', metrics?.errorsDetailOmitted ?? 0],
     [],
   ]
 
@@ -3064,7 +3065,7 @@ export function buildReportSheets(
   ]
 
   const errors: CellValue[][] = [
-    ['时间(s)', '错误类型', '状态码', '错误信息', '请求地址', '响应内容'],
+    ['时间(s)', '错误类型', '状态码', '错误信息', '请求地址', '响应内容', '施压节点'],
     ...detail.errors.map((error: ReportError) => [
       error.elapsedSec,
       error.errorType,
@@ -3072,6 +3073,7 @@ export function buildReportSheets(
       clip(error.errorMessage, 500),
       clip(error.requestUrl, 500),
       clip(error.responseBody, 500),
+      error.node ?? '',
     ]),
   ]
 
@@ -3222,6 +3224,7 @@ export function buildReportSheets(
         ['饱和并发', capacity?.saturationConcurrent ?? '-'],
         ['明细丢弃(条)', metrics?.recordsDropped ?? 0],
         ['错误丢弃(条)', metrics?.errorsDropped ?? 0],
+        ['错误明细省略(条)', metrics?.errorsDetailOmitted ?? 0],
         ['报告生成时间', fmtTime(Date.now())],
       ]
     : [['配置项', '取值'], ['说明', '该报告未保存配置快照']]
@@ -3502,7 +3505,9 @@ export function buildReportSheets(
       '数据完整性',
       `明细模式：${recordModeLabel(metrics?.recordMode ?? config?.recordDetail ?? 'full')}；请求明细丢弃 ${fmtInt(
         metrics?.recordsDropped ?? 0,
-      )} 条；错误明细丢弃 ${fmtInt(metrics?.errorsDropped ?? 0)} 条；URL 统计${
+      )} 条；错误明细丢弃 ${fmtInt(metrics?.errorsDropped ?? 0)} 条；错误明细省略 ${fmtInt(
+        metrics?.errorsDetailOmitted ?? 0,
+      )} 条；URL 统计${
         detail.urlStats?.length
           ? detail.urlStatsComplete
             ? '完整'

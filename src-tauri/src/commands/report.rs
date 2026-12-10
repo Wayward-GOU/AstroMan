@@ -465,7 +465,8 @@ fn load_detail(conn: &rusqlite::Connection, id: i64) -> Result<ReportDetail, Str
 
     let mut error_stmt = conn
         .prepare(
-            "SELECT elapsed_sec, error_type, error_message, request_url, response_status, response_body
+            "SELECT elapsed_sec, error_type, error_message, request_url, response_status,
+                    response_body, node
              FROM report_errors WHERE report_id = ?1 ORDER BY id ASC LIMIT 500",
         )
         .map_err(err)?;
@@ -480,6 +481,7 @@ fn load_detail(conn: &rusqlite::Connection, id: i64) -> Result<ReportDetail, Str
                 request_url: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 response_status: row.get(4)?,
                 response_body: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                node: row.get::<_, Option<String>>(6)?,
             })
         })
         .map_err(err)?
@@ -1310,13 +1312,14 @@ const REQUEST_CSV_HEADER: [&str; 16] = [
     "响应体",
 ];
 
-const ERROR_CSV_HEADER: [&str; 6] = [
+const ERROR_CSV_HEADER: [&str; 7] = [
     "时间(s)",
     "错误类型",
     "状态码",
     "错误信息",
     "请求地址",
     "响应体",
+    "施压节点",
 ];
 
 /// 明细 / 错误 CSV 导出：后端逐行流式写盘，内存占用与明细条数无关
@@ -1355,7 +1358,7 @@ pub fn report_export_detail_csv(
             )
             .map_err(err)?,
             "SELECT elapsed_sec, error_type, response_status, error_message, request_url,
-                    response_body
+                    response_body, node
              FROM report_errors WHERE report_id = ?1 ORDER BY id ASC",
         ),
         other => return Err(format!("未知的导出类型：{other}")),
@@ -1456,6 +1459,7 @@ pub fn report_export_detail_csv(
                 let message: String = row.get(3).unwrap_or_default();
                 let url: String = row.get(4).unwrap_or_default();
                 let body: String = row.get(5).unwrap_or_default();
+                let node: String = row.get(6).unwrap_or_default();
                 let fields = [
                     elapsed_sec.to_string(),
                     error_type,
@@ -1463,6 +1467,7 @@ pub fn report_export_detail_csv(
                     message,
                     url,
                     body,
+                    node,
                 ];
                 let line = fields
                     .iter()

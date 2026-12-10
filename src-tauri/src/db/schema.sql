@@ -177,7 +177,8 @@ CREATE TABLE IF NOT EXISTS report_errors (
     error_message   TEXT,
     request_url     TEXT,
     response_status INTEGER,
-    response_body   TEXT
+    response_body   TEXT,
+    node            TEXT
 );
 
 -- 报告请求明细（每次请求一条，最多保留前 50000 条）

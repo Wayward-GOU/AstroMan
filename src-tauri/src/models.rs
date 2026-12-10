@@ -907,7 +907,7 @@ pub struct InterfaceStat {
     pub max_ms: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportError {
     pub elapsed_sec: i64,
@@ -916,6 +916,9 @@ pub struct ReportError {
     pub request_url: String,
     pub response_status: Option<i64>,
     pub response_body: String,
+    /// 产生该错误的施压节点：单机报告为空，集群报告由主节点合并时写入
+    #[serde(default)]
+    pub node: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

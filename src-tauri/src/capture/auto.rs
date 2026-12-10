@@ -1,7 +1,7 @@
 //! 自动捕获开关：应用启动即接管，不用每次去抓包页点「开始录制」。
 //!
-//! 配置落在 `<数据目录>/capture/auto.json`，默认开启且只代理 LLM 接口域名
-//! （PAC 分流），退出时自动还原系统代理。
+//! 配置落在 `<数据目录>/capture/auto.json`，默认关闭；用户显式开启后只代理
+//! LLM 接口域名（PAC 分流），退出时自动还原系统代理。
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -24,9 +24,10 @@ fn default_scope() -> String {
 
 impl Default for AutoCapture {
     fn default() -> Self {
-        // 用户要的是「自己捕获」：默认就开，且默认只碰 LLM 域名
+        // 默认不接管系统代理：只有用户显式开启自动捕获后才在启动时生效，
+        // 避免打开软件就修改系统网络设置。
         Self {
-            enabled: true,
+            enabled: false,
             scope: default_scope(),
         }
     }
@@ -58,9 +59,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_auto_llm() {
+    fn defaults_to_disabled_llm() {
         let config = AutoCapture::default();
-        assert!(config.enabled);
+        assert!(!config.enabled);
         assert_eq!(config.scope, "llm");
     }
 
@@ -68,7 +69,7 @@ mod tests {
     fn loads_missing_file_as_default() {
         let dir = std::env::temp_dir().join("astroman-auto-missing");
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(load(&dir).enabled);
+        assert!(!load(&dir).enabled);
     }
 
     #[test]

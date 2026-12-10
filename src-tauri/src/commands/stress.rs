@@ -124,9 +124,16 @@ impl UrlAgg {
             self.success += 1;
         } else {
             self.errors += 1;
-            if self.error_message.is_none() {
-                if let Some(message) = error.map(str::trim).filter(|text| !text.is_empty()) {
-                    self.error_message = Some(clip(message, MAX_URL_ERROR));
+            if let Some(message) = error.map(str::trim).filter(|text| !text.is_empty()) {
+                let message = clip(message, MAX_URL_ERROR);
+                // 同一接口可能先后出现多种失败原因，保留更长（信息更具体）的那条
+                let replace = self
+                    .error_message
+                    .as_ref()
+                    .map(|existing| message.len() > existing.len())
+                    .unwrap_or(true);
+                if replace {
+                    self.error_message = Some(message);
                 }
             }
         }
@@ -2151,7 +2158,18 @@ async fn send_once(ctx: &RunCtx, req: &PreparedRequest, capture: Capture, vu: u3
                 error: if ok {
                     None
                 } else {
-                    Some(format!("HTTP {code}"))
+                    let mut message = format!("HTTP {code}");
+                    if let Some(reason) = status.canonical_reason() {
+                        message.push(' ');
+                        message.push_str(reason);
+                    }
+                    // HTTP 错误的真正原因往往在响应体里，附带一段单行摘要方便直接定位
+                    let hint = one_line(&snippet);
+                    if !hint.is_empty() {
+                        message.push('｜');
+                        message.push_str(&clip(&hint, 200));
+                    }
+                    Some(message)
                 },
                 snippet,
                 ttfb_ms,
@@ -2173,7 +2191,7 @@ async fn send_once(ctx: &RunCtx, req: &PreparedRequest, capture: Capture, vu: u3
             status: 0,
             ok: false,
             url: url_text,
-            error: Some(error.to_string()),
+            error: Some(format_reqwest_error(&error)),
             snippet: String::new(),
             ttfb_ms: 0,
             body_ms: 0,
@@ -2199,17 +2217,101 @@ fn clip(text: &str, limit: usize) -> String {
 
 fn classify_error(message: &str) -> &'static str {
     let lower = message.to_lowercase();
-    if lower.contains("timed out") || lower.contains("timeout") {
-        "TIMEOUT"
-    } else if lower.contains("certificate") || lower.contains("tls") {
-        "TLS"
-    } else if lower.contains("connect") || lower.contains("connection") {
-        "CONNECT"
-    } else if lower.contains("dns") {
+    // DNS 失败经常也带 "error trying to connect"，必须先判 DNS，否则会被归到 CONNECT
+    if lower.contains("dns")
+        || lower.contains("lookup address")
+        || lower.contains("name or service not known")
+        || lower.contains("failed to resolve")
+        || lower.contains("nodename nor servname")
+    {
         "DNS"
+    } else if lower.contains("timed out") || lower.contains("timeout") || lower.contains("超时") {
+        "TIMEOUT"
+    } else if lower.contains("certificate")
+        || lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("handshake")
+    {
+        "TLS"
+    } else if lower.contains("connect")
+        || lower.contains("connection")
+        || lower.contains("refused")
+        || lower.contains("reset")
+        || lower.contains("unreachable")
+        || lower.contains("连接")
+    {
+        "CONNECT"
     } else {
         "NETWORK"
     }
+}
+
+/// 把 reqwest 错误展开成可定位的文案：分类 + 底层 source 链 + io 错误提示 + URL
+fn format_reqwest_error(error: &reqwest::Error) -> String {
+    use std::io::ErrorKind;
+
+    fn io_hint(kind: ErrorKind) -> Option<&'static str> {
+        match kind {
+            ErrorKind::ConnectionRefused => Some("连接被拒绝"),
+            ErrorKind::ConnectionReset => Some("连接被重置"),
+            ErrorKind::ConnectionAborted => Some("连接被中止"),
+            ErrorKind::NotConnected => Some("连接未建立"),
+            ErrorKind::TimedOut => Some("操作超时"),
+            ErrorKind::AddrNotAvailable => Some("地址不可用"),
+            ErrorKind::BrokenPipe => Some("连接已断开"),
+            ErrorKind::UnexpectedEof => Some("对端提前关闭连接"),
+            _ => None,
+        }
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if error.is_timeout() {
+        parts.push("请求超时".to_string());
+    } else if error.is_connect() {
+        parts.push("建立连接失败".to_string());
+    } else if error.is_body() {
+        parts.push("读取响应体失败".to_string());
+    } else if error.is_decode() {
+        parts.push("响应解码失败".to_string());
+    } else if error.is_redirect() {
+        parts.push("重定向失败".to_string());
+    } else if error.is_request() {
+        parts.push("发送请求失败".to_string());
+    }
+
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(item) = source {
+        if let Some(io) = item.downcast_ref::<std::io::Error>() {
+            if let Some(hint) = io_hint(io.kind()) {
+                if seen.insert(hint.to_string()) {
+                    parts.push(hint.to_string());
+                }
+            }
+        }
+        let text = item.to_string();
+        let text = text.trim();
+        if !text.is_empty() && seen.insert(text.to_string()) {
+            parts.push(text.to_string());
+        }
+        source = item.source();
+    }
+    if let Some(url) = error.url() {
+        let url = url.as_str();
+        if seen.insert(url.to_string()) {
+            parts.push(format!("URL: {url}"));
+        }
+    }
+    if parts.is_empty() {
+        "请求失败（未返回更多错误信息）".to_string()
+    } else {
+        parts.join("｜")
+    }
+}
+
+/// 把响应体压成单行摘要，避免错误信息里带大量换行影响报告表格
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 估算单请求发送字节：请求行 + 头 + 体
@@ -2666,6 +2768,7 @@ async fn worker(ctx: Arc<RunCtx>, index: u32, workers: u32) {
                     None
                 },
                 response_body: attempt.snippet,
+                node: None,
             };
             if ctx.errors.try_send(item).is_err() {
                 ctx.metrics.errors_dropped.fetch_add(1, Ordering::Relaxed);
@@ -4165,6 +4268,8 @@ pub(crate) async fn run_engine(
                     latency_buckets,
                     body_buckets,
                     interfaces: iface_points,
+                    // 累计错误类型：供从节点心跳补全失联节点的类型分布
+                    error_types: metrics.error_types(),
                     // 本机资源由调用方（从节点 sink）补齐，单机路径与主节点引擎保持 None
                     host: None,
                 });
@@ -5092,6 +5197,10 @@ pub(crate) fn save_report(pool: &DbPool, payload: ReportPayload<'_>) -> Result<i
                         .map(SqlValue::Integer)
                         .unwrap_or(SqlValue::Null),
                     SqlValue::Text(item.response_body.clone()),
+                    item.node
+                        .as_ref()
+                        .map(|node| SqlValue::Text(node.clone()))
+                        .unwrap_or(SqlValue::Null),
                 ]
             })
             .collect();
@@ -5099,8 +5208,8 @@ pub(crate) fn save_report(pool: &DbPool, payload: ReportPayload<'_>) -> Result<i
             &tx,
             "INSERT INTO report_errors
                 (report_id, elapsed_sec, error_type, error_message, request_url,
-                 response_status, response_body)",
-            7,
+                 response_status, response_body, node)",
+            8,
             &rows,
         )?;
     }
@@ -5994,6 +6103,25 @@ mod tests {
         assert_eq!(failed.status_code, 500);
         assert_eq!(failed.error_count, 1);
         assert_eq!(failed.error_message.as_deref(), Some("HTTP 500"));
+    }
+
+    #[test]
+    fn classifies_dns_before_connect() {
+        assert_eq!(
+            classify_error("error sending request: error trying to connect: dns error: failed to lookup address information"),
+            "DNS"
+        );
+        assert_eq!(
+            classify_error(
+                "error trying to connect: tcp connect error: Connection refused (os error 111)"
+            ),
+            "CONNECT"
+        );
+        assert_eq!(classify_error("operation timed out"), "TIMEOUT");
+        assert_eq!(
+            classify_error("invalid peer certificate: UnknownIssuer"),
+            "TLS"
+        );
     }
 
     #[test]

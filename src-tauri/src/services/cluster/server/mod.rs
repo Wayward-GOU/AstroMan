@@ -45,7 +45,7 @@ use crate::commands::stress::{
     prepare_stress_with_relay, run_engine, save_report, EngineOptions, EngineOutcome,
     EngineSampleSink, PoolRefreshRelay, PreparedStress, ReportPayload,
 };
-use crate::models::{ReportError, ReportRequestRecord, SlowRequest, StressConfig};
+use crate::models::{ReportRequestRecord, SlowRequest, StressConfig};
 use crate::state::{DbPool, StressJobDraft};
 use crate::util::{err, now_ms};
 
@@ -77,7 +77,10 @@ const JOIN_RATE_MS: i64 = 5_000;
 const MAX_PENDING_JOINS: usize = 3;
 /// 发现广播间隔（秒）
 const BEACON_SEC: u64 = 2;
-/// 单节点保留的每秒采样上限：AI 诊断最多取 300 条，超出即丢最旧的
+/// 任务结束后单节点保留的每秒采样上限（AI 诊断最多取 300 条）。
+///
+/// 运行期必须保留全量：合并报告要用完整曲线，失联节点也依赖失联前的全部采样；
+/// 只有在合并落库完成后才回落到该上限，避免已完成任务长期占着整段曲线。
 const SAMPLE_RETAIN: usize = 300;
 /// 运行期节点状态落库的最小间隔，避免每来一条采样就写一次库
 const PERSIST_INTERVAL_MS: i64 = 5_000;
@@ -147,11 +150,13 @@ pub struct ClusterNodeWeight {
     pub max_concurrent: Option<u32>,
 }
 
-/// 采样帧缓冲：按秒累积各节点的图表字段，由 watchdog 每秒 flush 一次
+/// 采样帧缓冲：按秒分桶累积各节点的图表字段，由 watchdog 每秒 flush 一次
+///
+/// 按秒分桶而不是只留最后一秒：不同节点跨秒边界时会各自归档到自己的秒，
+/// 避免整帧被最后一条采样的秒号带偏。
 #[derive(Default)]
 struct SampleFrameBuffer {
-    sec: u64,
-    nodes: HashMap<String, NodeSampleLite>,
+    frames: HashMap<u64, HashMap<String, NodeSampleLite>>,
 }
 
 /* ---------- 会话数据 ---------- */
@@ -362,20 +367,33 @@ impl NodeState {
         use crate::services::cluster::protocol::{
             SampleHealth, FIRST_SAMPLE_BAD_SEC, FIRST_SAMPLE_WARN_SEC,
         };
-        let elapsed = start_at_ms
-            .map(|start| (now - start).max(0) as u64 / 1000)
-            .unwrap_or(0);
-        let expected = if self.status == "running" || self.status == "done" {
+        // 运行中按当前时刻算期望采样数；已结束 / 失联的节点按最后一条采样截断，
+        // 否则任务结束后 expected 会随时间继续增长，把正常的 done 节点误报成缺口。
+        let live = matches!(
+            self.status.as_str(),
+            "pending" | "pairing" | "preparing" | "ready" | "running"
+        );
+        let reference = if live { Some(now) } else { self.last_sample_ms };
+        let elapsed = match (start_at_ms, reference) {
+            (Some(start), Some(at)) => (at - start).max(0) as u64 / 1000,
+            _ => 0,
+        };
+        let expected = if matches!(self.status.as_str(), "running" | "done") {
             elapsed
         } else {
             0
         };
-        let received = self.samples.len() as u64;
+        // 用累计计数而不是 samples.len()：运行期保留全量、结束后会裁剪，
+        // 数组长度都不再等于实际收到的采样数。
+        let received = self.received_samples;
         let lost = expected.saturating_sub(received);
-        let gap_sec = self
-            .last_sample_ms
-            .map(|last| (now - last).max(0) as u64 / 1000)
-            .unwrap_or(elapsed);
+        let gap_sec = if live {
+            self.last_sample_ms
+                .map(|last| (now - last).max(0) as u64 / 1000)
+                .unwrap_or(elapsed)
+        } else {
+            0
+        };
         let (state, message) = match self.status.as_str() {
             "running" => {
                 if received == 0 {
@@ -472,7 +490,6 @@ struct SessionState {
 /// 主节点本地引擎的逐请求明细：集群报告只收主节点的明细，需在报告里标注
 struct LocalDetails {
     requests: Vec<ReportRequestRecord>,
-    errors: Vec<ReportError>,
     slow_requests: Vec<SlowRequest>,
     config_snapshot: String,
     request_id: Option<i64>,
@@ -1046,6 +1063,18 @@ impl MasterSession {
             node.last_persist_at = now;
         }
         self.persist_node(node_id);
+    }
+
+    /// 合并落库后把采样回落到诊断窗口：运行期保留全量是为了报告曲线，
+    /// 结束后再长期持有会让已完成任务占住整段采样。
+    fn trim_samples(&self) {
+        let mut state = self.state.lock();
+        for node in &mut state.nodes {
+            if node.samples.len() > SAMPLE_RETAIN {
+                let overflow = node.samples.len() - SAMPLE_RETAIN;
+                node.samples.drain(..overflow);
+            }
+        }
     }
 
     fn send(&self, node_id: &str, message: ClusterMessage) -> bool {
@@ -1850,7 +1879,20 @@ impl MasterSession {
         }
     }
 
-    fn on_sample(&self, node_id: &str, payload: SamplePayload) {
+    fn on_sample(&self, node_id: &str, mut payload: SamplePayload) {
+        // 错误类型只经心跳累计，避免主节点为每秒采样重复保存一份
+        payload.error_types.clear();
+        // 先取出图表帧要用的轻量字段，再把完整采样移进缓冲，避免每条采样多一次深拷贝
+        let sec = payload.elapsed_sec;
+        let lite = NodeSampleLite {
+            node_id: node_id.to_string(),
+            qps: payload.qps,
+            concurrent: payload.concurrent,
+            avg_rt: payload.avg_rt,
+            error_count: payload.error_count,
+            cpu: payload.host.as_ref().map(|host| host.cpu),
+            mem_mb: payload.host.as_ref().map(|host| host.mem_mb),
+        };
         {
             let mut state = self.state.lock();
             let Some(node) = state.nodes.iter_mut().find(|node| node.id == node_id) else {
@@ -1888,50 +1930,49 @@ impl MasterSession {
                 bump_peak(&mut node.peak_host_mem, host.host_mem_percent);
                 bump_peak(&mut node.peak_net_kbps, host.net_rx_kbps + host.net_tx_kbps);
             }
-            // 只保留最近 SAMPLE_RETAIN 秒：AI 诊断最多取 300 条，长任务不再无限增长
-            if node.samples.len() >= SAMPLE_RETAIN {
-                let overflow = node.samples.len() + 1 - SAMPLE_RETAIN;
-                node.samples.drain(..overflow);
-            }
-            node.samples.push(payload.clone());
+            // 运行期保留全量采样：合并报告要用完整曲线，失联节点也要用失联前的全部数据。
+            // 任务结束合并落库后再裁剪到 SAMPLE_RETAIN，兼顾快照内存与 AI 诊断。
+            node.samples.push(payload);
         }
         self.persist_node_throttled(node_id);
-        // 先攒进帧缓冲：由 watchdog 每秒统一发一次，避免逐条 IPC
+        // 先按秒分桶攒进帧缓冲：由 watchdog 每秒统一发一次，避免逐条 IPC
         {
-            let mut frame = self.sample_frame.lock();
-            frame.sec = payload.elapsed_sec;
-            frame.nodes.insert(
-                node_id.to_string(),
-                NodeSampleLite {
-                    node_id: node_id.to_string(),
-                    qps: payload.qps,
-                    concurrent: payload.concurrent,
-                    avg_rt: payload.avg_rt,
-                    error_count: payload.error_count,
-                    cpu: payload.host.as_ref().map(|host| host.cpu),
-                    mem_mb: payload.host.as_ref().map(|host| host.mem_mb),
-                },
-            );
+            let mut buffer = self.sample_frame.lock();
+            buffer
+                .frames
+                .entry(sec)
+                .or_default()
+                .insert(node_id.to_string(), lite);
         }
     }
 
-    /// 把本秒累积的采样发成一帧；没有新采样时什么都不做
+    /// 把缓冲里的采样按秒发成帧；没有新采样时什么都不做
     fn flush_sample_frame(&self) {
-        let (sec, nodes) = {
+        let frames: Vec<(u64, Vec<NodeSampleLite>)> = {
             let mut buffer = self.sample_frame.lock();
-            if buffer.nodes.is_empty() {
+            if buffer.frames.is_empty() {
                 return;
             }
-            let mut nodes: Vec<NodeSampleLite> =
-                buffer.nodes.drain().map(|(_, node)| node).collect();
-            nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
-            (buffer.sec, nodes)
+            let mut frames: Vec<(u64, Vec<NodeSampleLite>)> = buffer
+                .frames
+                .drain()
+                .map(|(sec, nodes)| {
+                    let mut nodes: Vec<NodeSampleLite> = nodes.into_values().collect();
+                    nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+                    (sec, nodes)
+                })
+                .collect();
+            frames.sort_by_key(|(sec, _)| *sec);
+            frames
         };
-        self.app.emit_sample_frame(ClusterSampleFrame {
-            job_id: self.job_id,
-            sec,
-            nodes,
-        });
+        // 正常一次 flush 只有一个秒桶；节点跨秒边界时会多出一帧，按秒号顺序补发
+        for (sec, nodes) in frames {
+            self.app.emit_sample_frame(ClusterSampleFrame {
+                job_id: self.job_id,
+                sec,
+                nodes,
+            });
+        }
     }
 
     fn on_done(&self, node_id: &str, payload: DonePayload) {
@@ -3104,7 +3145,6 @@ impl MasterSession {
         }
         *self.local_details.lock() = Some(LocalDetails {
             requests: outcome.requests,
-            errors: outcome.errors,
             slow_requests: outcome.slow_requests,
             config_snapshot: outcome.config_snapshot,
             request_id: outcome.report.request_id,
@@ -3197,6 +3237,7 @@ impl MasterSession {
                     clock_drift_ms: node.clock_drift_ms,
                     samples: node.samples.clone(),
                     done: node.done.clone(),
+                    stats: node.last_stats.clone(),
                 })
                 .collect();
             MergeRequest {
@@ -3225,21 +3266,22 @@ impl MasterSession {
         };
         let details = self.local_details.lock().take();
         let mut merged = merge::merge(request);
+        // 合并已经消费完完整曲线，回落到诊断窗口，避免已完成任务长期持有全量采样
+        self.trim_samples();
         self.decorate_env_snapshot(&mut merged);
-        let empty_errors: Vec<ReportError> = Vec::new();
         let empty_requests: Vec<ReportRequestRecord> = Vec::new();
         let empty_slow: Vec<SlowRequest> = Vec::new();
         let empty_stages: Vec<crate::models::StageSummary> = Vec::new();
-        let (errors, requests, slow) = match details {
-            Some(details) => (details.errors, details.requests, details.slow_requests),
-            None => (empty_errors, empty_requests, empty_slow),
+        let (requests, slow) = match details {
+            Some(details) => (details.requests, details.slow_requests),
+            None => (empty_requests, empty_slow),
         };
         let saved = save_report(
             &self.db,
             ReportPayload {
                 report: &merged.report,
                 samples: &merged.samples,
-                errors: &errors,
+                errors: &merged.errors,
                 requests: &requests,
                 stages: &empty_stages,
                 status_codes: &merged.status_codes,
@@ -3362,6 +3404,7 @@ impl MasterSession {
             return;
         }
         self.release_local_job();
+        self.trim_samples();
         self.set_job_status("failed", Some(&message), true, true);
         self.emit_snapshot();
     }

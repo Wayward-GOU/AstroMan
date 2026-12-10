@@ -17,15 +17,20 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::protocol::{
-    ClusterReportMeta, ClusterReportNode, DonePayload, HostSample, NodeSeries, PeakMetric,
-    ReportPeaks, SampleHealth, SamplePayload, SeriesPoint, CLOCK_DROP_UNCERTAINTY_MS,
-    PROTOCOL_VERSION,
+    take_error_samples, ClusterReportMeta, ClusterReportNode, DonePayload, EngineStats, HostSample,
+    NodeSeries, PeakMetric, ReportPeaks, SampleHealth, SamplePayload, SeriesPoint,
+    CLOCK_DROP_UNCERTAINTY_MS, PROTOCOL_VERSION,
 };
 use crate::commands::stress::EngineOutcome;
-use crate::models::{ErrorTypeCount, HistogramBucket, ReportSample, StatusCount, StressReport};
+use crate::models::{
+    ErrorTypeCount, HistogramBucket, ReportError, ReportSample, StatusCount, StressReport,
+};
 
 /// APDEX 的 T 值（毫秒），与单机引擎保持一致
 const APDEX_T: f64 = 500.0;
+
+/// 报告最多保留的错误明细条数，与报告详情读取上限保持一致
+const MAX_REPORT_ERRORS: usize = 500;
 
 /// 合并输入的一个节点：主节点与从节点同构
 pub(crate) struct MergeNode {
@@ -43,6 +48,8 @@ pub(crate) struct MergeNode {
     pub samples: Vec<SamplePayload>,
     /// 正常结束 / 被停止的节点才有
     pub done: Option<DonePayload>,
+    /// 最后一次心跳的累计计数：失联节点用它补全错误类型分布
+    pub stats: Option<EngineStats>,
 }
 
 /// 合并入参
@@ -76,6 +83,8 @@ pub(crate) struct MergedReport {
     pub url_stats: Vec<crate::models::UrlStatRow>,
     /// 合并后的接口每秒曲线（按 elapsed_sec + 接口下标相加）
     pub interface_samples: Vec<crate::models::InterfaceSamplePoint>,
+    /// 合并后的错误明细样例（带节点归属，最多 500 条）
+    pub errors: Vec<ReportError>,
     pub meta: ClusterReportMeta,
     pub config_snapshot: String,
 }
@@ -157,6 +166,9 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
     let mut bytes = 0u64;
     let mut bytes_sent = 0u64;
     let mut errors_dropped = 0u64;
+    let mut errors_omitted = 0u64;
+    let mut error_samples: Vec<ReportError> = Vec::new();
+    let mut node_error_groups: Vec<(String, Vec<ReportError>)> = Vec::new();
     let mut records_dropped = 0u64;
     let mut sum_rt = 0u64;
     let mut sum_ttfb = 0u64;
@@ -260,6 +272,10 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             for (kind, count) in &done.error_types {
                 *error_kinds.entry(kind.clone()).or_insert(0) += *count;
             }
+            errors_omitted += done.errors_omitted;
+            if !done.error_samples.is_empty() {
+                node_error_groups.push((node.name.clone(), done.error_samples.clone()));
+            }
             for row in &done.url_stats {
                 merge_url_row(&mut url_rows, row);
             }
@@ -346,6 +362,15 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             }
         }
 
+        // 失联节点没有 done：用最后一次心跳里的累计错误类型补全分布
+        if node.done.is_none() {
+            if let Some(stats) = &node.stats {
+                for item in &stats.error_types {
+                    *error_kinds.entry(item.error_type.clone()).or_insert(0) += item.count;
+                }
+            }
+        }
+
         let (total_requests, success_count, error_count, avg_rt_ms, tps, egress_avg_kbps) =
             node_load_stats(node);
         node_meta.push(ClusterReportNode {
@@ -409,6 +434,44 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
                 .sum::<u64>(),
         ));
     }
+
+    // 错误明细按节点分配额度：先保证每个节点都有样例，再按顺序补满上限，
+    // 避免 500 条额度被前几个节点占完
+    let group_count = node_error_groups.len().max(1);
+    let quota = (MAX_REPORT_ERRORS / group_count).max(1);
+    let mut taken = vec![0usize; node_error_groups.len()];
+    for (index, (name, errors)) in node_error_groups.iter().enumerate() {
+        let take = errors
+            .len()
+            .min(quota)
+            .min(MAX_REPORT_ERRORS.saturating_sub(error_samples.len()));
+        for error in &errors[..take] {
+            let mut item = error.clone();
+            item.node = Some(name.clone());
+            error_samples.push(item);
+        }
+        taken[index] = take;
+    }
+    if error_samples.len() < MAX_REPORT_ERRORS {
+        for (index, (name, errors)) in node_error_groups.iter().enumerate() {
+            for error in &errors[taken[index]..] {
+                if error_samples.len() >= MAX_REPORT_ERRORS {
+                    break;
+                }
+                let mut item = error.clone();
+                item.node = Some(name.clone());
+                error_samples.push(item);
+            }
+            if error_samples.len() >= MAX_REPORT_ERRORS {
+                break;
+            }
+        }
+    }
+    let total_error_samples: usize = node_error_groups
+        .iter()
+        .map(|(_, errors)| errors.len())
+        .sum();
+    errors_omitted += total_error_samples.saturating_sub(error_samples.len()) as u64;
 
     // 贡献占比：基于各节点累计请求数
     for node in &mut node_meta {
@@ -595,6 +658,7 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
         if let Some(metrics) = metrics.as_object_mut() {
             metrics.insert("bytesSent".to_string(), json!(bytes_sent));
             metrics.insert("errorsDropped".to_string(), json!(errors_dropped));
+            metrics.insert("errorsDetailOmitted".to_string(), json!(errors_omitted));
             metrics.insert("recordsDropped".to_string(), json!(records_dropped));
             metrics.insert("clusterNodes".to_string(), json!(meta.nodes.len()));
             metrics.insert("urlStatsComplete".to_string(), json!(url_stats_complete));
@@ -622,6 +686,7 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
         error_types,
         url_stats,
         interface_samples,
+        errors: error_samples,
         meta,
         config_snapshot: config.to_string(),
     }
@@ -649,8 +714,16 @@ fn merge_url_row(
         entry.max_at_ms = row.max_at_ms;
         entry.max_request_id = row.max_request_id.clone();
     }
-    if entry.error_message.is_none() {
-        entry.error_message = row.error_message.clone();
+    // 不同节点/不同时刻的错误文案可能详略不一，保留更具体（更长）的那条
+    if let Some(incoming) = &row.error_message {
+        let replace = entry
+            .error_message
+            .as_ref()
+            .map(|existing| incoming.len() > existing.len())
+            .unwrap_or(true);
+        if replace {
+            entry.error_message = Some(incoming.clone());
+        }
     }
 }
 
@@ -686,8 +759,15 @@ fn clamp_url_rows(
             other.max_ms = row.max_ms;
             other.max_at_ms = row.max_at_ms;
         }
-        if other.error_message.is_none() {
-            other.error_message = row.error_message;
+        if let Some(incoming) = &row.error_message {
+            let replace = other
+                .error_message
+                .as_ref()
+                .map(|existing| incoming.len() > existing.len())
+                .unwrap_or(true);
+            if replace {
+                other.error_message = Some(incoming.clone());
+            }
         }
     }
     items.push(other);
@@ -819,6 +899,7 @@ pub(crate) fn done_from_outcome(outcome: &EngineOutcome) -> DonePayload {
         .get("metrics")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    let (errors, errors_omitted) = take_error_samples(&outcome.errors);
     DonePayload {
         start_ms,
         end_ms,
@@ -861,6 +942,8 @@ pub(crate) fn done_from_outcome(outcome: &EngineOutcome) -> DonePayload {
         url_stats: outcome.url_stats.clone(),
         url_stats_complete: outcome.url_stats_complete,
         interface_stats: outcome.interface_stats.clone(),
+        error_samples: errors,
+        errors_omitted,
     }
 }
 
@@ -1309,6 +1392,7 @@ mod tests {
             body_buckets: Vec::new(),
             interfaces: Vec::new(),
             host: None,
+            error_types: Vec::new(),
         }
     }
 
@@ -1345,6 +1429,8 @@ mod tests {
             url_stats: Vec::new(),
             url_stats_complete: false,
             interface_stats: Vec::new(),
+            error_samples: Vec::new(),
+            errors_omitted: 0,
         }
     }
 
@@ -1361,6 +1447,7 @@ mod tests {
             clock_drift_ms: 0.0,
             samples,
             done,
+            stats: None,
         }
     }
 
@@ -1695,6 +1782,83 @@ mod tests {
     }
 
     #[test]
+    fn merge_spreads_error_samples_across_nodes() {
+        let errors = |prefix: &str| {
+            (0..200)
+                .map(|index| crate::models::ReportError {
+                    elapsed_sec: index,
+                    error_type: "CONNECT".to_string(),
+                    error_message: format!("{prefix}-{index}"),
+                    request_url: "http://a.test/p".to_string(),
+                    response_status: None,
+                    response_body: String::new(),
+                    node: None,
+                })
+                .collect()
+        };
+        let mut nodes = Vec::new();
+        for name in ["node-a", "node-b", "node-c"] {
+            let mut payload = done(10, vec![(20, 10)]);
+            payload.error_samples = errors(name);
+            nodes.push(node(name, Vec::new(), Some(payload)));
+        }
+        let merged = merge(request(nodes));
+        assert_eq!(merged.errors.len(), 500);
+        for name in ["node-a", "node-b", "node-c"] {
+            let count = merged
+                .errors
+                .iter()
+                .filter(|error| error.node.as_deref() == Some(name))
+                .count();
+            assert!(count >= 166, "{name} 只分到 {count} 条");
+        }
+    }
+
+    #[test]
+    fn merge_uses_lost_node_error_types_from_heartbeat() {
+        let mut lost = node("slave-a", vec![sample(1, 10.0, 10, Vec::new())], None);
+        let mut stats = EngineStats::default();
+        stats.error_types = vec![crate::models::ErrorTypeCount {
+            error_type: "CONNECT".to_string(),
+            count: 3,
+        }];
+        lost.stats = Some(stats);
+        let merged = merge(request(vec![lost]));
+        let count: i64 = merged
+            .error_types
+            .iter()
+            .filter(|item| item.error_type == "CONNECT")
+            .map(|item| item.count)
+            .sum();
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn merge_keeps_error_samples_with_node_names() {
+        let error = |message: &str| crate::models::ReportError {
+            elapsed_sec: 3,
+            error_type: "CONNECT".to_string(),
+            error_message: message.to_string(),
+            request_url: "http://a.test/p".to_string(),
+            response_status: None,
+            response_body: String::new(),
+            node: None,
+        };
+        let mut first = done(10, vec![(20, 10)]);
+        first.error_samples = vec![error("连接被拒绝")];
+        let mut second = done(10, vec![(20, 10)]);
+        second.error_samples = vec![error("DNS 解析失败")];
+        let merged = merge(request(vec![
+            node("master", Vec::new(), Some(first)),
+            node("slave-a", Vec::new(), Some(second)),
+        ]));
+        assert_eq!(merged.errors.len(), 2);
+        assert_eq!(merged.errors[0].node.as_deref(), Some("master"));
+        assert_eq!(merged.errors[1].node.as_deref(), Some("slave-a"));
+        assert_eq!(merged.errors[1].error_message, "DNS 解析失败");
+    }
+
+    #[test]
     fn merge_sums_url_stats_and_tracks_max() {
         let row = |requests: i64, max_ms: f64, at: i64| crate::models::UrlStatRow {
             method: "GET".to_string(),
@@ -1995,6 +2159,7 @@ mod perf_tests {
                 clock_offset_ms: 0.0,
                 clock_uncertainty_ms: 0.0,
                 clock_drift_ms: 0.0,
+                stats: None,
                 samples: (0..86_400u64)
                     .map(|sec| SamplePayload {
                         elapsed_sec: sec,
@@ -2014,6 +2179,7 @@ mod perf_tests {
                         body_buckets: Vec::new(),
                         interfaces: Vec::new(),
                         host: None,
+                        error_types: Vec::new(),
                     })
                     .collect(),
                 done: None,

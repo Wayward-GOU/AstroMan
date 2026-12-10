@@ -287,8 +287,8 @@ function lineChartSvg(options: LineChartOptions): string {
     )}</text>`
   }).join('')
 
-  // 横轴标签向左下倾斜 60°，按完整日期时间的实际宽度自动计算能放下多少个，保证互不重叠
-  const labelAngle = 60
+  // 横轴标签向左下倾斜 45°，与参考报告 ECharts 的 rotate:45 保持一致
+  const labelAngle = 45
   const labelRad = (labelAngle * Math.PI) / 180
   const sampleLabel = points.reduce((longest, point) => (point.label.length > longest.length ? point.label : longest), '')
   const labelWidth = Math.max(48, sampleLabel.length * 6.6)

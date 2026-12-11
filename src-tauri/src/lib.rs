@@ -743,6 +743,9 @@ pub fn run() {
                     }
                 }
                 crate::services::mock::server::stop_all(&state.mock);
+                // 设备发现 / 主节点发现：显式停掉并等端口释放，避免残留监听线程
+                crate::services::cluster::presence::stop();
+                crate::services::cluster::discovery::stop_listener();
                 // 自动捕获是默认开的：退出前必须停掉并还原系统代理，
                 // 否则 PAC 会指向一个即将消失的端口（脚本里有 DIRECT 兜底，但没必要留）
                 let _ = state.capture.stop();

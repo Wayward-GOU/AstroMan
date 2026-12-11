@@ -241,7 +241,7 @@ AstroMan/
 
 | 门禁 | 命令 | 当前基线 |
 |---|---|---|
-| Rust 单测 | `cargo test --lib` | 538 例通过 |
+| Rust 单测 | `cargo test --lib` | 546 例通过 |
 | 前端单测 | `npm run test` | 479 例通过（45 个文件） |
 | 类型检查 | `npx vue-tsc --noEmit` | 通过 |
 | 格式与静态检查 | `cargo fmt --check --all`、`cargo clippy --all-targets -- -D warnings` | CI 同源 |

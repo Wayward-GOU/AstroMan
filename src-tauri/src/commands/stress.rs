@@ -1635,7 +1635,9 @@ pub(crate) async fn refresh_http(
         vars.insert("account".to_string(), account.to_string());
     }
     let url_text = render(&config.url, &vars);
-    let url = reqwest::Url::parse(&url_text).map_err(|_| format!("刷新地址无效：{url_text}"))?;
+    // 地址里可能带 access_token 等查询参数，报错前先脱敏
+    let url = reqwest::Url::parse(&url_text)
+        .map_err(|_| format!("刷新地址无效：{}", sanitize_url(&url_text)))?;
     let method = reqwest::Method::from_bytes(config.method.trim().as_bytes())
         .unwrap_or(reqwest::Method::POST);
     let mut builder = client.request(method, url).timeout(Duration::from_secs(15));
@@ -2816,6 +2818,32 @@ impl PreparedStress {
     /// 任务登记后才拿到注册表取消位：替换成同一个 Arc，停止按钮才能停掉引擎
     pub(crate) fn replace_cancel(&mut self, cancel: Arc<AtomicBool>) {
         self.ctx.cancel = cancel;
+    }
+
+    /// 预检目标：每个不同主机取首个真实接口地址（最多 4 个）
+    ///
+    /// `url_text` 在多接口时是「xxx 等 N 个接口」的展示文案，不能直接拿来探测。
+    pub(crate) fn preflight_targets(&self) -> Vec<String> {
+        let mut targets: Vec<String> = Vec::new();
+        let mut hosts: Vec<String> = Vec::new();
+        for request in &self.ctx.requests {
+            let Ok(url) = reqwest::Url::parse(&request.url_text) else {
+                continue;
+            };
+            let host = format!("{}://{}", url.scheme(), url.authority());
+            if hosts.iter().any(|item| item == &host) {
+                continue;
+            }
+            hosts.push(host);
+            targets.push(request.url_text.clone());
+            if targets.len() >= 4 {
+                break;
+            }
+        }
+        if targets.is_empty() {
+            targets.push(self.url_text.clone());
+        }
+        targets
     }
 }
 

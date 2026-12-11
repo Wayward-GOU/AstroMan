@@ -163,6 +163,9 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
     let mut success = 0u64;
     let mut errors = 0u64;
     let mut responses = 0u64;
+    // TTFB 分位的分母只能来自真正的 TTFB 桶：失联节点只有每秒累加、没有桶，
+    // 若沿用 responses 作分母，percentile() 凑不够名次会直接返回最大桶，P95 被顶成最大值
+    let mut ttfb_samples = 0u64;
     let mut bytes = 0u64;
     let mut bytes_sent = 0u64;
     let mut errors_dropped = 0u64;
@@ -262,6 +265,7 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             }
             for (ms, count) in &done.ttfb_buckets {
                 *ttfb.entry(*ms).or_insert(0) += *count;
+                ttfb_samples += *count;
             }
             for (ms, count) in &done.body_buckets {
                 *body.entry(*ms).or_insert(0) += *count;
@@ -531,7 +535,7 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
 
     let start_ms = started.unwrap_or(request.started_at);
     let end_ms = ended.unwrap_or(request.finished_at).max(start_ms);
-    let elapsed_sec = ((end_ms - start_ms) as f64 / 1000.0).max(0.001);
+    let elapsed_sec = ((end_ms - start_ms) as f64 / 1000.0).max(1.0);
     let max_qps = samples.iter().map(|sample| sample.qps).fold(0.0, f64::max);
     let avg_rt = ratio(sum_rt, total);
     // TTFB / 响应体只统计拿到响应的请求，错误请求不能按 0 拉低均值
@@ -569,7 +573,7 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
         p999_rt: percentile(&latency, total, 0.999),
         stddev_rt: stddev(&latency, total, avg_rt),
         ttfb_avg,
-        ttfb_p95: percentile(&ttfb, responses.max(1), 0.95),
+        ttfb_p95: percentile(&ttfb, ttfb_samples.max(1), 0.95),
         apdex: if !nodes_lost && done_nodes > 0 && metrics_ready_nodes == done_nodes {
             ((apdex_sat as f64 + apdex_tol as f64 / 2.0) / total.max(1) as f64).clamp(0.0, 1.0)
         } else {
@@ -608,23 +612,51 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
         .map(|node| node.name.clone())
         .unwrap_or_else(|| "master".to_string());
     let node_series = build_node_series(&request.nodes);
+    let url_stats = clamp_url_rows(url_rows, &mut url_stats_complete);
+    let interface_stats: Vec<crate::models::InterfaceStat> =
+        interface_stats.into_values().collect();
+    // 完整性说明：任何一处被丢弃的统计都要写进 note，
+    // 时钟超差节点更是直接置 incomplete，否则报告会显示「完整」但曲线少一整台节点
+    let incomplete = request.incomplete || dropped_samples > 0;
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(note) = request.note.as_ref().filter(|text| !text.trim().is_empty()) {
+        notes.push(note.clone());
+    }
+    if dropped_samples > 0 {
+        notes.push(format!(
+            "{dropped_samples} 条每秒采样因节点时钟误差超过 {CLOCK_DROP_UNCERTAINTY_MS:.0}ms 被丢弃，曲线合计与总量存在差异"
+        ));
+    }
+    if nodes_lost {
+        notes.push("存在失联节点：状态码分布与 TTFB 分位只覆盖已回传终态的节点".to_string());
+    }
+    if !url_stats_complete {
+        notes.push("部分节点未上报 URL 统计，按地址汇总仅供参考".to_string());
+    }
+    if !interface_stats_complete {
+        notes.push("部分节点缺少接口终态统计，按接口汇总不完整".to_string());
+    }
+    if !interface_samples_complete {
+        notes.push("部分节点未上报接口每秒增量，接口曲线可能偏低".to_string());
+    }
+    let note = if notes.is_empty() {
+        None
+    } else {
+        Some(notes.join("；"))
+    };
     let meta = ClusterReportMeta {
         protocol_version: PROTOCOL_VERSION,
         master_node,
         total_concurrent: request.total_concurrent,
-        incomplete: request.incomplete,
+        incomplete,
         started_at: start_ms,
         finished_at: end_ms,
         dropped_samples,
         nodes: node_meta,
         peaks: Some(peaks),
         node_series,
-        note: request.note.clone(),
+        note,
     };
-
-    let url_stats = clamp_url_rows(url_rows, &mut url_stats_complete);
-    let interface_stats: Vec<crate::models::InterfaceStat> =
-        interface_stats.into_values().collect();
 
     let mut config: serde_json::Value =
         serde_json::from_str(&request.config_snapshot).unwrap_or_else(|_| json!({}));
@@ -660,6 +692,8 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             metrics.insert("errorsDropped".to_string(), json!(errors_dropped));
             metrics.insert("errorsDetailOmitted".to_string(), json!(errors_omitted));
             metrics.insert("recordsDropped".to_string(), json!(records_dropped));
+            // 失联节点没有 done：状态码分布必然小于总请求数，导出 / AI 读取时据此提示
+            metrics.insert("statusCodesComplete".to_string(), json!(!nodes_lost));
             metrics.insert("clusterNodes".to_string(), json!(meta.nodes.len()));
             metrics.insert("urlStatsComplete".to_string(), json!(url_stats_complete));
             metrics.insert(
@@ -1242,7 +1276,8 @@ fn build_node_series(nodes: &[MergeNode]) -> Vec<NodeSeries> {
         .iter()
         .filter(|node| !node.samples.is_empty())
         .map(|node| {
-            let step = (node.samples.len() / MAX_POINTS).max(1);
+            // 抽稀步长向上取整：长度 1800–3599 时 step=1 会让点数达到上限的两倍
+            let step = node.samples.len().div_ceil(MAX_POINTS).max(1);
             let points = node
                 .samples
                 .iter()

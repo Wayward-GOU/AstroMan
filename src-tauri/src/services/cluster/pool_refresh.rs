@@ -193,7 +193,9 @@ impl PoolRefreshCore {
                 Ok((value, expires_at, Some(column)))
             }
             Err(error) => {
-                log::warn!("池「{pool}」token 刷新失败：{error}");
+                // 刷新地址由渲染得到，可能带 token；落日志前先脱敏
+                let safe = crate::commands::stress::sanitize_url(&error);
+                log::warn!("池「{pool}」token 刷新失败：{safe}");
                 let mut entries = self.entries.lock();
                 let entry = entries.entry(key).or_default();
                 entry.fail_count = entry.fail_count.saturating_add(1);

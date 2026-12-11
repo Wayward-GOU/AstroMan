@@ -23,6 +23,8 @@ const DISCOVERY_VERSION: u32 = 1;
 pub const DISCOVERY_TTL_SEC: u64 = 6;
 /// 多播地址：跨网卡时也能收到
 const MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 88);
+/// 附近主节点表上限：伪造广播不能无限增长
+const MAX_DISCOVERED: usize = 64;
 
 /// 主节点广播内容（不含任何密钥）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,8 +110,17 @@ pub fn start_listener() -> Result<(), String> {
         }
         state.error = None;
     }
-    let socket = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT))
-        .map_err(|error| format!("监听 UDP {DISCOVERY_PORT} 失败：{error}"))?;
+    // 绑定失败要把原因写进状态：否则设置页只看到「未监听」，不知道是端口被占用
+    let socket = match UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)) {
+        Ok(socket) => socket,
+        Err(error) => {
+            let message = format!("监听 UDP {DISCOVERY_PORT} 失败：{error}");
+            listener().lock().error = Some(message.clone());
+            return Err(message);
+        }
+    };
+    // 同时加入多播组：非 /24 网段与多网卡场景下，定向广播不一定能收到
+    let _ = socket.join_multicast_v4(&MULTICAST_ADDR, &Ipv4Addr::UNSPECIFIED);
     socket
         .set_read_timeout(Some(Duration::from_millis(500)))
         .map_err(|error| format!("设置发现端口超时失败：{error}"))?;
@@ -130,7 +141,9 @@ pub fn start_listener() -> Result<(), String> {
                     if !allowed_source(peer, &beacon.host) {
                         continue;
                     }
-                    ingest(beacon);
+                    // 以真实来源 IP 校正 host：报文里的地址可以被伪造，
+                    // 否则「附近主节点」列表会出现指向第三方的条目
+                    ingest(beacon, peer.ip());
                 }
                 Err(error)
                     if matches!(
@@ -233,18 +246,27 @@ pub fn broadcast_master(snapshot: &ClusterMasterSnapshot) {
     }
 }
 
-fn ingest(beacon: MasterBeacon) {
+fn ingest(beacon: MasterBeacon, peer_ip: std::net::IpAddr) {
     let now = crate::util::now_ms();
+    // 地址以真实来源为准：报文里的 host 可被伪造
+    let host = peer_ip.to_string();
+    let addr = format!("{host}:{}", beacon.port);
     let mut state = listener().lock();
+    // 附近主节点表上限：伪造 instance_id 的广播不能把内存撑爆
+    if state.discovered.len() >= MAX_DISCOVERED
+        && !state.discovered.contains_key(&beacon.instance_id)
+    {
+        return;
+    }
     let entry = state
         .discovered
         .entry(beacon.instance_id.clone())
         .or_insert_with(|| DiscoveredMaster {
             instance_id: beacon.instance_id.clone(),
             name: beacon.name.clone(),
-            host: beacon.host.clone(),
+            host: host.clone(),
             port: beacon.port,
-            addr: format!("{}:{}", beacon.host, beacon.port),
+            addr: addr.clone(),
             job_id: beacon.job_id,
             status: beacon.status.clone(),
             join_mode: beacon.join_mode.clone(),
@@ -257,9 +279,9 @@ fn ingest(beacon: MasterBeacon) {
     entry.latency_ms = (now - entry.last_seen_ms).max(0);
     entry.last_seen_ms = now;
     entry.name = beacon.name;
-    entry.host = beacon.host.clone();
+    entry.host = host;
     entry.port = beacon.port;
-    entry.addr = format!("{}:{}", beacon.host, beacon.port);
+    entry.addr = addr;
     entry.job_id = beacon.job_id;
     entry.status = beacon.status;
     entry.join_mode = beacon.join_mode;

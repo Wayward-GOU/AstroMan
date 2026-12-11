@@ -69,6 +69,13 @@ pub const START_LEAD_MS: i64 = 2_000;
 /// 大池（加密切片 + 解密 + JSON 解析）与代理预检都会占用时间；
 /// 15s 在弱机 / 大池下偏紧，放宽到 30s，节点掉线由 waiting-empty 快速失败兜底。
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// 已登记连接的空闲上限：只是半开连接兜底
+///
+/// 正常节点每 2s 一次心跳；准备阶段最长 30s（SETUP_TIMEOUT）+ 预检 10s 不回消息也合法，
+/// 所以取 65s —— 既能回收半开连接，又不会误杀正在解大池 / 预检的节点。
+const CONN_IDLE_TIMEOUT: Duration = Duration::from_secs(65);
+/// 单连接允许的非法消息条数：超过即断开，避免解析错误回包把发送队列撑爆
+const MAX_INVALID_FRAMES: u32 = 8;
 /// 审批模式：从节点等待主机接受的最长时间（秒）
 pub const JOIN_WAIT_SEC: u64 = 120;
 /// 审批模式：同一 IP 两次申请的最小间隔（毫秒）
@@ -1305,8 +1312,15 @@ impl MasterSession {
             .ok_or_else(|| "邀请令牌缺失，请在主节点重新邀请".to_string())?;
         // 复用审批模式的登记流程：它已经包含名称校验、限流与待接受上限检查。
         // 先登记再消费令牌：登记失败（例如节点名冲突）时令牌仍可重试。
+        // 令牌绑定设备与来源地址，hello 会被 register_request 消费，这里先取出设备号
+        let invite_device = hello.device_id.clone();
         let node_id = self.register_request(peer, hello, tx, true)?;
-        if let Err(error) = super::presence::consume_invite_token(&token, self.job_id) {
+        if let Err(error) = super::presence::consume_invite_token(
+            &token,
+            self.job_id,
+            invite_device.as_deref(),
+            peer.ip(),
+        ) {
             self.remove_pending(&node_id);
             return Err(error);
         }
@@ -1764,6 +1778,17 @@ impl MasterSession {
             }
             match state.nodes.iter_mut().find(|node| node.id == node_id) {
                 Some(node) if node.clock_recheck => {
+                    // 未回包的复测条目不能无限累积：超过 64 条先丢最旧的一条
+                    if node.clock_probes.len() >= 64 {
+                        if let Some(oldest) = node
+                            .clock_probes
+                            .iter()
+                            .min_by_key(|(seq, _)| **seq)
+                            .map(|(seq, _)| *seq)
+                        {
+                            node.clock_probes.remove(&oldest);
+                        }
+                    }
                     node.clock_probes.insert(seq, at);
                     true
                 }
@@ -2105,7 +2130,11 @@ impl MasterSession {
             let not_paired: Vec<&str> = state
                 .nodes
                 .iter()
-                .filter(|node| node.role == "slave" && node.status != "pairReady")
+                // 已经掉线 / 被拒绝的节点不再阻塞准备：否则一个节点在配对阶段掉线，
+                // 只能关闭整个任务，其他节点已完成的时钟对齐全部作废
+                .filter(|node| {
+                    node.role == "slave" && node.is_active() && node.status != "pairReady"
+                })
                 .map(|node| node.name.as_str())
                 .collect();
             if !not_paired.is_empty() {
@@ -2119,6 +2148,8 @@ impl MasterSession {
             let participants: Vec<(String, f64)> = state
                 .nodes
                 .iter()
+                // 掉线 / 被拒绝的节点不参与分配，避免把并发分给已经收不到任务的机器
+                .filter(|node| node.role == "master" || node.is_active())
                 .map(|node| {
                     let default = if node.role == "master" {
                         self.budget as f64
@@ -2141,6 +2172,7 @@ impl MasterSession {
             let caps: Vec<(String, u32)> = state
                 .nodes
                 .iter()
+                .filter(|node| node.role == "master" || node.is_active())
                 .map(|node| {
                     let cap = if node.role == "master" {
                         self.budget
@@ -2158,6 +2190,7 @@ impl MasterSession {
             let limits: Vec<(String, u32, u32)> = state
                 .nodes
                 .iter()
+                .filter(|node| node.role == "master" || node.is_active())
                 .map(|node| {
                     let cap = caps
                         .iter()
@@ -2190,6 +2223,9 @@ impl MasterSession {
                 }
                 if let Some((_, concurrent)) = allocations.iter().find(|(id, _)| id == &node.id) {
                     node.concurrent = *concurrent;
+                } else if node.role != "master" {
+                    // 未参与本轮分配的节点（掉线 / 拒绝）不能保留上一轮的并发
+                    node.concurrent = 0;
                 }
                 node.quota = caps
                     .iter()
@@ -2294,85 +2330,133 @@ impl MasterSession {
             }
         }
 
-        for (node_id, concurrent) in &allocations {
-            let payload = {
-                let mut state = self.state.lock();
-                let node_count = state.nodes.len();
-                let total_vus = state.nodes.iter().map(|node| node.concurrent).sum::<u32>();
-                let Some((index, node)) = state
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .find(|(_, node)| node.id == *node_id)
-                else {
-                    continue;
-                };
-                if node.role == "master" {
-                    continue;
-                }
-                let pool_check: Result<(Vec<PoolSlice>, u64), String> =
-                    if self.local_config.pool_bindings.is_empty() {
-                        Ok((Vec::new(), 0))
-                    } else {
-                        validate_vu_ranges(&state.nodes, total_vus).and_then(|_| {
-                            self.pool_slices_for(
-                                &PoolSliceRequest {
-                                    node_index: index,
-                                    node_name: &node.name,
-                                    vu_start: node.vu_start,
-                                    vu_count: node.vu_count,
-                                    node_count,
-                                    total_vus,
-                                },
-                                &pool_sources,
-                            )
-                        })
-                    };
-                let env_bundle = self.env_bundle_for(node, &cookie_headers);
-                // 池切片含 token / 账号明文：新版本从节点走会话密钥加密
-                let peer_pool = if node.pool_crypto {
-                    node.peer_public_key
-                } else {
-                    None
-                };
-                let (vu_start, vu_count) = (node.vu_start, node.vu_count);
-                pool_check.and_then(|(mut pool_slices, slice_bytes)| {
-                    state.nodes[index].pool_slice_bytes = Some(slice_bytes);
-                    let pool_bundle = match peer_pool {
-                        Some(peer) if !pool_slices.is_empty() => {
-                            let bundle = self.pool_bundle_for(peer, &pool_slices)?;
-                            // 加密后不再下发明文切片
-                            pool_slices.clear();
-                            Some(bundle)
-                        }
-                        _ => None,
-                    };
-                    Ok(PreparePayload {
-                        job_id: self.job_id,
-                        plan_name: self.plan_name.clone(),
-                        config: self.config.clone(),
-                        env_name: self.env_name.clone(),
-                        var_policy: crate::util::normalize_var_policy(
-                            self.local_config.var_policy.as_deref(),
-                        )
-                        .to_string(),
-                        required_vars: self.required_vars.clone(),
-                        concurrent: *concurrent,
-                        total_concurrent: self.total_concurrent,
-                        env_bundle,
-                        vu_start,
-                        vu_count,
-                        pool_slices,
-                        pool_bundle,
-                    })
+        // 节点快照：锁内只复制字段。池切片序列化（最高 64MB）、环境包查库解密与加密
+        // 全部放到锁外，避免 16 节点时把采样 / 心跳 / 快照刷新一起卡住
+        let (slice_node_count, slice_total_vus, node_view): (
+            usize,
+            u32,
+            HashMap<String, PrepareNodeView>,
+        ) = {
+            let state = self.state.lock();
+            let node_count = state
+                .nodes
+                .iter()
+                .filter(|node| node.role == "master" || node.is_active())
+                .count();
+            let total_vus = state.nodes.iter().map(|node| node.concurrent).sum::<u32>();
+            let view: HashMap<String, PrepareNodeView> = state
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| {
+                    (
+                        node.id.clone(),
+                        PrepareNodeView {
+                            index,
+                            name: node.name.clone(),
+                            role: node.role.clone(),
+                            vu_start: node.vu_start,
+                            vu_count: node.vu_count,
+                            pool_crypto: node.pool_crypto,
+                            peer_public_key: node.peer_public_key,
+                        },
+                    )
                 })
+                .collect();
+            (node_count, total_vus, view)
+        };
+        if !self.local_config.pool_bindings.is_empty() {
+            let ranges: Vec<(u32, u32)> = node_view
+                .values()
+                .filter(|node| node.vu_count > 0)
+                .map(|node| (node.vu_start, node.vu_start.saturating_add(node.vu_count)))
+                .collect();
+            if let Err(message) = validate_vu_ranges(&ranges, slice_total_vus) {
+                self.fail(message.clone());
+                return Err(message);
+            }
+        }
+        // 环境包明文与具体节点无关：查库 / secret 解析只做一次，各节点复用
+        let env_plain = self.env_bundle_plain(&cookie_headers);
+        for (node_id, concurrent) in &allocations {
+            let Some(node) = node_view.get(node_id) else {
+                continue;
             };
-            let payload = match payload {
-                Ok(payload) => payload,
+            if node.role == "master" {
+                continue;
+            }
+            let pool_check: Result<(Vec<PoolSlice>, u64), String> =
+                if self.local_config.pool_bindings.is_empty() {
+                    Ok((Vec::new(), 0))
+                } else {
+                    self.pool_slices_for(
+                        &PoolSliceRequest {
+                            node_index: node.index,
+                            node_name: &node.name,
+                            vu_start: node.vu_start,
+                            vu_count: node.vu_count,
+                            node_count: slice_node_count,
+                            total_vus: slice_total_vus,
+                        },
+                        &pool_sources,
+                    )
+                };
+            let env_bundle = node
+                .peer_public_key
+                .zip(env_plain.as_ref())
+                .and_then(|(peer, plain)| self.env_bundle_for(peer, plain));
+            // 池切片含 token / 账号明文：新版本从节点走会话密钥加密
+            let peer_pool = if node.pool_crypto {
+                node.peer_public_key
+            } else {
+                None
+            };
+            let (mut pool_slices, slice_bytes) = match pool_check {
+                Ok(item) => item,
                 Err(message) => {
                     self.fail(message.clone());
                     return Err(message);
                 }
+            };
+            {
+                let mut state = self.state.lock();
+                if let Some(slot) = state.nodes.get_mut(node.index) {
+                    slot.pool_slice_bytes = Some(slice_bytes);
+                }
+            }
+            let pool_bundle = match peer_pool {
+                Some(peer) if !pool_slices.is_empty() => {
+                    match self.pool_bundle_for(peer, &pool_slices) {
+                        Ok(bundle) => {
+                            // 加密后不再下发明文切片
+                            pool_slices.clear();
+                            Some(bundle)
+                        }
+                        Err(message) => {
+                            self.fail(message.clone());
+                            return Err(message);
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let payload = PreparePayload {
+                job_id: self.job_id,
+                plan_name: self.plan_name.clone(),
+                config: self.config.clone(),
+                env_name: self.env_name.clone(),
+                var_policy: crate::util::normalize_var_policy(
+                    self.local_config.var_policy.as_deref(),
+                )
+                .to_string(),
+                required_vars: self.required_vars.clone(),
+                concurrent: *concurrent,
+                total_concurrent: self.total_concurrent,
+                env_bundle,
+                vu_start: node.vu_start,
+                vu_count: node.vu_count,
+                pool_slices,
+                pool_bundle,
             };
             if !self.send(node_id, ClusterMessage::Prepare(payload)) {
                 self.fail(format!("节点连接已断开，无法下发配置：{node_id}"));
@@ -2793,16 +2877,11 @@ impl MasterSession {
         merged.config_snapshot = config.to_string();
     }
 
-    /// 为指定从节点构建加密环境包；没有公钥或没有可下发内容时返回 None（退回旧流程）
+    /// 构建本次下发的环境包明文（变量 / 密钥 / Cookie），与具体节点无关
     ///
-    /// 只下发本次压测实际引用的变量 / 密钥，避免把整份环境（含无关 secret）
-    /// 扩散到每台从节点；接口 Cookie 一并加密下发，保证各节点登录态一致。
-    fn env_bundle_for(
-        &self,
-        node: &NodeState,
-        cookie_headers: &[String],
-    ) -> Option<super::protocol::EnvBundle> {
-        let peer = node.peer_public_key?;
+    /// 只包含本次压测实际引用的变量与密钥，避免把整份环境（含无关 secret）
+    /// 扩散到每台从节点。prepare 时算一次，各节点的加密包复用同一份明文。
+    fn env_bundle_plain(&self, cookie_headers: &[String]) -> Option<(Vec<u8>, Vec<String>)> {
         let (all_vars, all_secrets) = self.master_env().unwrap_or_default();
         let required: std::collections::HashSet<&str> =
             self.required_vars.iter().map(String::as_str).collect();
@@ -2830,15 +2909,24 @@ impl MasterSession {
             "cookies": cookie_headers,
         }))
         .ok()?;
+        Some((plaintext, secret_names))
+    }
+
+    /// 用会话密钥把环境包明文加密给指定从节点；没有公钥时返回 None（退回旧流程）
+    fn env_bundle_for(
+        &self,
+        peer: [u8; 32],
+        plain: &(Vec<u8>, Vec<String>),
+    ) -> Option<super::protocol::EnvBundle> {
         let (nonce, payload, digest) =
-            super::env_bundle::encrypt_bundle(&self.x25519_secret, &peer, &plaintext).ok()?;
+            super::env_bundle::encrypt_bundle(&self.x25519_secret, &peer, &plain.0).ok()?;
         Some(super::protocol::EnvBundle {
             version: super::protocol::ENV_BUNDLE_VERSION,
             env_name: self.env_name.clone(),
             nonce,
             payload,
             digest,
-            secret_names,
+            secret_names: plain.1.clone(),
         })
     }
 
@@ -3221,6 +3309,8 @@ impl MasterSession {
             state.status = "finished".to_string();
             state.incomplete = incomplete;
             state.start_at_ms = state.start_at_ms.or(Some(finished_at));
+            // 结束后配对码立即失效，避免快照里还展示可加入的码
+            state.pair_code = None;
             self.mark_terminal();
             let nodes = state
                 .nodes
@@ -3264,6 +3354,10 @@ impl MasterSession {
                 nodes,
             }
         };
+        // 终态统一收尾：先把最后一帧采样发出去，再释放监听端口与 accept / watchdog。
+        // 之前只有 abort / fail 走 set_job_status 才会释放，正常跑完会一直占着端口。
+        self.flush_sample_frame();
+        self.release_transport();
         let details = self.local_details.lock().take();
         let mut merged = merge::merge(request);
         // 合并已经消费完完整曲线，回落到诊断窗口，避免已完成任务长期持有全量采样
@@ -3412,7 +3506,7 @@ impl MasterSession {
     fn check_lost(&self) {
         let now = now_ms();
         let threshold = (HEARTBEAT_SEC * HEARTBEAT_MISSES as u64 * 1000) as i64;
-        let mut lost: Vec<String> = Vec::new();
+        let mut lost: Vec<(String, String)> = Vec::new();
         let mut setup_failure: Option<String> = None;
         {
             let mut state = self.state.lock();
@@ -3424,9 +3518,9 @@ impl MasterSession {
                     continue;
                 }
                 // 准备阶段从节点在读循环里同步解密大池切片 / 做目标预检，
-                // 期间不会回 Pong；由 prepare() 的 SETUP_TIMEOUT 统一兜底，
-                // 不能按 6s 心跳误判失联把整轮任务取消
-                if matches!(node.status.as_str(), "pending" | "preparing") {
+                // 期间不会回 Pong（预检最长 PREFLIGHT_TIMEOUT=10s，远超 6s 心跳阈值）；
+                // 由 prepare() 的 SETUP_TIMEOUT 统一兜底，不能按心跳误判失联把整轮任务取消
+                if matches!(node.status.as_str(), "pending" | "preparing" | "preflight") {
                     continue;
                 }
                 let last_seen = node.last_seen_at.unwrap_or(node.joined_at);
@@ -3436,7 +3530,7 @@ impl MasterSession {
                 node.status = "lost".to_string();
                 node.tx = None;
                 node.error = Some(format!("心跳超时（{}s 未收到消息）", threshold / 1000));
-                lost.push(node.name.clone());
+                lost.push((node.id.clone(), node.name.clone()));
             }
             if lost.is_empty() {
                 return;
@@ -3445,8 +3539,13 @@ impl MasterSession {
             if running {
                 state.incomplete = true;
             } else if matches!(state.status.as_str(), "preparing" | "ready") {
-                setup_failure = Some(format!("节点失联，启动已取消：{}", lost.join("、")));
+                let names: Vec<&str> = lost.iter().map(|(_, name)| name.as_str()).collect();
+                setup_failure = Some(format!("节点失联，启动已取消：{}", names.join("、")));
             }
+        }
+        // 失联也要落库，否则任务台账里该节点会一直停在 running
+        for (id, _) in &lost {
+            self.persist_node(id);
         }
         self.emit_snapshot();
         if let Some(message) = setup_failure {
@@ -3531,6 +3630,8 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
 
     let mut node_id: Option<String> = None;
     let mut hello_deadline = Box::pin(tokio::time::sleep(Duration::from_secs(10)));
+    // 非法帧计数：内网洪泛时不能无限回 Error 把队列撑爆
+    let mut invalid_frames = 0u32;
     loop {
         let frame = if node_id.is_none() {
             tokio::select! {
@@ -3543,7 +3644,14 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
                 frame = read.next() => frame,
             }
         } else {
-            read.next().await
+            // 只做半开连接兜底：节点在准备阶段会长时间不回消息，不能用心跳阈值
+            match tokio::time::timeout(CONN_IDLE_TIMEOUT, read.next()).await {
+                Ok(frame) => frame,
+                Err(_) => {
+                    log::warn!("集群连接空闲超时（{peer}），断开");
+                    break;
+                }
+            }
         };
         let Some(frame) = frame else { break };
         let text = match frame {
@@ -3551,6 +3659,11 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
             Ok(Message::Close(_)) => break,
             Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => continue,
             Ok(Message::Binary(_)) => {
+                invalid_frames += 1;
+                if invalid_frames > MAX_INVALID_FRAMES {
+                    log::warn!("集群连接非法消息过多（{peer}），断开");
+                    break;
+                }
                 let _ = tx.send(ClusterMessage::Error(ErrorPayload {
                     message: "集群协议只接受 JSON 文本消息".to_string(),
                 }));
@@ -3564,6 +3677,11 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
         let message: ClusterMessage = match serde_json::from_str(&text) {
             Ok(message) => message,
             Err(error) => {
+                invalid_frames += 1;
+                if invalid_frames > MAX_INVALID_FRAMES {
+                    log::warn!("集群连接非法消息过多（{peer}），断开");
+                    break;
+                }
                 let _ = tx.send(ClusterMessage::Error(ErrorPayload {
                     message: format!("消息解析失败：{error}"),
                 }));
@@ -4046,13 +4164,9 @@ pub(crate) fn local_node_name(fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-fn validate_vu_ranges(nodes: &[NodeState], total_vus: u32) -> Result<(), String> {
+fn validate_vu_ranges(ranges_in: &[(u32, u32)], total_vus: u32) -> Result<(), String> {
     use crate::services::pool::E_POOL_SLICE_GAP;
-    let mut ranges: Vec<(u32, u32)> = nodes
-        .iter()
-        .filter(|node| node.concurrent > 0)
-        .map(|node| (node.vu_start, node.vu_start.saturating_add(node.vu_count)))
-        .collect();
+    let mut ranges: Vec<(u32, u32)> = ranges_in.to_vec();
     ranges.sort_unstable();
     let mut cursor = 0u32;
     for (start, end) in ranges {
@@ -4137,6 +4251,17 @@ struct PoolSliceRequest<'a> {
     vu_count: u32,
     node_count: usize,
     total_vus: u32,
+}
+
+/// 准备阶段用到的节点字段快照：锁内只复制这些值，构造下发内容放到锁外
+struct PrepareNodeView {
+    index: usize,
+    name: String,
+    role: String,
+    vu_start: u32,
+    vu_count: u32,
+    pool_crypto: bool,
+    peer_public_key: Option<[u8; 32]>,
 }
 
 /// 为一个节点切出池条目，返回（本节点条目, 全局起始下标）

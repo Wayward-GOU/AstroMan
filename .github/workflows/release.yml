@@ -8,6 +8,13 @@ on:
 permissions:
   contents: write
 
+# 同一个 tag 被重复推送（修包重发）时，上一轮构建直接让位。
+# 否则两套流水线会同时往同一个 Release 上传资产，旧包的 --clobber 可能覆盖新包；
+# 按 tag 名分组，不同版本之间互不影响。
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   publish:
     name: Build ${{ matrix.platform }} ${{ matrix.target }}

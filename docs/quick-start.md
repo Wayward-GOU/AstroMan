@@ -32,6 +32,14 @@
 
 一台机器压不动时用「分布式压测」：主节点选计划创建会话，其他电脑在集群页发现或输入配对码加入，审批后统一下发并发、加密下发环境变量并同步开跑，报告自动合并。从节点不需要单独配池或刷新 Token。
 
+跨公网多机时先部署 relay 中转（零参数一条命令）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bootstrap-relay.sh | sudo bash
+```
+
+结束会打印面板地址、令牌、指纹、组织密钥与一条 `astroman://` 加入串。主控在「公网设备池」填 `relay-ctl info` 里的地址与组织密钥（连接后会加密保存并自动重连），施压机在「公网接入」粘贴加入串即自动接入并记住设备令牌。默认安装到 `/app/astroman`（数据 `/app/astroman/data`），**不新建系统用户**，服务以执行 `sudo` 的登录用户运行。完整步骤见 [公网联网操作说明](relay-online-operation-guide.md) 与 [relay 部署运维](relay-deployment.md)；本机想先跑通可用 `bash deploy/local-sim.sh`（OrbStack）。
+
 **6. 沉淀一套回归（测试场景）**
 
 侧边栏「自动化测试」进入测试场景：新建套件，把常用接口按顺序加为用例，用状态码 / JSONPath / Header / 正则写断言；复杂逻辑用 Python 前后置钩子，容量门禁用压测用例（SLA 或与基线报告对比）。批量运行页跑通后也可以点「另存为测试套件」直接迁移过来。

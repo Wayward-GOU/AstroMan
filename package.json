@@ -1,7 +1,7 @@
 {
   "name": "AstroMan",
   "private": true,
-  "version": "1.1.9",
+  "version": "2.0.0",
   "type": "module",
   "engines": {
     "node": ">=20.11"
@@ -25,6 +25,9 @@
     "sbom": "node scripts/gen-sbom.mjs",
     "ui:check": "node scripts/check-hardcoded-color.mjs && vite-node scripts/check-contrast.ts",
     "security:check": "node scripts/check-release-security.mjs",
+    "relay:check": "python3 -m compileall -q relay tools",
+    "relay:test": "python3 -m unittest discover -s relay/tests -v",
+    "relay:probe": "python3 tools/relay_probe.py --help",
     "tauri": "tauri"
   },
   "dependencies": {

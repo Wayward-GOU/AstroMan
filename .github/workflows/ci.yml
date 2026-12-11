@@ -144,6 +144,38 @@ jobs:
       - run: cargo build --bin astroman-cli
         working-directory: src-tauri
 
+  # Windows 之外再保一条 macOS 编译/测试门禁：防止只在 macOS 上出问题的
+  # cfg(target_os)/系统集成代码到发版才暴露（发版 workflow 只在打 tag 时跑）。
+  rust-macos:
+    name: Rust 测试（macOS）
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: macos
+      - run: npm ci
+      - run: npm run build
+
+      # externalBin 需要 universal CLI 先就位（tauri-build 会校验 sidecar 路径）
+      - name: 安装 macOS 双架构 target
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: node scripts/prepare-cli.mjs --target universal-apple-darwin
+
+      - name: cargo clippy
+        run: cargo clippy --lib --all-targets -- -D warnings
+        working-directory: src-tauri
+      - run: cargo test --lib
+        working-directory: src-tauri
+
   coverage:
     name: Rust 覆盖率门禁
     runs-on: ubuntu-latest
@@ -185,3 +217,49 @@ jobs:
           name: coverage-report
           path: src-tauri/target/coverage/
           if-no-files-found: ignore
+
+  relay:
+    name: relay 测试（Python 标准库）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 编译检查
+        run: python3 -m compileall -q relay tools
+      - name: 单元测试
+        run: python3 -m unittest discover -s relay/tests -v
+      - name: 探测工具自检
+        run: python3 tools/relay_probe.py --help >/dev/null
+      - name: 安装脚本语法检查
+        run: |
+          bash -n deploy/install-relay.sh
+          bash -n deploy/bootstrap-relay.sh
+          bash -n deploy/relay-ctl.sh
+          bash -n deploy/local-sim.sh
+      - name: 一键初始化自检
+        run: |
+          tmp=$(mktemp -d)
+          python3 -m relay --init --dir "$tmp" --data-dir "$tmp/data" --domain relay.test
+          test -f "$tmp/relay.json"
+          test -f "$tmp/relay.crt"
+          test -f "$tmp/relay.key"
+      - name: 部署配置示例 JSON 校验
+        run: python3 -m json.tool deploy/relay.example.json >/dev/null
+      # 与 release.yml 的「Package relay deploy bundle」保持同一份文件清单：
+      # 这里先校验结构，避免 deploy/ 里改名后到发版才发现离线包缺文件。
+      - name: 最小离线包结构校验
+        run: |
+          tmp=$(mktemp -d)
+          tar czf "$tmp/astroman-relay.tar.gz" \
+            --exclude='__pycache__' --exclude='*.pyc' \
+            relay deploy/install-relay.sh deploy/astroman-relay.service \
+            deploy/relay-ctl.sh deploy/relay.example.json
+          tar xzf "$tmp/astroman-relay.tar.gz" -C "$tmp"
+          for path in relay/__main__.py deploy/install-relay.sh deploy/astroman-relay.service \
+                      deploy/relay-ctl.sh deploy/relay.example.json; do
+            test -f "$tmp/$path" || { echo "离线包缺少 $path"; exit 1; }
+          done
+          bash -n "$tmp/deploy/install-relay.sh"
+          python3 -m compileall -q "$tmp/relay"

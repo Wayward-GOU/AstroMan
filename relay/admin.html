@@ -1,0 +1,911 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AstroMan Relay 运维面板</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel-2: #1c2128;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --accent-2: #3fb950;
+    --danger: #f85149;
+    --ok: #3fb950;
+    --warn: #d29922;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: .2px; }
+  header .badge {
+    padding: 1px 8px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  header .spacer { flex: 1; }
+  header input {
+    width: 240px;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  select {
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  button {
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #21262d;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #1f6feb; border-color: #1f6feb; }
+  button.danger { color: var(--danger); border-color: #6e2c28; }
+  button.ghost { background: transparent; }
+  button.small { padding: 3px 8px; font-size: 12px; }
+  nav {
+    display: flex;
+    gap: 4px;
+    padding: 10px 20px 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    position: sticky;
+    top: 57px;
+    z-index: 19;
+  }
+  nav button {
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 8px 16px;
+  }
+  nav button.active {
+    background: var(--panel);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  main { padding: 20px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+  .toolbar .hint { color: var(--muted); font-size: 12px; }
+  .toolbar .spacer { flex: 1; }
+  #status { font-size: 12px; color: var(--muted); }
+  #status.error { color: var(--danger); }
+  #status.ok { color: var(--ok); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card {
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+  }
+  .card .label { color: var(--muted); font-size: 12px; }
+  .card .value { margin-top: 6px; font-size: 22px; font-weight: 600; word-break: break-all; }
+  .card .sub { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .grid-2 { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 14px; }
+  @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+  .panel {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    padding: 14px;
+  }
+  .panel h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: .3px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--panel);
+  }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { color: var(--muted); font-weight: 500; background: var(--panel-2); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: #1b2129; }
+  td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+  .truncate { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { padding: 24px; text-align: center; color: var(--muted); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 6px rgba(63,185,80,.6); }
+  .dot.busy { background: var(--accent); box-shadow: 0 0 6px rgba(88,166,255,.6); }
+  .dot.warn { background: var(--warn); }
+  .dot.off { background: #484f58; }
+  .tag {
+    display: inline-block;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--muted);
+    margin-right: 4px;
+  }
+  .tag.ok { color: var(--ok); border-color: #238636; }
+  .tag.warn { color: var(--warn); border-color: #9e6a03; }
+  .tag.bad { color: var(--danger); border-color: #6e2c28; }
+  .bar { position: relative; width: 74px; height: 6px; border-radius: 3px; background: #21262d; overflow: hidden; display: inline-block; vertical-align: middle; }
+  .bar > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ok); }
+  .bar.warn > i { background: var(--warn); }
+  .bar.bad > i { background: var(--danger); }
+  .centered { max-width: 560px; margin: 60px auto; padding: 24px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+  .centered h2 { margin-top: 0; font-size: 16px; }
+  .centered p { color: var(--muted); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+  .drawer-mask {
+    position: fixed; inset: 0; background: rgba(1,4,9,.55); z-index: 40;
+    opacity: 0; pointer-events: none; transition: opacity .15s ease;
+  }
+  .drawer-mask.open { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(520px, 94vw);
+    background: var(--panel); border-left: 1px solid var(--border);
+    transform: translateX(100%); transition: transform .18s ease;
+    z-index: 41; overflow-y: auto; padding: 18px 20px;
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer h2 { margin: 0 0 4px; font-size: 16px; }
+  .drawer .close { position: absolute; top: 12px; right: 14px; }
+  .kv { width: 100%; border-collapse: collapse; margin: 10px 0 16px; }
+  .kv td { border-bottom: 1px solid var(--border); padding: 7px 6px; font-size: 13px; }
+  .kv td:first-child { color: var(--muted); width: 116px; }
+  .spark { width: 100%; height: 64px; display: block; }
+  .spark-title { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin: 12px 0 2px; }
+  .chart { width: 100%; height: 170px; display: block; }
+  code { background: #21262d; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AstroMan Relay</h1>
+  <span class="badge" id="relay-badge">运维面板</span>
+  <span class="badge" id="uptime-badge" hidden></span>
+  <span class="spacer"></span>
+  <select id="refresh-select" title="自动刷新间隔">
+    <option value="0">不自动刷新</option>
+    <option value="5000">5 秒</option>
+    <option value="15000" selected>15 秒</option>
+    <option value="30000">30 秒</option>
+  </select>
+  <input id="token-input" type="password" placeholder="admin token（Bearer）" autocomplete="off">
+  <button id="token-save" class="primary">保存令牌</button>
+  <button id="refresh">刷新</button>
+  <span id="status"></span>
+</header>
+
+<nav id="nav">
+  <button data-view="overview" class="active">概览</button>
+  <button data-view="devices">设备</button>
+  <button data-view="jobs">任务 / 隧道</button>
+  <button data-view="orgs">组织</button>
+  <button data-view="audit">审计</button>
+  <button data-view="metrics">指标</button>
+</nav>
+
+<main>
+  <section id="content"><p class="empty">加载中…</p></section>
+</main>
+
+<div class="drawer-mask" id="drawer-mask"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <button class="ghost small close" id="drawer-close">关闭</button>
+  <div id="drawer-body"></div>
+</aside>
+
+<script>
+(function () {
+  "use strict";
+
+  var TOKEN_KEY = "astroman.relay.adminToken";
+  var REFRESH_KEY = "astroman.relay.refreshMs";
+
+  var state = {
+    token: sessionStorage.getItem(TOKEN_KEY) || "",
+    view: "overview",
+    timer: null,
+    refreshMs: Number(localStorage.getItem(REFRESH_KEY) || 15000),
+    data: {
+      overview: null, orgs: [], devices: [], jobs: [], audit: [],
+      metrics: null, history: null, invites: [], tunnels: []
+    },
+    filters: {
+      deviceState: "", deviceQuery: "", deviceSort: "lastSeen",
+      auditKind: "", auditQuery: "", auditLimit: 200
+    },
+    drawer: null
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch];
+    });
+  }
+  function pad(n) { return n < 10 ? "0" + n : String(n); }
+  function fmtTime(ts) {
+    if (!ts) { return "—"; }
+    var d = new Date(Number(ts));
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+  function shortTime(ts) { return ts ? fmtTime(ts).slice(11) : "—"; }
+  function ago(ts) {
+    if (!ts) { return "—"; }
+    var diff = Math.max(0, Date.now() - Number(ts));
+    if (diff < 1500) { return "刚刚"; }
+    if (diff < 60000) { return Math.floor(diff / 1000) + " 秒前"; }
+    if (diff < 3600000) { return Math.floor(diff / 60000) + " 分钟前"; }
+    if (diff < 86400000) { return Math.floor(diff / 3600000) + " 小时前"; }
+    return Math.floor(diff / 86400000) + " 天前";
+  }
+  function byteText(value) {
+    var n = Number(value || 0);
+    if (n < 1024) { return n + " B"; }
+    if (n < 1024 * 1024) { return (n / 1024).toFixed(1) + " KB"; }
+    if (n < 1024 * 1024 * 1024) { return (n / 1024 / 1024).toFixed(1) + " MB"; }
+    return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  }
+  function setStatus(text, kind) {
+    var node = $("status");
+    node.textContent = text || "";
+    node.className = kind || "";
+  }
+
+  function api(path) {
+    return fetch(path, { headers: state.token ? { Authorization: "Bearer " + state.token } : {} })
+      .then(function (response) {
+        if (response.status === 401) {
+          var error = new Error("unauthorized");
+          error.status = 401;
+          throw error;
+        }
+        if (!response.ok) { throw new Error("HTTP " + response.status); }
+        return response.json();
+      });
+  }
+  function safeApi(path) {
+    return api(path).catch(function (error) {
+      if (error.status === 401) { throw error; }
+      return null;
+    });
+  }
+
+  /* ---------------- 图表 ---------------- */
+
+  function polyline(points) {
+    return points.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
+  }
+
+  function sparkline(values, color, height) {
+    var h = height || 64;
+    var w = 480;
+    var padY = 6;
+    if (!values.length) {
+      return '<svg class="spark" viewBox="0 0 ' + w + " " + h + '"><text x="12" y="' + (h / 2) +
+        '" fill="#8b949e" font-size="12">暂无采样</text></svg>';
+    }
+    var max = Math.max.apply(null, values);
+    var min = Math.min.apply(null, values);
+    if (max === min) { max = min + 1; }
+    var stepX = values.length > 1 ? (w - 24) / (values.length - 1) : 0;
+    var points = values.map(function (value, index) {
+      var x = 12 + index * stepX;
+      var y = h - padY - ((value - min) / (max - min)) * (h - padY * 2);
+      return [x, y];
+    });
+    return '<svg class="spark" viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none">' +
+      '<polyline fill="none" stroke="' + color + '" stroke-width="1.8" points="' + polyline(points) + '"/></svg>';
+  }
+
+  function trendChart(samples) {
+    var w = 640, h = 170, left = 34, right = 10, top = 12, bottom = 22;
+    if (!samples || samples.length === 0) {
+      return '<p class="empty">暂无采样，等待设备上线后自动积累</p>';
+    }
+    var agents = samples.map(function (item) { return item.agentsOnline; });
+    var tunnels = samples.map(function (item) { return item.tunnels; });
+    var max = Math.max(1, Math.max.apply(null, agents.concat(tunnels)));
+    function points(values) {
+      var stepX = values.length > 1 ? (w - left - right) / (values.length - 1) : 0;
+      return values.map(function (value, index) {
+        var x = left + index * stepX;
+        var y = top + (1 - value / max) * (h - top - bottom);
+        return [x, y];
+      });
+    }
+    var grid = "";
+    for (var i = 0; i <= 4; i += 1) {
+      var gy = top + (h - top - bottom) * i / 4;
+      var label = Math.round(max - (max * i / 4));
+      grid += '<line x1="' + left + '" y1="' + gy + '" x2="' + (w - right) + '" y2="' + gy +
+        '" stroke="#30363d" stroke-width="1" stroke-dasharray="3 4"/>' +
+        '<text x="' + (left - 6) + '" y="' + (gy + 4) + '" fill="#8b949e" font-size="10" text-anchor="end">' + label + "</text>";
+    }
+    var first = samples[0].ts, last = samples[samples.length - 1].ts;
+    return '<svg class="chart" viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none">' + grid +
+      '<polyline fill="none" stroke="#58a6ff" stroke-width="2" points="' + polyline(points(agents)) + '"/>' +
+      '<polyline fill="none" stroke="#3fb950" stroke-width="2" points="' + polyline(points(tunnels)) + '"/>' +
+      '<text x="' + left + '" y="' + (h - 4) + '" fill="#8b949e" font-size="10">' + shortTime(first) + "</text>" +
+      '<text x="' + (w - right) + '" y="' + (h - 4) + '" fill="#8b949e" font-size="10" text-anchor="end">' +
+      shortTime(last) + "</text></svg>" +
+      '<div class="legend"><span><i style="background:#58a6ff"></i>在线设备</span>' +
+      '<span><i style="background:#3fb950"></i>活跃隧道</span></div>';
+  }
+
+  /* ---------------- 通用渲染 ---------------- */
+
+  function stateDot(device) {
+    if (!device.online) { return '<span class="dot off"></span>离线'; }
+    if (device.state === "busy" || device.state === "running") { return '<span class="dot busy"></span>压测中'; }
+    return '<span class="dot ok"></span>空闲';
+  }
+  function cpuCell(cpu) {
+    if (cpu == null) { return '<span class="muted">—</span>'; }
+    var value = Math.max(0, Math.min(100, Number(cpu)));
+    var cls = value >= 85 ? " bad" : value >= 60 ? " warn" : "";
+    return '<span class="bar' + cls + '"><i style="width:' + value.toFixed(0) + '%"></i></span> ' + value.toFixed(0) + "%";
+  }
+  function memCell(mb) {
+    if (mb == null) { return '<span class="muted">—</span>'; }
+    return (Number(mb) / 1024).toFixed(1) + " GB";
+  }
+
+  function renderAuth(message) {
+    $("content").innerHTML =
+      '<div class="centered"><h2>需要 admin token</h2>' +
+      '<p>' + esc(message || "请在右上角输入 admin token 后点击「保存令牌」。") + "</p>" +
+      '<p>面板 API 使用 <code>Authorization: Bearer &lt;token&gt;</code> 鉴权；令牌在服务器 relay.json 的 adminToken 字段，' +
+      "可用 <code>relay-ctl info</code> 查看。</p></div>";
+  }
+
+  function renderOverview() {
+    var overview = state.data.overview || {};
+    var metrics = state.data.metrics || {};
+    var counters = metrics.counters || {};
+    var errors = 0;
+    Object.keys(counters).forEach(function (key) {
+      if (key.indexOf("error") >= 0 || key.indexOf("failed") >= 0 ||
+          key.indexOf("rejected") >= 0 || key.indexOf("timeout") >= 0) {
+        errors += Number(counters[key] || 0);
+      }
+    });
+    var history = state.data.history || { samples: [] };
+    var devices = state.data.devices || [];
+    var online = devices.filter(function (item) { return item.online; }).length;
+    var busy = devices.filter(function (item) { return item.online && (item.state === "busy" || item.state === "running"); }).length;
+    var jobsOpen = (state.data.jobs || []).filter(function (item) { return item.status === "open"; }).length;
+    var cards = [
+      ["在线设备", online, devices.length + " 台已登记"],
+      ["压测中设备", busy, "空闲 " + Math.max(0, online - busy) + " 台"],
+      ["活跃隧道", overview.tunnels || 0, "连接 " + (overview.connections || 0)],
+      ["开放任务", jobsOpen, "组织 " + (overview.orgs || 0) + " 个"],
+      ["错误计数", errors, "累计拒绝/超时/失败"]
+    ];
+    var audit = (state.data.audit || []).slice(0, 8);
+    var host = overview.host || {};
+    var hostCpu = host.cpuPct == null ? "—" : Number(host.cpuPct).toFixed(1) + " %";
+    var hostMem = host.memUsedMb == null
+      ? "—"
+      : Math.round(Number(host.memUsedMb)) + " / " + Math.round(Number(host.memTotalMb || 0)) + " MB";
+    var hostNet = host.netRxKbps == null
+      ? "—"
+      : Number(host.netRxKbps).toFixed(0) + " / " + Number(host.netTxKbps || 0).toFixed(0) + " KB/s";
+    // 主机自监控：relay 自身吃紧时，握手与转发都会变慢，先看这三张卡
+    cards.push(["主机 CPU", hostCpu, "relay 所在机器"]);
+    cards.push(["主机内存", hostMem, "已用 / 总量"]);
+    cards.push(["主机网卡", hostNet, "接收 / 发送"]);
+    var limits = overview.limits || {};
+    var limitRows = Object.keys(limits).map(function (key) {
+      return "<tr><td class=\"mono\">" + esc(key) + "</td><td>" + esc(limits[key]) + "</td></tr>";
+    }).join("");
+
+    $("content").innerHTML =
+      '<div class="cards">' + cards.map(function (item) {
+        return '<div class="card"><div class="label">' + esc(item[0]) + '</div><div class="value">' +
+          esc(item[1]) + '</div><div class="sub">' + esc(item[2]) + "</div></div>";
+      }).join("") + "</div>" +
+      '<div class="grid-2">' +
+        '<div class="panel"><h3>近 15 分钟趋势（5 秒采样）</h3>' + trendChart(history.samples) + "</div>" +
+        '<div class="panel"><h3>配额上限</h3><table class="kv"><tbody>' +
+          (limitRows || '<tr><td>—</td><td>暂无</td></tr>') + "</tbody></table></div>" +
+      "</div>" +
+      '<div class="panel" style="margin-top:14px"><h3>最近审计</h3>' +
+        (audit.length
+          ? "<table><thead><tr><th>时间</th><th>事件</th><th>组织</th><th>设备</th><th>任务</th></tr></thead><tbody>" +
+            audit.map(function (row) {
+              return "<tr><td class=\"mono\">" + fmtTime(row.at) + "</td><td>" + esc(row.kind) +
+                "</td><td class=\"mono truncate\">" + esc(row.orgId || "—") +
+                "</td><td class=\"mono truncate\">" + esc(row.deviceId || "—") +
+                "</td><td class=\"mono truncate\">" + esc(row.jobId || "—") + "</td></tr>";
+            }).join("") + "</tbody></table>"
+          : '<p class="empty">暂无审计记录</p>') +
+      "</div>";
+  }
+
+  function filteredDevices() {
+    var filters = state.filters;
+    var query = filters.deviceQuery.trim().toLowerCase();
+    var list = (state.data.devices || []).filter(function (item) {
+      if (filters.deviceState === "online" && !item.online) { return false; }
+      if (filters.deviceState === "offline" && item.online) { return false; }
+      if (filters.deviceState === "busy" && !(item.online && (item.state === "busy" || item.state === "running"))) { return false; }
+      if (filters.deviceState === "idle" && !(item.online && item.state !== "busy" && item.state !== "running")) { return false; }
+      if (!query) { return true; }
+      var haystack = [item.name, item.deviceId, item.orgId, item.os, item.arch,
+        (item.labels || []).join(" "), item.version].join(" ").toLowerCase();
+      return haystack.indexOf(query) >= 0;
+    });
+    list.sort(function (a, b) {
+      if (filters.deviceSort === "cpu") { return Number(b.host && b.host.cpuPct || 0) - Number(a.host && a.host.cpuPct || 0); }
+      if (filters.deviceSort === "mem") { return Number(b.host && b.host.memUsedMb || 0) - Number(a.host && a.host.memUsedMb || 0); }
+      if (filters.deviceSort === "name") { return String(a.name || "").localeCompare(String(b.name || "")); }
+      return Number(b.lastSeen || 0) - Number(a.lastSeen || 0);
+    });
+    return list;
+  }
+
+  function renderDevices() {
+    var list = filteredDevices();
+    var options = [
+      ["", "全部状态"], ["online", "在线"], ["idle", "空闲"], ["busy", "压测中"], ["offline", "离线"]
+    ].map(function (item) {
+      return '<option value="' + item[0] + '"' + (state.filters.deviceState === item[0] ? " selected" : "") + ">" + item[1] + "</option>";
+    }).join("");
+    var sorts = [["lastSeen", "最近心跳"], ["cpu", "CPU 降序"], ["mem", "内存降序"], ["name", "名称"]].map(function (item) {
+      return '<option value="' + item[0] + '"' + (state.filters.deviceSort === item[0] ? " selected" : "") + ">" + item[1] + "</option>";
+    }).join("");
+
+    var rows = list.map(function (item) {
+      var host = item.host || {};
+      return "<tr data-device=\"" + esc(item.deviceId) + "\" data-org=\"" + esc(item.orgId) + "\">" +
+        "<td>" + stateDot(item) + "</td>" +
+        '<td><div>' + esc(item.name || item.deviceId) + '</div><div class="muted mono truncate">' + esc(item.deviceId) + "</div></td>" +
+        '<td class="mono truncate">' + esc(item.orgId) + "</td>" +
+        "<td>" + esc(item.os || "—") + " / " + esc(item.arch || "—") + "</td>" +
+        "<td>" + esc(item.cores || "—") + " 核 / " + (item.memGb ? Number(item.memGb).toFixed(0) + " GB" : "—") + "</td>" +
+        "<td>" + esc(item.budget || 0) + "</td>" +
+        "<td>" + cpuCell(host.cpuPct) + "</td>" +
+        "<td>" + memCell(host.memUsedMb) + "</td>" +
+        "<td>" + (item.rttMs != null ? esc(item.rttMs) + " ms" : '<span class="muted">—</span>') + "</td>" +
+        '<td class="mono">' + esc(item.version || "—") + "</td>" +
+        '<td class="mono truncate">' + esc(item.currentJobId || "—") + "</td>" +
+        '<td title="' + fmtTime(item.lastSeen) + '">' + ago(item.lastSeen) + "</td>" +
+        '<td><button class="small ghost" data-action="detail">详情</button>' +
+        (item.online ? ' <button class="small danger" data-action="offline">强制下线</button>' : "") + "</td></tr>";
+    }).join("");
+
+    $("content").innerHTML =
+      '<div class="toolbar"><select id="device-state">' + options + "</select>" +
+      '<input id="device-query" placeholder="搜索名称 / ID / 标签 / 系统" value="' + esc(state.filters.deviceQuery) + '" ' +
+      'style="width:260px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit">' +
+      '<select id="device-sort">' + sorts + "</select>" +
+      '<span class="hint">共 ' + list.length + " 台（在线 " +
+      list.filter(function (item) { return item.online; }).length + "）</span>" +
+      '<span class="spacer"></span><span class="hint">点击行查看详情与 15 分钟资源曲线</span></div>' +
+      (list.length
+        ? "<table><thead><tr><th>状态</th><th>设备</th><th>组织</th><th>系统</th><th>核 / 内存</th><th>并发预算</th>" +
+          "<th>CPU</th><th>已用内存</th><th>RTT</th><th>版本</th><th>当前任务</th><th>最近心跳</th><th>操作</th></tr></thead><tbody>" +
+          rows + "</tbody></table>"
+        : '<p class="empty">没有匹配的设备；施压机接入后会出现在这里</p>');
+
+    $("device-state").addEventListener("change", function (event) {
+      state.filters.deviceState = event.target.value; renderDevices();
+    });
+    $("device-query").addEventListener("input", function (event) {
+      state.filters.deviceQuery = event.target.value; renderDevices();
+    });
+    $("device-sort").addEventListener("change", function (event) {
+      state.filters.deviceSort = event.target.value; renderDevices();
+    });
+    Array.prototype.forEach.call($("content").querySelectorAll("tbody tr"), function (row) {
+      row.addEventListener("click", function (event) {
+        var button = event.target.closest("button");
+        var deviceId = row.getAttribute("data-device");
+        var orgId = row.getAttribute("data-org");
+        if (button && button.getAttribute("data-action") === "offline") {
+          event.stopPropagation();
+          forceOffline(deviceId);
+          return;
+        }
+        openDeviceDrawer(orgId, deviceId);
+      });
+    });
+  }
+
+  function renderJobs() {
+    var inviteMap = {};
+    (state.data.invites || []).forEach(function (item) { inviteMap[item.jobId] = item; });
+    var tunnelMap = {};
+    (state.data.tunnels || []).forEach(function (item) { tunnelMap[item.jobId] = item; });
+    var jobs = state.data.jobs || [];
+    var rows = jobs.map(function (job) {
+      var invite = inviteMap[job.jobId] || {};
+      var tunnel = tunnelMap[job.jobId] || {};
+      var summary = job.summary || {};
+      var open = job.status === "open";
+      return "<tr data-job=\"" + esc(job.jobId) + "\">" +
+        '<td class="mono truncate">' + esc(job.jobId) + "</td>" +
+        '<td class="mono truncate">' + esc(job.orgId) + "</td>" +
+        '<td><div>' + esc(summary.name || "—") + '</div><div class="muted mono truncate">' + esc(summary.target || "") + "</div></td>" +
+        "<td>" + esc(summary.concurrency || 0) + "</td>" +
+        '<td><span class="tag ' + (open ? "ok" : "") + '">' + esc(job.status) + "</span></td>" +
+        "<td>" + (invite.total ? esc(invite.accepted || 0) + " / " + esc(invite.total) +
+          (invite.pending ? ' <span class="tag warn">待处理 ' + esc(invite.pending) + "</span>" : "") :
+          '<span class="muted">—</span>') + "</td>" +
+        "<td>" + esc(tunnel.tunnels || 0) + "</td>" +
+        "<td>" + byteText(tunnel.bytesIn) + " / " + byteText(tunnel.bytesOut) + "</td>" +
+        '<td class="mono">' + fmtTime(job.createdAt) + "</td>" +
+        "<td>" + (open ? '<button class="small danger" data-action="kill">中止</button>' : "") + "</td></tr>";
+    }).join("");
+    $("content").innerHTML =
+      '<div class="toolbar"><span class="hint">任务来自主控创建；邀请与流量按任务实时聚合，流量仅统计当前活跃隧道。</span></div>' +
+      (jobs.length
+        ? "<table><thead><tr><th>任务</th><th>组织</th><th>名称 / 目标</th><th>并发</th><th>状态</th><th>邀请（接受 / 总数）</th>" +
+          "<th>隧道</th><th>主→从 / 从→主</th><th>创建时间</th><th>操作</th></tr></thead><tbody>" + rows + "</tbody></table>"
+        : '<p class="empty">暂无公网任务；主控在「公网任务」创建后会出现在这里</p>');
+    Array.prototype.forEach.call($("content").querySelectorAll("tbody tr"), function (row) {
+      row.addEventListener("click", function (event) {
+        var button = event.target.closest("button");
+        if (button && button.getAttribute("data-action") === "kill") {
+          killJob(row.getAttribute("data-job"));
+        }
+      });
+    });
+  }
+
+  function renderOrgs() {
+    var orgs = state.data.orgs || [];
+    var rows = orgs.map(function (org) {
+      return "<tr data-org=\"" + esc(org.orgId) + "\">" +
+        '<td class="mono truncate">' + esc(org.orgId) + "</td>" +
+        "<td>" + esc(org.masterName || "—") + "</td>" +
+        '<td><span class="tag ' + (org.status === "active" ? "ok" : "bad") + '">' + esc(org.status) + "</span></td>" +
+        "<td>" + esc(org.online) + " / " + esc(org.devices) + "</td>" +
+        '<td class="mono">' + fmtTime(org.createdAt) + "</td>" +
+        "<td>" + (org.status === "active" ? '<button class="small danger" data-action="revoke">吊销</button>' : "") + "</td></tr>";
+    }).join("");
+    $("content").innerHTML =
+      '<div class="toolbar"><span class="hint">吊销组织会立即断开其全部设备与隧道，需要二次确认。</span></div>' +
+      (orgs.length
+        ? "<table><thead><tr><th>组织</th><th>主控名称</th><th>状态</th><th>在线 / 设备</th><th>创建时间</th><th>操作</th></tr></thead><tbody>" +
+          rows + "</tbody></table>"
+        : '<p class="empty">暂无组织；主控连接后自动注册</p>');
+    Array.prototype.forEach.call($("content").querySelectorAll("tbody tr"), function (row) {
+      row.addEventListener("click", function (event) {
+        var button = event.target.closest("button");
+        if (button && button.getAttribute("data-action") === "revoke") {
+          revokeOrg(row.getAttribute("data-org"));
+        }
+      });
+    });
+  }
+
+  function renderAudit() {
+    var kinds = {};
+    (state.data.audit || []).forEach(function (row) { kinds[row.kind] = true; });
+    var options = ['<option value="">全部事件</option>'].concat(Object.keys(kinds).sort().map(function (kind) {
+      return '<option value="' + esc(kind) + '"' + (state.filters.auditKind === kind ? " selected" : "") + ">" + esc(kind) + "</option>";
+    })).join("");
+    var query = state.filters.auditQuery.trim().toLowerCase();
+    var rows = (state.data.audit || []).filter(function (row) {
+      if (state.filters.auditKind && row.kind !== state.filters.auditKind) { return false; }
+      if (!query) { return true; }
+      return [row.kind, row.orgId, row.deviceId, row.jobId, JSON.stringify(row.detail || {})]
+        .join(" ").toLowerCase().indexOf(query) >= 0;
+    });
+    $("content").innerHTML =
+      '<div class="toolbar"><select id="audit-kind">' + options + "</select>" +
+      '<input id="audit-query" placeholder="搜索组织 / 设备 / 任务 / 明细" value="' + esc(state.filters.auditQuery) + '" ' +
+      'style="width:280px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit">' +
+      '<select id="audit-limit">' +
+      [200, 500, 1000].map(function (limit) {
+        return '<option value="' + limit + '"' + (state.filters.auditLimit === limit ? " selected" : "") + ">最近 " + limit + " 条</option>";
+      }).join("") + "</select>" +
+      '<span class="hint">共 ' + rows.length + " 条</span>" +
+      '<span class="spacer"></span><button id="audit-export">导出 JSONL</button></div>' +
+      (rows.length
+        ? "<table><thead><tr><th>时间</th><th>事件</th><th>组织</th><th>设备</th><th>任务</th><th>明细</th></tr></thead><tbody>" +
+          rows.map(function (row) {
+            return "<tr><td class=\"mono\">" + fmtTime(row.at) + "</td><td>" + esc(row.kind) +
+              "</td><td class=\"mono truncate\">" + esc(row.orgId || "—") +
+              "</td><td class=\"mono truncate\">" + esc(row.deviceId || "—") +
+              "</td><td class=\"mono truncate\">" + esc(row.jobId || "—") +
+              "</td><td class=\"mono truncate\" title=\"" + esc(JSON.stringify(row.detail || {})) + "\">" +
+              esc(JSON.stringify(row.detail || {})) + "</td></tr>";
+          }).join("") + "</tbody></table>"
+        : '<p class="empty">没有匹配的审计记录</p>');
+
+    $("audit-kind").addEventListener("change", function (event) {
+      state.filters.auditKind = event.target.value; renderAudit();
+    });
+    $("audit-query").addEventListener("input", function (event) {
+      state.filters.auditQuery = event.target.value; renderAudit();
+    });
+    $("audit-limit").addEventListener("change", function (event) {
+      state.filters.auditLimit = Number(event.target.value); refreshAll();
+    });
+    $("audit-export").addEventListener("click", function () {
+      var lines = rows.map(function (row) { return JSON.stringify(row); }).join("\n");
+      var blob = new Blob([lines], { type: "application/x-ndjson" });
+      var link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "astroman-relay-audit-" + Date.now() + ".jsonl";
+      link.click();
+      URL.revokeObjectURL(link.href);
+      setStatus("已导出 " + rows.length + " 条审计", "ok");
+    });
+  }
+
+  function renderMetrics() {
+    var metrics = state.data.metrics || {};
+    var counters = metrics.counters || {};
+    var gauges = metrics.gauges || {};
+    function table(data, empty) {
+      var keys = Object.keys(data).sort();
+      if (!keys.length) { return '<p class="empty">' + empty + "</p>"; }
+      return "<table><thead><tr><th>指标</th><th>值</th></tr></thead><tbody>" + keys.map(function (key) {
+        return '<tr><td class="mono">' + esc(key) + "</td><td>" + esc(data[key]) + "</td></tr>";
+      }).join("") + "</tbody></table>";
+    }
+    $("content").innerHTML =
+      '<div class="grid-2">' +
+      '<div class="panel"><h3>计数器（累计）</h3>' + table(counters, "暂无计数器") + "</div>" +
+      '<div class="panel"><h3>瞬时值</h3>' + table(gauges, "暂无瞬时值") +
+      '<p class="hint" style="margin-top:10px">运行时长：' + esc(metrics.uptimeSec || 0) + " 秒</p></div>" +
+      "</div>";
+  }
+
+  /* ---------------- 设备详情抽屉 ---------------- */
+
+  function openDeviceDrawer(orgId, deviceId) {
+    var device = (state.data.devices || []).find(function (item) {
+      return item.orgId === orgId && item.deviceId === deviceId;
+    });
+    if (!device) { return; }
+    var key = orgId + "/" + deviceId;
+    state.drawer = key;
+    $("drawer-body").innerHTML = drawerHtml(device, null);
+    $("drawer").classList.add("open");
+    $("drawer").setAttribute("aria-hidden", "false");
+    $("drawer-mask").classList.add("open");
+    var offlineButton = $("drawer-body").querySelector("#drawer-offline");
+    if (offlineButton) {
+      offlineButton.addEventListener("click", function () { forceOffline(deviceId); });
+    }
+    safeApi("/api/history?window=900&device=" + encodeURIComponent(key)).then(function (payload) {
+      if (state.drawer !== key || !payload) { return; }
+      $("drawer-body").innerHTML = drawerHtml(device, payload.device);
+      var button = $("drawer-body").querySelector("#drawer-offline");
+      if (button) { button.addEventListener("click", function () { forceOffline(deviceId); }); }
+    });
+  }
+
+  function drawerHtml(device, series) {
+    var host = device.host || {};
+    var caps = (device.caps || []).map(function (cap) { return '<span class="tag">' + esc(cap) + "</span>"; }).join("");
+    var samples = series && series.samples ? series.samples : [];
+    var cpuValues = samples.map(function (item) { return Number(item.cpuPct || 0); });
+    var memValues = samples.map(function (item) { return Number(item.memUsedMb || 0) / 1024; });
+    return "<h2>" + esc(device.name || device.deviceId) + "</h2>" +
+      '<p class="muted mono">' + esc(device.deviceId) + "</p>" +
+      '<table class="kv"><tbody>' +
+      "<tr><td>状态</td><td>" + stateDot(device) + "</td></tr>" +
+      "<tr><td>组织</td><td class=\"mono\">" + esc(device.orgId) + "</td></tr>" +
+      "<tr><td>系统</td><td>" + esc(device.os || "—") + " / " + esc(device.arch || "—") + "</td></tr>" +
+      "<tr><td>核数 / 内存</td><td>" + esc(device.cores || "—") + " 核 / " + (device.memGb ? Number(device.memGb).toFixed(1) + " GB" : "—") + "</td></tr>" +
+      "<tr><td>并发预算</td><td>" + esc(device.budget || 0) + "</td></tr>" +
+      "<tr><td>CPU / 已用内存</td><td>" + (host.cpuPct != null ? esc(Number(host.cpuPct).toFixed(1)) + " %" : "—") +
+        " / " + memCell(host.memUsedMb) + "</td></tr>" +
+      "<tr><td>RTT</td><td>" + (device.rttMs != null ? esc(device.rttMs) + " ms" : "—") + "</td></tr>" +
+      "<tr><td>版本</td><td class=\"mono\">" + esc(device.version || "—") + "</td></tr>" +
+      "<tr><td>允许邀请</td><td>" + (device.allowInvite ? '<span class="tag ok">允许</span>' : '<span class="tag warn">已关闭</span>') + "</td></tr>" +
+      "<tr><td>能力</td><td>" + (caps || "—") + "</td></tr>" +
+      "<tr><td>当前任务</td><td class=\"mono\">" + esc(device.currentJobId || "—") + "</td></tr>" +
+      "<tr><td>最近心跳</td><td>" + fmtTime(device.lastSeen) + "（" + ago(device.lastSeen) + "）</td></tr>" +
+      "</tbody></table>" +
+      '<div class="spark-title"><span>CPU（近 15 分钟）</span><span>' +
+        (cpuValues.length ? cpuValues[cpuValues.length - 1].toFixed(0) + " %" : "—") + "</span></div>" +
+      sparkline(cpuValues, "#58a6ff") +
+      '<div class="spark-title"><span>已用内存（GB）</span><span>' +
+        (memValues.length ? memValues[memValues.length - 1].toFixed(2) + " GB" : "—") + "</span></div>" +
+      sparkline(memValues, "#3fb950") +
+      (device.online ? '<p style="margin-top:18px"><button class="danger" id="drawer-offline">强制下线</button></p>' : "");
+  }
+
+  function closeDrawer() {
+    state.drawer = null;
+    $("drawer").classList.remove("open");
+    $("drawer").setAttribute("aria-hidden", "true");
+    $("drawer-mask").classList.remove("open");
+  }
+
+  /* ---------------- 破坏性操作 ---------------- */
+
+  function post(path) {
+    return fetch(path, {
+      method: "POST",
+      headers: state.token ? { Authorization: "Bearer " + state.token } : {}
+    }).then(function (response) {
+      if (!response.ok) { throw new Error("HTTP " + response.status); }
+      return response.json();
+    });
+  }
+
+  function forceOffline(deviceId) {
+    var answer = window.prompt("强制下线会断开该设备当前连接，但设备可重新接入。\n请输入设备 ID 确认：", "");
+    if (answer !== deviceId) { return; }
+    post("/api/devices/" + encodeURIComponent(deviceId) + "/offline")
+      .then(function () { setStatus("已强制下线 " + deviceId, "ok"); closeDrawer(); refreshAll(); })
+      .catch(function (error) { setStatus("操作失败：" + error.message, "error"); });
+  }
+
+  function revokeOrg(orgId) {
+    var answer = window.prompt("吊销组织会断开其全部设备与隧道，且禁止新连接。\n请输入组织 ID 确认：", "");
+    if (answer !== orgId) { return; }
+    post("/api/orgs/" + encodeURIComponent(orgId) + "/revoke")
+      .then(function () { setStatus("已吊销组织 " + orgId, "ok"); refreshAll(); })
+      .catch(function (error) { setStatus("操作失败：" + error.message, "error"); });
+  }
+
+  function killJob(jobId) {
+    var answer = window.prompt("中止任务会取消全部待处理邀请并关闭隧道。\n请输入任务 ID 确认：", "");
+    if (answer !== jobId) { return; }
+    post("/api/jobs/" + encodeURIComponent(jobId) + "/kill")
+      .then(function () { setStatus("已中止任务 " + jobId, "ok"); refreshAll(); })
+      .catch(function (error) { setStatus("操作失败：" + error.message, "error"); });
+  }
+
+  /* ---------------- 数据加载 ---------------- */
+
+  function refreshAll() {
+    if (!state.token) { renderAuth(); return; }
+    setStatus("加载中…");
+    var tasks = [
+      safeApi("/api/overview"),
+      safeApi("/api/orgs"),
+      safeApi("/api/devices"),
+      safeApi("/api/jobs"),
+      safeApi("/api/audit?limit=" + state.filters.auditLimit),
+      safeApi("/api/metrics"),
+      safeApi("/api/history?window=900"),
+      safeApi("/api/invites"),
+      safeApi("/api/tunnel-stats")
+    ];
+    Promise.all(tasks).then(function (results) {
+      state.data.overview = results[0] || {};
+      state.data.orgs = results[1] || [];
+      state.data.devices = results[2] || [];
+      state.data.jobs = results[3] || [];
+      state.data.audit = results[4] || [];
+      state.data.metrics = results[5] || {};
+      state.data.history = results[6] || { samples: [] };
+      state.data.invites = results[7] || [];
+      state.data.tunnels = results[8] || [];
+      var overview = state.data.overview;
+      if (overview.relayId) {
+        $("relay-badge").textContent = overview.relayId;
+        $("relay-badge").title = "relayId";
+      }
+      if (overview.uptimeSec != null) {
+        var hours = Math.floor(overview.uptimeSec / 3600);
+        var minutes = Math.floor((overview.uptimeSec % 3600) / 60);
+        $("uptime-badge").hidden = false;
+        $("uptime-badge").textContent = "运行 " + hours + " 小时 " + minutes + " 分";
+      }
+      render();
+      setStatus("已刷新 " + fmtTime(Date.now()), "ok");
+    }).catch(function (error) {
+      if (error.status === 401) {
+        renderAuth("令牌无效或已变更，请重新输入 admin token。");
+        setStatus("未授权", "error");
+        return;
+      }
+      setStatus("加载失败：" + error.message, "error");
+    });
+  }
+
+  function render() {
+    if (state.view === "overview") { renderOverview(); }
+    else if (state.view === "devices") { renderDevices(); }
+    else if (state.view === "jobs") { renderJobs(); }
+    else if (state.view === "orgs") { renderOrgs(); }
+    else if (state.view === "audit") { renderAudit(); }
+    else if (state.view === "metrics") { renderMetrics(); }
+  }
+
+  function schedule() {
+    if (state.timer) { window.clearInterval(state.timer); state.timer = null; }
+    if (state.refreshMs > 0) {
+      state.timer = window.setInterval(refreshAll, state.refreshMs);
+    }
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+
+  $("refresh-select").value = String(state.refreshMs);
+  $("token-input").value = state.token;
+  $("token-save").addEventListener("click", function () {
+    state.token = $("token-input").value.trim();
+    if (state.token) {
+      sessionStorage.setItem(TOKEN_KEY, state.token);
+    } else {
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+    setStatus(state.token ? "令牌已保存" : "令牌已清除", state.token ? "ok" : "");
+    refreshAll();
+  });
+  $("token-input").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") { $("token-save").click(); }
+  });
+  $("refresh").addEventListener("click", refreshAll);
+  $("refresh-select").addEventListener("change", function (event) {
+    state.refreshMs = Number(event.target.value);
+    localStorage.setItem(REFRESH_KEY, String(state.refreshMs));
+    schedule();
+    setStatus(state.refreshMs ? "自动刷新已开启" : "自动刷新已关闭", "ok");
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("#nav button"), function (button) {
+    button.addEventListener("click", function () {
+      Array.prototype.forEach.call(document.querySelectorAll("#nav button"), function (item) {
+        item.classList.remove("active");
+      });
+      button.classList.add("active");
+      state.view = button.getAttribute("data-view");
+      render();
+    });
+  });
+  $("drawer-close").addEventListener("click", closeDrawer);
+  $("drawer-mask").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") { closeDrawer(); }
+  });
+
+  schedule();
+  if (!state.token) {
+    renderAuth();
+  } else {
+    refreshAll();
+  }
+})();
+</script>
+</body>
+</html>

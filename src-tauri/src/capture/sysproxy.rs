@@ -1,6 +1,7 @@
 //! 系统代理接管。
 //!
-//! - Windows：只改当前用户的 WinINET 代理（`ProxyEnable` / `ProxyServer`），关闭时按备份还原。
+//! - Windows：只改当前用户的 WinINET 设置——全局代理写 `ProxyEnable` / `ProxyServer`，
+//!   按域名分流写 `AutoConfigURL`；关闭时按备份还原。
 //! - macOS：通过 `networksetup` 修改当前默认网卡对应服务的 HTTP / HTTPS 代理；
 //!   普通调用失败时用 `osascript` 弹一次管理员授权。
 //! - 备份文件落在数据目录，应用异常退出后下次启动会先把残留代理恢复掉。
@@ -29,6 +30,10 @@ struct ProxyBackup {
     #[cfg(target_os = "macos")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     macos: Option<MacProxyBackup>,
+    /// PAC 模式下的 Windows 自动配置原状态；`proxy` 模式为 None。
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows: Option<WindowsPacBackup>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +72,20 @@ struct MacProxyState {
     enabled: bool,
     server: String,
     port: u16,
+}
+
+/// Windows「自动代理配置」的原始状态，用于 PAC 模式退出时还原。
+///
+/// `auto_config_url` 原本没有值时还原会删掉该键；`auto_detect` 是 WPAD 开关
+/// （REG_DWORD），接管期间必须关掉，否则系统可能优先用 WPAD 脚本。
+#[cfg(windows)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowsPacBackup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_config_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_detect: Option<String>,
 }
 
 fn backup_path(data_dir: &Path) -> PathBuf {
@@ -136,12 +155,19 @@ pub fn current_http_proxy() -> Option<String> {
 #[cfg(windows)]
 pub fn enable(data_dir: &Path, port: u16) -> Result<(), String> {
     let mut backup = read_backup(data_dir);
+    if backup.active && backup.mode != ProxyMode::Proxy {
+        // 上次是 PAC 模式：先还原自动配置再重新备份，否则 AutoConfigURL 仍然生效，
+        // 只写 ProxyServer 会被 PAC 抢先生效，等于没切到全局代理。
+        disable_with_prompt(data_dir, false)?;
+        backup = read_backup(data_dir);
+    }
     if !backup.active {
         backup = ProxyBackup {
             active: true,
             mode: ProxyMode::Proxy,
             proxy_enable: read_value("ProxyEnable"),
             proxy_server: read_value("ProxyServer"),
+            ..Default::default()
         };
         // 先落备份再改注册表：写注册表失败时最多留下一个未生效的备份，
         // 恢复时按「原值为空就删除」处理，不会破坏用户配置。
@@ -167,10 +193,40 @@ pub fn enable_pac(data_dir: &Path, pac_url: &str) -> Result<(), String> {
     enable_pac_macos(data_dir, pac_url, true)
 }
 
-/// Windows 的系统级 PAC 需要写 `AutoConfigURL`，这里先让上层退回全局代理。
+/// Windows 的系统级 PAC：写当前用户的 `AutoConfigURL`，由 WinINET 按脚本决策。
+///
+/// 同时把 `ProxyEnable` 置 0，避免旧的全局代理设置抢在 PAC 之前生效；PAC 脚本末尾
+/// 带 `DIRECT` 兜底，代理进程异常退出时 WinINET 会自己回落直连，不会全机断网。
 #[cfg(windows)]
-pub fn enable_pac(_data_dir: &Path, _pac_url: &str) -> Result<(), String> {
-    Err("E_SYSPROXY_PAC: 当前平台暂不支持按域名分流，回退为全局代理".into())
+pub fn enable_pac(data_dir: &Path, pac_url: &str) -> Result<(), String> {
+    let mut backup = read_backup(data_dir);
+    if backup.active && backup.mode != ProxyMode::Pac {
+        // 上次是全局代理：先还原，避免 ProxyEnable 与 AutoConfigURL 两套设置互相覆盖
+        disable_with_prompt(data_dir, false)?;
+        backup = read_backup(data_dir);
+    }
+    if !backup.active {
+        backup = ProxyBackup {
+            active: true,
+            mode: ProxyMode::Pac,
+            proxy_enable: read_value("ProxyEnable"),
+            proxy_server: read_value("ProxyServer"),
+            windows: Some(WindowsPacBackup {
+                auto_config_url: read_value("AutoConfigURL"),
+                auto_detect: read_value("AutoDetect"),
+            }),
+            ..Default::default()
+        };
+        // 先落备份再改注册表：写入失败时下次启动或用户关闭时仍能按原值恢复
+        write_backup(data_dir, &backup)?;
+    }
+    // WPAD 与 AutoConfigURL 同时开启时行为取决于系统，先关掉自动检测
+    write_dword("AutoDetect", 0)?;
+    write_string("AutoConfigURL", pac_url)?;
+    write_dword("ProxyEnable", 0)?;
+    refresh();
+    log::info!("已接管系统代理（PAC 分流）：{pac_url}");
+    Ok(())
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -193,6 +249,11 @@ fn disable_with_prompt(data_dir: &Path, _prompt: bool) -> Result<(), String> {
     let backup = read_backup(data_dir);
     if !backup.active {
         return Ok(());
+    }
+    if backup.mode == ProxyMode::Pac {
+        let pac = backup.windows.clone().unwrap_or_default();
+        restore_key("AutoConfigURL", pac.auto_config_url.as_deref(), false)?;
+        restore_key("AutoDetect", pac.auto_detect.as_deref(), true)?;
     }
     restore_key("ProxyServer", backup.proxy_server.as_deref(), false)?;
     restore_key("ProxyEnable", backup.proxy_enable.as_deref(), true)?;
@@ -804,5 +865,45 @@ mod tests {
         let after = networksetup_output(&["-getautoproxyurl", &service]).expect("read after");
         assert_eq!(after.trim(), before.trim(), "PAC 未按原值还原");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// PAC 备份必须把原 `AutoConfigURL` / `AutoDetect` 一起带上，否则还原时
+    /// 会把用户或公司的 PAC 配置丢掉。
+    #[test]
+    fn pac_backup_round_trips() {
+        let backup = ProxyBackup {
+            active: true,
+            mode: ProxyMode::Pac,
+            proxy_enable: Some("0x1".into()),
+            proxy_server: Some("127.0.0.1:7897".into()),
+            windows: Some(WindowsPacBackup {
+                auto_config_url: Some("http://wpad.example.com/wpad.dat".into()),
+                auto_detect: Some("0x0".into()),
+            }),
+        };
+        let text = serde_json::to_string(&backup).expect("serialize");
+        let parsed: ProxyBackup = serde_json::from_str(&text).expect("parse");
+        assert!(parsed.active);
+        assert_eq!(parsed.mode, ProxyMode::Pac);
+        let pac = parsed.windows.expect("windows backup");
+        assert_eq!(
+            pac.auto_config_url.as_deref(),
+            Some("http://wpad.example.com/wpad.dat")
+        );
+        assert_eq!(pac.auto_detect.as_deref(), Some("0x0"));
+        // 全局代理的原值也要能还原
+        assert_eq!(parsed.proxy_server.as_deref(), Some("127.0.0.1:7897"));
+    }
+
+    #[test]
+    fn parses_dword_hex_and_decimal() {
+        assert_eq!(parse_dword("0x1"), 1);
+        assert_eq!(parse_dword("0x0"), 0);
+        assert_eq!(parse_dword("1"), 1);
     }
 }

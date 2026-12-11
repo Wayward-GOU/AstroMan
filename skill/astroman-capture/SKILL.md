@@ -82,13 +82,13 @@ idle → starting → running → stopping → idle
 
 ### 3.2 自动捕获与 PAC 分流（`auto.rs` + `pac.rs`）
 
-默认开启：`lib.rs` 的 setup 读完 `capture/auto.json` 若 `enabled` 就调 `CaptureManager::start_auto()`，用户不用去抓包页点「录制」。
+默认关闭：`lib.rs` 的 setup 读完 `capture/auto.json`，只有用户显式开启（`enabled: true`）才调 `CaptureManager::start_auto()`；关闭时启动不会碰系统代理。
 
 - `start_auto` 顺序：`start()` 起代理 → `PacServer::spawn(代理端口, scope)` 起脚本服务 → `sysproxy::enable_pac(pac_url)` 接管系统代理。PAC 起不来或接管失败时退回原来的全局代理（`sysproxy::enable`）；两者都失败就 `stop()` 回滚，不留「在跑但抓不到」的状态。
 - PAC 只命中白名单（`api.deepseek.com`、`api.anthropic.com`、`api.openai.com`、`openrouter.ai`、`api.siliconflow.cn`、`open.bigmodel.cn` 等精确域名 + 少量窄后缀），其余 `DIRECT`。浏览器、iCloud、系统更新完全不经过 MITM。
 - **脚本尾串是 `PROXY 127.0.0.1:<port>; DIRECT`**，不是裸 `PROXY`。代理被强杀后客户端连不上会自动回落直连，不会出现「系统代理指向死端口导致全机断网」——这是选 PAC 而不是全局代理的主要原因。
 - PAC 服务：独立线程 + `new_current_thread` runtime，端口由系统随机分配（不落盘、不占固定端口），只响应 `/proxy.pac`，其它路径 404。`PacServer` 实现 `Drop` 自动停线程。
-- 备份：`ProxyBackup.mode = pac` 且 `macos.pac` 存原来的 `-getautoproxyurl` 结果（url + enabled）。还原顺序必须是**先 `-setautoproxyurl` 再 `-setautoproxystate`**，反过来会被前者重新打开。
+- 备份：`ProxyBackup.mode = pac`。macOS 在 `macos.pac` 存原来的 `-getautoproxyurl` 结果（url + enabled），还原顺序必须是**先 `-setautoproxyurl` 再 `-setautoproxystate`**，反过来会被前者重新打开；Windows 在 `windows.autoConfigUrl` / `windows.autoDetect` 存原 PAC 与 WPAD 设置，同时用 `proxyEnable` / `proxyServer` 存原全局代理，接管时写 `AutoConfigURL`、`AutoDetect=0`、`ProxyEnable=0`，还原按原值写回（原本不存在的键直接删除）。
 - 三种还原路径：手动停止 / 代理线程退出 / 下次启动 `restore_stale`；退出应用时 `RunEvent::Exit` 会调 `capture.stop()`。
 - **走上游代理**：系统里已经有 Clash / Surge 这类代理时，自动捕获把它的地址塞进 `CaptureConfig.upstream_proxy`，`proxy::run_via_upstream` 用 hyper-util 的 `Tunnel` 建 CONNECT 隧道、hyper-rustls 在隧道上做 TLS，出口仍是原代理 —— 抓得到流量又不抢原有分流。没有上游时仍走 `proxy::run`（hudsucker 自带 rustls 连接器），行为与改造前一致。两条路径靠 `match` 分支区分，不要试图合成一个泛型 connector，`Connect` 是 sealed trait，`Tunnel<C>` 和 `HttpConnector` 没法统一类型。
 - 前端：抓包页工具栏「自动捕获」开关（`capture_auto_get` / `capture_auto_set`），切换立即启停；手动点「停止」会顺带把开关关掉，避免下次启动又悄悄接管；有上游时开关旁显示「经上游」。

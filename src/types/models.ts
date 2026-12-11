@@ -229,6 +229,10 @@ export interface AppSettings {
   clusterPresenceEnabled?: boolean
   /** 收到邀请时：ask（弹窗确认）/ auto（自动接受）/ off（拒绝） */
   clusterInvitePolicy?: string
+  /** 公网任务断线宽限（秒）：到期才判失联；0 表示不宽限 */
+  clusterWanReconnectGraceSec?: number
+  /** 公网目标白名单：默认空 = 全部拒绝 */
+  clusterTargetAllowlist?: string[]
 }
 
 /** 企业策略（policy.json / W4-2） */

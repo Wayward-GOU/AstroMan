@@ -30,7 +30,8 @@ mod seed;
 /// 23 = 按 URL 聚合的 report_url_stats + 报告标题列 test_reports.report_title
 /// 24 = 按接口的每秒 QPS 曲线（report_interface_samples）
 /// 25 = 错误明细记录施压节点（report_errors.node）
-pub const DB_VERSION: i64 = 25;
+/// 26 = 公网调度审计、信任 relay 与任务 journal（cluster_audit / cluster_trusted_relays / cluster_job_journal）
+pub const DB_VERSION: i64 = 26;
 
 /// 每条连接都要应用的 SQLite 参数（P-06）。
 ///

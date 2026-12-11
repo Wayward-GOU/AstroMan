@@ -22,6 +22,7 @@
 补充说明：
 
 - **macOS 10.15 的界面降级**：Catalina 的 WebKit 不支持 `color-mix()`，个别半透明描边、选中底色会变淡或透明；功能正常，Big Sur / Monterey 及以上基本无差异。
+- **系统代理接管方式**：Windows 与 macOS 都走 PAC 按域名分流——只把模型接口域名指向本机，其余流量直连，脚本末尾带 `DIRECT` 兜底。Windows 写当前用户的 `AutoConfigURL`，并临时关闭 WPAD 自动检测与全局代理；macOS 用 `networksetup` 设置自动代理。停止录制或退出应用会按备份还原；接管期间系统原有的公司 PAC / WPAD 会被暂时替换，强依赖 PAC 的内网环境请在抓包时留意。
 - **标准包与离线包**：标准安装包约 5MB，目标机器缺 WebView2 时会在安装过程联网补齐；断网、内网、LTSC / Server 机器请下载带 `offline` 的安装包（约 211MB，已内置 WebView2）。
 - **签名与兼容性无关**：默认构建不做商业代码签名，Windows 首次运行可能弹 SmartScreen（选「更多信息 → 仍要运行」），macOS 会提示「无法验证开发者」（按下方 macOS 安装章节放行）。要做到双击零提示，需要 Apple Developer ID 公证与 Windows 代码签名证书；配置方法见 [企业部署与交付](./enterprise.md#4-代码签名)。
 - **安装器兜底**：个别机器卡在「创建快捷方式」并报 `Exception Processing Message 0xc0000005`，通常是杀毒软件 / 安全卫士拦截了 shell 快捷方式创建；临时退出安全软件后重试，或直接用便携版 zip 解压运行。
@@ -89,10 +90,11 @@ open /Applications/AstroMan.app
 | 5 | 200% 缩放 / 最小窗口 | 900×560 等效宽度无整页横向滚动、地址栏与发送按钮可用、键盘焦点可见 | Playwright `e2e/enterprise.spec.ts` | 自动化通过 |
 | 6 | 纯键盘 | Tab 聚焦地址栏 → Enter 发送 → 响应渲染；焦点描边可见 | Playwright `e2e/enterprise.spec.ts` | 自动化通过 |
 | 7 | macOS 10.15 Catalina | 启动、`color-mix()` 降级、HTTPS 请求 | 旧版 macOS 手工回归 | 待人工回归 |
+| 8 | Windows 10/11 x64 | 自动捕获 PAC（`AutoConfigURL`）接管：模型域名走本机、其他直连；停止 / 退出后原全局代理与 PAC 原样还原 | 虚拟机手工回归 | 待人工回归 |
 
 补充口径：
 
-- 第 1–4、7 项依赖真实系统 / 虚拟机，本地 CI 无法替代；发版前按表逐项勾选，结果记在 Release 说明里。
+- 第 1–4、7、8 项依赖真实系统 / 虚拟机，本地 CI 无法替代；发版前按表逐项勾选，结果记在 Release 说明里。
 - 第 5 项等效 200% 缩放：应用最小窗口宽度 900 CSS px，200% 缩放下可视区约 450 CSS px；自动化用 900×560 视口验证不出现整页横向滚动，手工再按「显示设置 → 缩放 200%」复核一次。
 - 无 Edge 环境请优先用带 `offline` 的安装包；便携版不内置 WebView2，精简系统需先单独安装运行时。
 

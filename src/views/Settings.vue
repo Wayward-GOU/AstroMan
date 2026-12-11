@@ -130,6 +130,8 @@ const network = reactive<AppSettings>({
   clusterDeviceName: '',
   clusterPresenceEnabled: true,
   clusterInvitePolicy: 'ask',
+  clusterWanReconnectGraceSec: 15,
+  clusterTargetAllowlist: [],
 })
 const networkLoading = ref(false)
 
@@ -1744,6 +1746,25 @@ async function openReleasePage() {
                     { value: 'off', label: '拒绝所有邀请' },
                   ]"
                 />
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-label">
+                <div class="row-title">公网断线宽限</div>
+                <div class="row-desc">
+                  公网任务节点断开后等待重连的秒数，到期才判失联；0 表示不宽限（局域网始终 0）
+                </div>
+              </div>
+              <div class="row-control wide">
+                <a-input-number
+                  v-model:value="network.clusterWanReconnectGraceSec"
+                  size="small"
+                  :min="0"
+                  :max="120"
+                  style="width: 120px"
+                />
+                <span class="unit">秒</span>
               </div>
             </div>
           </div>

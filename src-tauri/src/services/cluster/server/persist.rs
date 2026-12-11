@@ -233,6 +233,10 @@ pub fn recover_stale_jobs(pool: &DbPool) -> Result<usize, String> {
         [],
     )
     .map_err(err)?;
+    // journal 同步标记中断：保留节点游标，便于出事后核对收到多少数据
+    if let Err(error) = crate::services::cluster::audit::mark_journal_interrupted(pool) {
+        log::warn!("标记任务 journal 中断失败：{error}");
+    }
     Ok(jobs)
 }
 

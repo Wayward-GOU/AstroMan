@@ -160,3 +160,4 @@ Windows 下 `cargo check` 在受限沙箱里会命中 `D:\Software\Rust\cargo\.g
 | `astroman-ai` | AI 助手「航仔」：双模式、三协议、流式渲染、上下文预算与摘要、停止/重试/工具超时、注入隔离、147 个工具与目录分层、写操作确认卡、消息操作、复盘时间线、会话管理 |
 | `astroman-testing` | vitest / cargo test / tarpaulin 覆盖率 / CI 四道门禁 / 版本号同步与沙箱坑 |
 | `astroman-build-release` | 构建、打包与发布 |
+| `astroman-relay-ops` | 公网 relay：`/app/astroman` 部署与运行用户、一键安装、OrbStack 模拟、凭证交付、relay-ctl 运维、部署变更流程 |

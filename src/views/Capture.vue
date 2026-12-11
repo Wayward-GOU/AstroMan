@@ -94,9 +94,10 @@ const autoHint = computed(() => {
   if (autoVia.value) {
     return `经上游代理 ${autoCapture.value.upstreamProxy} 转发：抓得到流量，出口仍沿用你原来的代理，不抢它的分流规则`
   }
-  return autoCapture.value.scope === 'all'
-    ? '开启中：全部流量经本机代理（退出自动还原）'
-    : '开启中：只把大模型接口域名指到本机，浏览器等流量直连（退出自动还原）'
+  if (autoCapture.value.scope === 'all') {
+    return '开启中：全部流量经本机代理（退出自动还原）'
+  }
+  return '开启中：只把大模型接口域名指到本机，浏览器等流量直连（退出自动还原）'
 })
 const ca = ref<CaptureCaInfo>(emptyCa())
 // 流量与详情都是整块替换，用 shallowRef 避免每次轮询为上千条记录创建深层响应式代理

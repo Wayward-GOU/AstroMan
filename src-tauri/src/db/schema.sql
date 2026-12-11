@@ -822,3 +822,34 @@ CREATE TABLE IF NOT EXISTS data_pool_items (
     data_json     TEXT    NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_data_pool_items_pool ON data_pool_items(pool_id, id);
+
+-- v26：公网调度审计、信任 relay 与任务 journal
+CREATE TABLE IF NOT EXISTS cluster_audit (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    at         INTEGER NOT NULL,
+    job_id     INTEGER,
+    node_id    TEXT,
+    device_id  TEXT,
+    kind       TEXT NOT NULL,
+    detail     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cluster_audit_job ON cluster_audit(job_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cluster_audit_at ON cluster_audit(at DESC);
+
+CREATE TABLE IF NOT EXISTS cluster_trusted_relays (
+    url          TEXT PRIMARY KEY,
+    relay_id     TEXT,
+    fingerprint  TEXT NOT NULL,
+    org_id       TEXT,
+    trusted_at   INTEGER NOT NULL,
+    last_seen_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS cluster_job_journal (
+    job_id     INTEGER PRIMARY KEY,
+    status     TEXT NOT NULL,
+    relay_id   TEXT,
+    started_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    nodes_json TEXT NOT NULL DEFAULT '[]'
+);

@@ -428,6 +428,7 @@ fn nodes_settled_requires_master_done() {
         join_requests: HashMap::new(),
         pair_failures: HashMap::new(),
         pair_fail_total: 0,
+        master_participates: true,
     };
     assert!(!nodes_settled(&state));
     state.nodes[0].status = "done".to_string();
@@ -437,6 +438,28 @@ fn nodes_settled_requires_master_done() {
         .push(NodeState::master("s".to_string(), String::new(), 1));
     state.nodes[1].status = "lost".to_string();
     assert!(nodes_settled(&state));
+}
+
+#[test]
+fn master_only_scheduling_settles_without_master_done() {
+    let mut state = SessionState {
+        status: "running".to_string(),
+        start_at_ms: None,
+        report_id: None,
+        incomplete: false,
+        message: None,
+        pair_code: None,
+        nodes: vec![NodeState::master("m".to_string(), String::new(), 1)],
+        next_node: 1,
+        join_requests: HashMap::new(),
+        pair_failures: HashMap::new(),
+        pair_fail_total: 0,
+        // 仅调度：主节点永远停在 ready，不能让任务等它
+        master_participates: false,
+    };
+    assert!(nodes_settled(&state), "仅调度时主节点不应阻塞结算");
+    state.master_participates = true;
+    assert!(!nodes_settled(&state), "参与施压时主节点必须结算");
 }
 
 #[test]
@@ -457,6 +480,7 @@ fn pair_failures_rate_limit_and_rotate_code() {
         join_requests: HashMap::new(),
         pair_failures: HashMap::new(),
         pair_fail_total: 0,
+        master_participates: true,
     };
     // 同一来源连续失败：前 4 次正常提示，第 5 次触发窗口限速
     for _ in 0..4 {
@@ -525,6 +549,21 @@ fn clock_recheck_without_baseline_keeps_zero_drift() {
     apply_clock_recheck(&mut node, 50.0, 1_700_000_000_000);
     assert_eq!(node.clock_drift_ms, 0.0, "没配对过就没有基准，不能当成漂移");
     assert!(node.clock_recheck_at.is_some());
+}
+
+#[test]
+fn node_events_dedupe_repeat_and_keep_recent_window() {
+    let mut node = NodeState::master("s".to_string(), String::new(), 1);
+    node.push_event("running", None, 1_000);
+    // 同一状态重复触发（例如重复脉冲）不重复写入
+    node.push_event("running", None, 1_500);
+    assert_eq!(node.events.len(), 1);
+    for index in 0..30 {
+        node.push_event(&format!("step{index}"), None, 2_000 + index);
+    }
+    // 只保留最近 24 条，旧事件被丢弃，避免快照无限膨胀
+    assert_eq!(node.events.len(), 24);
+    assert_eq!(node.events.last().unwrap().kind, "step29");
 }
 
 /// 12.5 性能验收（手动执行，默认测试集跳过）

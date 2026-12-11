@@ -190,6 +190,8 @@ async fn pair_cluster(
         port: Some(0),
         pair_code_ttl_sec: None,
         master_name: Some("主-验收".to_string()),
+        master_participates: None,
+        wan_grace_sec: Some(0),
     };
     let snapshot = master
         .state()

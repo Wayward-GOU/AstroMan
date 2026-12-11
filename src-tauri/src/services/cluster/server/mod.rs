@@ -34,9 +34,9 @@ use super::pool_refresh::{DbRefreshSource, LocalPoolRefreshRelay, PoolRefreshCor
 use super::protocol::{
     AbortPayload, ClusterMasterSnapshot, ClusterMessage, ClusterNodeInfo, ClusterSampleFrame,
     DonePayload, EngineStats, ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload,
-    HelloRejectedPayload, NodeCapacity, NodeSampleLite, PendingNodeInfo, PingPayload, PongPayload,
-    PoolItem, PoolRefreshRequestPayload, PoolRefreshResultPayload, PoolSizeEstimate, PoolSlice,
-    PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload, StartPayload,
+    HelloRejectedPayload, NodeCapacity, NodeEvent, NodeSampleLite, PendingNodeInfo, PingPayload,
+    PongPayload, PoolItem, PoolRefreshRequestPayload, PoolRefreshResultPayload, PoolSizeEstimate,
+    PoolSlice, PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload, StartPayload,
     TimeAckPayload, TimeProbePayload, CLOCK_SAMPLE_ROUNDS, DEFAULT_PORT, HEARTBEAT_MISSES,
     HEARTBEAT_SEC, MAX_MESSAGE_BYTES, MAX_NODES, MAX_PAIR_CODE_TTL_SEC, MAX_POOL_SLICE_BYTES,
     MIN_PAIR_CODE_TTL_SEC, PAIR_CODE_DIGITS, PAIR_CODE_TTL_SEC, PROTOCOL_VERSION,
@@ -128,6 +128,12 @@ pub struct ClusterMasterStartPayload {
     /// 主节点自身在集群中的显示名
     #[serde(default)]
     pub master_name: Option<String>,
+    /// 主节点是否参与施压：false = 仅调度，不跑本地引擎、不占并发、不进报告节点
+    #[serde(default)]
+    pub master_participates: Option<bool>,
+    /// 公网任务断线宽限（秒）：缺省取设置里的 cluster_wan_reconnect_grace_sec
+    #[serde(default)]
+    pub wan_grace_sec: Option<i64>,
 }
 
 /// 校验并归一化配对码有效期：缺省 300 秒，允许 1 分钟到 1 小时
@@ -247,6 +253,18 @@ struct NodeState {
     pool_crypto: bool,
     /// 本次下发的池切片字节数（prepare 时写入）
     pool_slice_bytes: Option<u64>,
+    /// 调度时间线：进入配对、准备、开跑、结束、失联等关键事件（最多保留 24 条）
+    events: Vec<NodeEvent>,
+    /// 宽限截止时刻：reconnecting 期间保留节点，超时才判失联
+    reconnect_until: Option<i64>,
+    /// 本任务重连成功次数
+    resume_count: u32,
+    /// 已接收的最大采样秒：断线重连后按它去重，避免重复计入
+    last_elapsed_sec: Option<u64>,
+    /// 断线重连令牌：由主节点生成并随 HelloAck 下发
+    resume_token: String,
+    /// 连接代数：旧连接迟到的断开通知据此忽略，避免把已重连的节点标回失联
+    epoch: u64,
 }
 
 /// 只升不降地记录峰值；非有限值（采集失败时的 NaN）直接丢弃，避免把峰值写成 NaN
@@ -317,7 +335,28 @@ impl NodeState {
             pool_columns: true,
             pool_crypto: true,
             pool_slice_bytes: None,
+            events: Vec::new(),
+            reconnect_until: None,
+            resume_count: 0,
+            last_elapsed_sec: None,
+            resume_token: String::new(),
+            epoch: 0,
         }
+    }
+
+    /// 记录一个调度事件；同一事件重复触发（如重复心跳）不重复写入
+    fn push_event(&mut self, kind: &str, detail: Option<String>, at: i64) {
+        if self.events.last().is_some_and(|last| last.kind == kind) {
+            return;
+        }
+        if self.events.len() >= 24 {
+            self.events.remove(0);
+        }
+        self.events.push(NodeEvent {
+            at,
+            kind: kind.to_string(),
+            detail,
+        });
     }
 
     fn info(&self, start_at_ms: Option<i64>, now: i64) -> ClusterNodeInfo {
@@ -362,6 +401,9 @@ impl NodeState {
             pool_crypto: self.pool_crypto,
             env_bundle: self.role == "master" || self.peer_public_key.is_some(),
             pool_slice_bytes: self.pool_slice_bytes,
+            events: self.events.clone(),
+            reconnect_until: self.reconnect_until,
+            resume_count: self.resume_count,
         }
     }
 
@@ -492,6 +534,8 @@ struct SessionState {
     pair_failures: HashMap<String, (u32, i64)>,
     /// 当前配对码累计错误次数：达到上限即作废换码
     pair_fail_total: u32,
+    /// 主节点是否参与施压：false 时只调度，不占并发也不进报告节点
+    master_participates: bool,
 }
 
 /// 主节点本地引擎的逐请求明细：集群报告只收主节点的明细，需在报告里标注
@@ -557,6 +601,10 @@ struct MasterSession {
     auto_accept: AtomicBool,
     /// 是否广播局域网发现
     discovery: bool,
+    /// 公网 relay 标识：由 relay 任务登记时写入，报告标注传输方式用
+    relay_id: Mutex<Option<String>>,
+    /// 公网任务断线宽限（秒）：0 表示不宽限，局域网任务固定 0
+    grace_sec: i64,
     /// 运行期时钟复测的序号：跨节点共享，回包按 seq 认领
     recheck_seq: AtomicU64,
 }
@@ -601,6 +649,10 @@ impl ClusterMaster {
             required_vars.retain(|name| !provided.iter().any(|item| item == name));
         }
         let total_concurrent = payload.config.concurrent;
+        // 主控仅调度：不跑本地引擎、不占并发，报告里也不出现主控节点
+        let master_participates = payload.master_participates.unwrap_or(true);
+        // 公网断线宽限：只对 relay 任务生效，局域网仍按 0 处理
+        let grace_sec = payload.wan_grace_sec.unwrap_or(15).clamp(0, 120);
         let plan_name = payload
             .plan_name
             .as_deref()
@@ -702,6 +754,7 @@ impl ClusterMaster {
                 join_requests: HashMap::new(),
                 pair_failures: HashMap::new(),
                 pair_fail_total: 0,
+                master_participates,
             }),
             local_prepared: Mutex::new(None),
             local_job: Mutex::new(None),
@@ -720,6 +773,8 @@ impl ClusterMaster {
             terminal_at: Mutex::new(None),
             auto_accept: AtomicBool::new(false),
             discovery,
+            relay_id: Mutex::new(None),
+            grace_sec,
             recheck_seq: AtomicU64::new(0),
         });
         let accept = tauri::async_runtime::spawn(accept_loop(session.clone(), listener));
@@ -741,6 +796,14 @@ impl ClusterMaster {
 
     pub fn snapshot(&self, job_id: i64) -> Result<ClusterMasterSnapshot, String> {
         Ok(self.session(job_id)?.snapshot())
+    }
+
+    /// 登记该任务经公网 relay 中转：快照与最终报告都会带上 relayId
+    pub fn set_relay_transport(&self, job_id: i64, relay_id: Option<String>) -> Result<(), String> {
+        let session = self.session(job_id)?;
+        *session.relay_id.lock() = relay_id;
+        session.emit_snapshot();
+        Ok(())
     }
 
     pub fn snapshots(&self) -> Vec<ClusterMasterSnapshot> {
@@ -988,6 +1051,8 @@ impl MasterSession {
             pool_estimate: self.pool_estimate.clone(),
             pool_slice_limit_bytes: MAX_POOL_SLICE_BYTES as u64,
             invites: super::presence::master_invites_for(self.job_id),
+            relay_id: self.relay_id.lock().clone(),
+            master_participates: state.master_participates,
             created_at: self.created_at,
         }
     }
@@ -1052,6 +1117,46 @@ impl MasterSession {
         if let Err(error) = update_worker(&self.db, self.job_id, &row) {
             log::warn!("更新集群节点失败：{error}");
         }
+        self.persist_journal();
+    }
+
+    /// 把任务与节点游标写入 journal：主控异常退出后仍能核对收到多少数据
+    fn persist_journal(&self) {
+        let (status, relay_id, started_at, nodes) = {
+            let state = self.state.lock();
+            let nodes: Vec<serde_json::Value> = state
+                .nodes
+                .iter()
+                .map(|node| {
+                    serde_json::json!({
+                        "name": node.name,
+                        "role": node.role,
+                        "status": node.status,
+                        "concurrent": node.concurrent,
+                        "receivedSamples": node.received_samples,
+                        "lastSampleMs": node.last_sample_ms,
+                        "droppedSamples": node.dropped_samples,
+                        "error": node.error,
+                    })
+                })
+                .collect();
+            (
+                state.status.clone(),
+                self.relay_id.lock().clone(),
+                state.start_at_ms,
+                serde_json::Value::Array(nodes).to_string(),
+            )
+        };
+        if let Err(error) = super::audit::save_journal(
+            &self.db,
+            self.job_id,
+            &status,
+            relay_id.as_deref(),
+            started_at,
+            &nodes,
+        ) {
+            log::warn!("写入任务 journal 失败：{error}");
+        }
     }
 
     /// 运行期节流落库：节点 qps/并发每秒都在变，没必要每条采样都写一次库
@@ -1112,6 +1217,10 @@ impl MasterSession {
                 "协议版本不一致：主节点 v{}，从节点 v{}，请升级后重试",
                 PROTOCOL_VERSION, hello.version
             ));
+        }
+        // 断线重连：携带令牌时复用原节点，不再走配对/审批与时钟对齐
+        if !hello.resume_token.trim().is_empty() {
+            return self.resume_node(peer, hello, tx);
         }
         if hello.join_mode.as_deref() == Some("request") {
             return self.register_request(peer, hello, tx, false);
@@ -1253,6 +1362,16 @@ impl MasterSession {
                 clock_drift_ms: 0.0,
                 clock_recheck_at: None,
                 pool_slice_bytes: None,
+                events: vec![NodeEvent {
+                    at: now,
+                    kind: "joined".to_string(),
+                    detail: Some("已建立连接，开始时钟对齐".to_string()),
+                }],
+                reconnect_until: None,
+                resume_count: 0,
+                last_elapsed_sec: None,
+                resume_token: Uuid::new_v4().simple().to_string(),
+                epoch: 0,
             });
             (
                 id,
@@ -1262,6 +1381,20 @@ impl MasterSession {
             )
         };
 
+        let resume_token = self
+            .state
+            .lock()
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .map(|node| node.resume_token.clone())
+            .unwrap_or_default();
+        // 只有公网 relay 任务才下发重连令牌：局域网保持原行为（断线即失联）
+        let resume_token = if self.relay_id.lock().is_some() {
+            resume_token
+        } else {
+            String::new()
+        };
         let ack = ClusterMessage::HelloAck(HelloAckPayload {
             version: PROTOCOL_VERSION,
             token,
@@ -1270,6 +1403,8 @@ impl MasterSession {
             public_key: Some(self.x25519_public.clone()),
             pool_refresh_relay: true,
             pool_columns: true,
+            resume_token: (!resume_token.is_empty()).then_some(resume_token),
+            from_elapsed_sec: 0,
         });
         if tx.send(ack).is_err() {
             return Err("连接已断开".to_string());
@@ -1285,6 +1420,111 @@ impl MasterSession {
         self.persist_node(&node_id);
         self.emit_snapshot();
         Ok(node_id)
+    }
+
+    /// 断线重连：按 resume_token 复用原节点，跳过配对与时钟对齐
+    ///
+    /// 只接受运行期（或刚进入准备/就绪）的节点；已完成/已结束的任务直接拒绝，
+    /// 从节点收到错误后按失联处理，不会产生重复节点。
+    fn resume_node(
+        &self,
+        peer: SocketAddr,
+        hello: HelloPayload,
+        tx: mpsc::UnboundedSender<ClusterMessage>,
+    ) -> Result<String, String> {
+        let token = hello.resume_token.trim().to_string();
+        if self.relay_id.lock().is_none() {
+            return Err("当前任务不支持断线重连".to_string());
+        }
+        let now = now_ms();
+        let ack_tx = tx.clone();
+        let (node_id, from_elapsed, resume_token, resumable) = {
+            let mut state = self.state.lock();
+            if matches!(state.status.as_str(), "finished" | "failed") {
+                return Err("任务已结束，重连已失效".to_string());
+            }
+            let Some(index) = state
+                .nodes
+                .iter()
+                .position(|node| node.role == "slave" && node.resume_token == token)
+            else {
+                return Err("重连令牌已失效，请重新加入".to_string());
+            };
+            if !matches!(
+                state.nodes[index].status.as_str(),
+                "reconnecting" | "running" | "ready" | "preparing"
+            ) {
+                return Err("节点当前状态不支持重连".to_string());
+            }
+            let session_status = state.status.clone();
+            let node = &mut state.nodes[index];
+            node.epoch = node.epoch.saturating_add(1);
+            node.tx = Some(tx);
+            node.addr = peer.to_string();
+            node.last_seen_at = Some(now);
+            node.reconnect_until = None;
+            node.error = None;
+            node.resume_count = node.resume_count.saturating_add(1);
+            // 恢复断线前的阶段状态：随后 start / 采样都会按 running 继续
+            node.status = match session_status.as_str() {
+                "running" => "running",
+                "ready" => "ready",
+                "preparing" => "preparing",
+                _ => node.status.as_str(),
+            }
+            .to_string();
+            let from_elapsed = node.last_elapsed_sec.unwrap_or(0);
+            let detail = format!(
+                "第 {} 次重连，主节点已有 {} 秒采样，后续补发去重",
+                node.resume_count, from_elapsed
+            );
+            node.push_event("resumed", Some(detail), now);
+            (
+                node.id.clone(),
+                from_elapsed,
+                node.resume_token.clone(),
+                state.status.clone(),
+            )
+        };
+        if resumable.is_empty() {
+            return Err("任务状态异常，无法重连".to_string());
+        }
+        let ack = ClusterMessage::HelloAck(HelloAckPayload {
+            version: PROTOCOL_VERSION,
+            token: String::new(),
+            node_id: node_id.clone(),
+            job_id: self.job_id,
+            public_key: Some(self.x25519_public.clone()),
+            pool_refresh_relay: true,
+            pool_columns: true,
+            resume_token: Some(resume_token),
+            from_elapsed_sec: from_elapsed,
+        });
+        if ack_tx.send(ack).is_err() {
+            return Err("连接已断开".to_string());
+        }
+        super::audit::record(
+            &self.db,
+            Some(self.job_id),
+            Some(&node_id),
+            hello.device_id.as_deref(),
+            "node.resumed",
+            Some(format!("fromElapsedSec={from_elapsed}")),
+        );
+        self.persist_node(&node_id);
+        self.emit_snapshot();
+        Ok(node_id)
+    }
+
+    /// 当前连接代数：旧连接断开时用来忽略过期通知
+    fn node_epoch(&self, node_id: &str) -> u64 {
+        self.state
+            .lock()
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .map(|node| node.epoch)
+            .unwrap_or(0)
     }
 
     /// 邀请模式加入：校验一次性令牌后直接放行，不再走待审批
@@ -1461,6 +1701,16 @@ impl MasterSession {
                 clock_drift_ms: 0.0,
                 clock_recheck_at: None,
                 pool_slice_bytes: None,
+                events: vec![NodeEvent {
+                    at: now,
+                    kind: "joined".to_string(),
+                    detail: Some("已建立连接，开始时钟对齐".to_string()),
+                }],
+                reconnect_until: None,
+                resume_count: 0,
+                last_elapsed_sec: None,
+                resume_token: Uuid::new_v4().simple().to_string(),
+                epoch: 0,
             });
             (id, request_id)
         };
@@ -1509,6 +1759,19 @@ impl MasterSession {
             state.nodes[index].error = None;
             (Uuid::new_v4().simple().to_string(), probes)
         };
+        let resume_token = self
+            .state
+            .lock()
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .map(|node| node.resume_token.clone())
+            .unwrap_or_default();
+        let resume_token = if self.relay_id.lock().is_some() {
+            resume_token
+        } else {
+            String::new()
+        };
         let ack = ClusterMessage::HelloAck(HelloAckPayload {
             version: PROTOCOL_VERSION,
             token,
@@ -1517,6 +1780,8 @@ impl MasterSession {
             public_key: Some(self.x25519_public.clone()),
             pool_refresh_relay: true,
             pool_columns: true,
+            resume_token: (!resume_token.is_empty()).then_some(resume_token),
+            from_elapsed_sec: 0,
         });
         if !self.send(node_id, ack) {
             return Err("节点连接已断开".to_string());
@@ -1755,6 +2020,11 @@ impl MasterSession {
                 }
                 if node.clock_samples >= CLOCK_SAMPLE_ROUNDS {
                     node.status = "pairReady".to_string();
+                    node.push_event(
+                        "joined",
+                        Some(format!("时钟对齐完成，不确定度 {uncertainty:.0}ms")),
+                        now_ms(),
+                    );
                     paired = true;
                 }
             }
@@ -1830,6 +2100,7 @@ impl MasterSession {
                 node.tx = None;
                 node.error = Some(message.clone());
                 node.missing_vars = payload.missing_vars.clone();
+                node.push_event("rejected", Some(message.clone()), now_ms());
                 failure = Some(format!("节点「{node_name}」准备失败：{message}"));
             } else {
                 node.prepare_ok = Some(true);
@@ -1838,11 +2109,13 @@ impl MasterSession {
                     node.concurrent = payload.accepted_concurrent;
                 }
                 // 预检可能先于回执到达，避免把已就绪节点退回 preflight
-                node.status = if node.preflight_ok == Some(true) {
-                    "ready".to_string()
+                let next_status = if node.preflight_ok == Some(true) {
+                    "ready"
                 } else {
-                    "preflight".to_string()
+                    "preflight"
                 };
+                node.status = next_status.to_string();
+                node.push_event(next_status, None, now_ms());
             }
             if setup_ready(&state) {
                 state.status = "ready".to_string();
@@ -1881,11 +2154,13 @@ impl MasterSession {
                 node.status = "rejected".to_string();
                 node.tx = None;
                 node.error = Some(detail.clone());
+                node.push_event("rejected", Some(detail.clone()), now_ms());
                 failure = Some(format!("节点「{node_name}」无法访问目标：{detail}"));
             } else {
                 node.preflight_ok = Some(true);
                 if node.prepare_ok == Some(true) {
                     node.status = "ready".to_string();
+                    node.push_event("ready", None, now_ms());
                 }
             }
             if setup_ready(&state) {
@@ -1926,12 +2201,23 @@ impl MasterSession {
             if !matches!(node.status.as_str(), "running" | "done") {
                 return;
             }
+            // 断线重连后的补发可能重复：按 elapsed 秒去重，避免重复计入 QPS 与总量
+            if let Some(last) = node.last_elapsed_sec {
+                if payload.elapsed_sec <= last {
+                    return;
+                }
+            }
+            node.last_elapsed_sec = Some(payload.elapsed_sec);
             node.qps = payload.qps;
             node.concurrent = payload.concurrent;
             node.received_samples += 1;
             let now = now_ms();
+            let is_first = node.first_sample_ms.is_none();
             node.first_sample_ms.get_or_insert(now);
             node.last_sample_ms = Some(now);
+            if is_first {
+                node.push_event("firstSample", None, now);
+            }
             if payload.qps > node.peak_qps {
                 node.peak_qps = payload.qps;
             }
@@ -2019,6 +2305,7 @@ impl MasterSession {
             node.cpu = Some(payload.cpu_peak);
             node.mem_mb = Some(payload.mem_peak_mb);
             node.status = "done".to_string();
+            node.push_event("done", None, now_ms());
             node.done = Some(payload);
             node.tx = None;
         }
@@ -2053,6 +2340,7 @@ impl MasterSession {
             };
             node.error = Some(detail.clone());
             node.status = "left".to_string();
+            node.push_event("left", Some(detail.clone()), now_ms());
             node.tx = None;
             if in_setup {
                 failure = Some(format!("节点「{}」中止：{detail}", node.name));
@@ -2073,7 +2361,7 @@ impl MasterSession {
         }
     }
 
-    fn on_disconnect(&self, node_id: &str) {
+    fn on_disconnect(&self, node_id: &str, epoch: u64) {
         {
             let mut state = self.state.lock();
             if matches!(state.status.as_str(), "finished" | "failed") {
@@ -2082,6 +2370,10 @@ impl MasterSession {
             let Some(index) = state.nodes.iter().position(|node| node.id == node_id) else {
                 return;
             };
+            // 旧连接迟到的断开通知：节点已经重连过，忽略，避免把新连接标回失联
+            if state.nodes[index].epoch != epoch {
+                return;
+            }
             // 待审批节点还没配对：直接移除，避免占用待接受列表
             if state.nodes[index].status == "pending" {
                 state.nodes.remove(index);
@@ -2089,15 +2381,40 @@ impl MasterSession {
                 self.emit_snapshot();
                 return;
             }
+            let in_task = matches!(state.status.as_str(), "preparing" | "ready" | "running");
             let node = &mut state.nodes[index];
             if !node.is_active() {
                 return;
             }
-            node.status = "lost".to_string();
-            node.tx = None;
-            node.error = Some("连接断开".to_string());
-            if state.status == "running" {
-                state.incomplete = true;
+            // 公网任务：运行期断线先进入宽限，超时未回才判失联（局域网 grace=0 走原逻辑）
+            let grace = if self.relay_id.lock().is_some() {
+                self.grace_sec
+            } else {
+                0
+            };
+            let was_live = matches!(
+                node.status.as_str(),
+                "preparing" | "preflight" | "ready" | "running"
+            );
+            if grace > 0 && in_task && was_live {
+                node.status = "reconnecting".to_string();
+                node.reconnect_until = Some(now_ms() + grace * 1000);
+                node.tx = None;
+                node.error = Some(format!("连接断开，{grace} 秒内等待重连"));
+                node.push_event(
+                    "reconnecting",
+                    Some(format!("连接断开，{grace} 秒内等待重连")),
+                    now_ms(),
+                );
+            } else {
+                node.status = "lost".to_string();
+                node.tx = None;
+                node.reconnect_until = None;
+                node.error = Some("连接断开".to_string());
+                node.push_event("lost", Some("连接断开".to_string()), now_ms());
+                if state.status == "running" {
+                    state.incomplete = true;
+                }
             }
         }
         self.persist_node(node_id);
@@ -2145,11 +2462,15 @@ impl MasterSession {
             }
             // 能力感知默认权重：主节点用本机预算，从节点用上报预算；
             // 显式传入权重时以用户为准（custom）。
+            let master_participates = state.master_participates;
             let participants: Vec<(String, f64)> = state
                 .nodes
                 .iter()
                 // 掉线 / 被拒绝的节点不参与分配，避免把并发分给已经收不到任务的机器
-                .filter(|node| node.role == "master" || node.is_active())
+                .filter(|node| {
+                    (node.role == "master" && master_participates)
+                        || (node.role != "master" && node.is_active())
+                })
                 .map(|node| {
                     let default = if node.role == "master" {
                         self.budget as f64
@@ -2172,7 +2493,10 @@ impl MasterSession {
             let caps: Vec<(String, u32)> = state
                 .nodes
                 .iter()
-                .filter(|node| node.role == "master" || node.is_active())
+                .filter(|node| {
+                    (node.role == "master" && master_participates)
+                        || (node.role != "master" && node.is_active())
+                })
                 .map(|node| {
                     let cap = if node.role == "master" {
                         self.budget
@@ -2190,7 +2514,10 @@ impl MasterSession {
             let limits: Vec<(String, u32, u32)> = state
                 .nodes
                 .iter()
-                .filter(|node| node.role == "master" || node.is_active())
+                .filter(|node| {
+                    (node.role == "master" && master_participates)
+                        || (node.role != "master" && node.is_active())
+                })
                 .map(|node| {
                     let cap = caps
                         .iter()
@@ -2244,6 +2571,7 @@ impl MasterSession {
                     node.status = "ready".to_string();
                 } else {
                     node.status = "preparing".to_string();
+                    node.push_event("preparing", None, now_ms());
                 }
             }
             state.status = "preparing".to_string();
@@ -2279,15 +2607,19 @@ impl MasterSession {
             }
         };
         let cookie_headers = self.cookie_headers_for_prepare();
-        if let Err(message) = self.prepare_local_engine(
-            master_concurrent,
-            master_index,
-            node_count,
-            total_vus,
-            &pool_sources,
-        ) {
-            self.fail(message.clone());
-            return Err(message);
+        // 主控仅调度：不初始化本地引擎，避免把主节点算进并发与报告
+        let master_participates = self.state.lock().master_participates;
+        if master_participates {
+            if let Err(message) = self.prepare_local_engine(
+                master_concurrent,
+                master_index,
+                node_count,
+                total_vus,
+                &pool_sources,
+            ) {
+                self.fail(message.clone());
+                return Err(message);
+            }
         }
 
         let weight_map: HashMap<String, f64> = {
@@ -2533,6 +2865,7 @@ impl MasterSession {
                     continue;
                 }
                 node.status = "running".to_string();
+                node.push_event("running", None, at_ms);
                 if let Some(tx) = node.tx.clone() {
                     senders.push((tx, node.clock_offset_ms.unwrap_or(0.0)));
                 }
@@ -3294,6 +3627,9 @@ impl MasterSession {
             if let Some(message) = state.message.clone() {
                 notes.insert(0, message);
             }
+            if !state.master_participates {
+                notes.push("主控仅调度，未参与施压".to_string());
+            }
             if !unavailable.is_empty() {
                 let completed = state
                     .nodes
@@ -3315,6 +3651,8 @@ impl MasterSession {
             let nodes = state
                 .nodes
                 .iter()
+                // 主控仅调度：主节点不进报告节点，避免把它当成 0 并发的施压机
+                .filter(|node| node.role != "master" || state.master_participates)
                 .map(|node| MergeNode {
                     name: node.name.clone(),
                     role: node.role.clone(),
@@ -3330,6 +3668,12 @@ impl MasterSession {
                     stats: node.last_stats.clone(),
                 })
                 .collect();
+            let relay_id = self.relay_id.lock().clone();
+            let transport = Some(if relay_id.is_some() {
+                "relay".to_string()
+            } else {
+                "lan".to_string()
+            });
             MergeRequest {
                 plan_id: (self.plan_id > 0).then_some(self.plan_id),
                 plan_name: self.plan_name.clone(),
@@ -3347,6 +3691,8 @@ impl MasterSession {
                 finished_at,
                 incomplete,
                 note: Some(notes.join("；")),
+                transport,
+                relay_id,
                 config_snapshot: local
                     .as_ref()
                     .map(|(_, _, snapshot)| snapshot.clone())
@@ -3357,6 +3703,7 @@ impl MasterSession {
         // 终态统一收尾：先把最后一帧采样发出去，再释放监听端口与 accept / watchdog。
         // 之前只有 abort / fail 走 set_job_status 才会释放，正常跑完会一直占着端口。
         self.flush_sample_frame();
+        self.persist_journal();
         self.release_transport();
         let details = self.local_details.lock().take();
         let mut merged = merge::merge(request);
@@ -3523,6 +3870,23 @@ impl MasterSession {
                 if matches!(node.status.as_str(), "pending" | "preparing" | "preflight") {
                     continue;
                 }
+                // 公网宽限：reconnecting 节点不参与心跳淘汰，到期才判失联
+                if node.status == "reconnecting" {
+                    let expired = node
+                        .reconnect_until
+                        .map(|until| now >= until)
+                        .unwrap_or(true);
+                    if !expired {
+                        continue;
+                    }
+                    node.status = "lost".to_string();
+                    node.tx = None;
+                    node.reconnect_until = None;
+                    node.error = Some("宽限期内未重连，判定失联".to_string());
+                    node.push_event("lost", Some("宽限期内未重连".to_string()), now);
+                    lost.push((node.id.clone(), node.name.clone()));
+                    continue;
+                }
                 let last_seen = node.last_seen_at.unwrap_or(node.joined_at);
                 if now - last_seen <= threshold {
                     continue;
@@ -3530,6 +3894,11 @@ impl MasterSession {
                 node.status = "lost".to_string();
                 node.tx = None;
                 node.error = Some(format!("心跳超时（{}s 未收到消息）", threshold / 1000));
+                node.push_event(
+                    "lost",
+                    Some(format!("心跳超时（{}s 未收到消息）", threshold / 1000)),
+                    now,
+                );
                 lost.push((node.id.clone(), node.name.clone()));
             }
             if lost.is_empty() {
@@ -3629,6 +3998,7 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
     });
 
     let mut node_id: Option<String> = None;
+    let mut node_epoch = 0u64;
     let mut hello_deadline = Box::pin(tokio::time::sleep(Duration::from_secs(10)));
     // 非法帧计数：内网洪泛时不能无限回 Error 把队列撑爆
     let mut invalid_frames = 0u32;
@@ -3698,6 +4068,7 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
                         tauri::async_runtime::spawn(async move {
                             heartbeat_loop(heartbeat_session, heartbeat_id, heartbeat_tx).await;
                         });
+                        node_epoch = session.node_epoch(&id);
                         node_id = Some(id);
                     }
                     Err(error) => {
@@ -3716,7 +4087,7 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
     }
 
     if let Some(id) = node_id {
-        session.on_disconnect(&id);
+        session.on_disconnect(&id, node_epoch);
     }
     drop(tx);
     if tokio::time::timeout(Duration::from_secs(2), &mut writer)
@@ -4146,12 +4517,14 @@ fn setup_ready(state: &SessionState) -> bool {
 }
 
 /// 所有节点都已结算：done / lost / left / rejected；主节点本地引擎也在内
+///
+/// 主控仅调度模式下主节点不会进入运行态，按已结算处理，避免任务永远等不到合并。
 fn nodes_settled(state: &SessionState) -> bool {
     !state.nodes.is_empty()
-        && state
-            .nodes
-            .iter()
-            .all(|node| matches!(node.status.as_str(), "done" | "lost" | "left" | "rejected"))
+        && state.nodes.iter().all(|node| {
+            matches!(node.status.as_str(), "done" | "lost" | "left" | "rejected")
+                || (node.role == "master" && !state.master_participates)
+        })
 }
 
 /// 本机计算机名；取不到时用调用方给的兜底名（主节点 / 从节点展示不同）

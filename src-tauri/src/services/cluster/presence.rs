@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -45,6 +45,8 @@ const INVITE_WINDOW_MS: i64 = 5 * 60_000;
 const INVITE_PER_WINDOW: usize = 3;
 /// 多播地址：跨网卡时也能收到（与 17802 区分，避免两套协议互相污染）
 const MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 89);
+/// 在线设备表上限：伪造 device_id 的广播不能把内存撑爆
+const MAX_PEERS: usize = 128;
 /// 事件：收到邀请，前端弹窗让用户选择
 pub const EVENT_INVITE: &str = "cluster:invite";
 /// 事件：邀请处理结果（接受 / 拒绝）
@@ -208,6 +210,8 @@ struct PresenceState {
     error: Option<String>,
     started_at: i64,
     stop: Option<Arc<AtomicBool>>,
+    /// 监听线程计数：stop() 要等它们真正退出，否则立刻重启会撞端口占用
+    threads: Option<Arc<AtomicUsize>>,
 }
 
 impl Default for PresenceState {
@@ -224,6 +228,7 @@ impl Default for PresenceState {
             error: None,
             started_at: 0,
             stop: None,
+            threads: None,
         }
     }
 }
@@ -237,6 +242,10 @@ struct InviteToken {
     job_id: i64,
     request_id: String,
     expires_at: i64,
+    /// 被邀请设备的 device_id：令牌只对该设备有效，避免被同网段其他人冒用
+    device_id: Option<String>,
+    /// 发起邀请时对方 IP：回连必须来自同一地址
+    peer_ip: String,
 }
 
 fn presence_state() -> &'static Mutex<PresenceState> {
@@ -339,6 +348,7 @@ pub fn start(
         .map_err(|error| format!("设置邀请端口非阻塞失败：{error}"))?;
 
     let stop = Arc::new(AtomicBool::new(false));
+    let threads = Arc::new(AtomicUsize::new(0));
     {
         let mut current = presence_state().lock();
         current.running = true;
@@ -352,26 +362,35 @@ pub fn start(
         current.invite_hits.clear();
         current.started_at = now_ms();
         current.stop = Some(stop.clone());
+        current.threads = Some(threads.clone());
     }
 
-    spawn_udp_listener(app.clone(), udp, stop.clone());
-    spawn_beacon(app.clone(), stop.clone());
-    spawn_invite_listener(app.clone(), tcp, stop.clone());
+    spawn_udp_listener(app.clone(), udp, stop.clone(), threads.clone());
+    spawn_beacon(app.clone(), stop.clone(), threads.clone());
+    spawn_invite_listener(app.clone(), tcp, stop.clone(), threads);
     Ok(())
 }
 
 /// 停止在场发现：关闭 UDP/TCP 监听并清空在线设备
 pub fn stop() {
-    let stop = {
+    let (stop, threads) = {
         let mut current = presence_state().lock();
         current.running = false;
         current.peers.clear();
         current.pending.clear();
         current.invite_hits.clear();
-        current.stop.take()
+        (current.stop.take(), current.threads.take())
     };
     if let Some(flag) = stop {
         flag.store(true, Ordering::SeqCst);
+    }
+    // 等监听线程真正退出：UDP 500ms 读超时、TCP 200ms 退避，最多等 2.5s。
+    // 不等的话「关掉再打开设备发现」会直接撞 AddrInUse
+    if let Some(counter) = threads {
+        let deadline = std::time::Instant::now() + Duration::from_millis(2_500);
+        while counter.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -423,8 +442,34 @@ pub fn list_peers() -> Vec<DiscoveredPeer> {
 
 /* ---------- UDP 在场发现 ---------- */
 
-fn spawn_udp_listener(app: AppHandle, socket: UdpSocket, stop: Arc<AtomicBool>) {
+/// 监听线程计数守卫：任何退出路径都会归还计数
+struct ThreadGuard(Arc<AtomicUsize>);
+
+impl Drop for ThreadGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// 起一个带计数的监听线程：stop() 依靠计数确认端口已经释放
+fn spawn_listener_thread<F>(threads: Arc<AtomicUsize>, body: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    threads.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
+        let _guard = ThreadGuard(threads);
+        body();
+    });
+}
+
+fn spawn_udp_listener(
+    app: AppHandle,
+    socket: UdpSocket,
+    stop: Arc<AtomicBool>,
+    threads: Arc<AtomicUsize>,
+) {
+    spawn_listener_thread(threads, move || {
         let mut buffer = [0u8; 4096];
         let _ = app;
         while !stop.load(Ordering::SeqCst) {
@@ -488,6 +533,10 @@ fn ingest(beacon: PeerBeacon, peer: SocketAddr) {
     let self_id = presence_state().lock().device_id.clone();
     let is_self = !self_id.is_empty() && beacon.device_id == self_id;
     let mut current = presence_state().lock();
+    // 在线设备表上限：伪造 device_id 的广播不能把内存撑爆
+    if current.peers.len() >= MAX_PEERS && !current.peers.contains_key(&beacon.device_id) {
+        return;
+    }
     let entry = current
         .peers
         .entry(beacon.device_id.clone())
@@ -544,8 +593,8 @@ fn prune_peers() {
         .retain(|_, item| now - item.last_seen_ms <= PRESENCE_TTL_MS);
 }
 
-fn spawn_beacon(app: AppHandle, stop: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
+fn spawn_beacon(app: AppHandle, stop: Arc<AtomicBool>, threads: Arc<AtomicUsize>) {
+    spawn_listener_thread(threads, move || {
         while !stop.load(Ordering::SeqCst) {
             if let Some(beacon) = build_beacon(&app) {
                 broadcast(&beacon);
@@ -669,8 +718,13 @@ fn busy_state(app: &AppHandle) -> (String, bool) {
 
 /* ---------- TCP 邀请监听 ---------- */
 
-fn spawn_invite_listener(app: AppHandle, listener: TcpListener, stop: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
+fn spawn_invite_listener(
+    app: AppHandle,
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+    threads: Arc<AtomicUsize>,
+) {
+    spawn_listener_thread(threads, move || {
         while !stop.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, peer)) => {
@@ -779,6 +833,11 @@ fn handle_invite(stream: TcpStream, peer: SocketAddr, app: AppHandle, stop: Arc<
             );
             return;
         }
+        // 过期的待处理邀请要淘汰：之前只在 accept 时校验过期，
+        // 用户忽略一次弹窗后所有后续邀请都会长期返回「本机还有未处理的邀请」
+        current
+            .pending
+            .retain(|_, item| item.notice.expires_at > now);
         if !current.pending.is_empty() {
             let _ = reply(&stream, false, "busy", None, Some("本机还有未处理的邀请"));
             return;
@@ -847,6 +906,12 @@ fn handle_invite(stream: TcpStream, peer: SocketAddr, app: AppHandle, stop: Arc<
         expires_at: request.expires_at,
         received_at: now,
     };
+    // 插入待处理前再确认一次：处理邀请期间用户可能已经关掉设备发现，
+    // 否则关闭后仍会被加入任务（auto 策略下还会自动 connect）
+    if stop.load(Ordering::SeqCst) || !presence_state().lock().running {
+        let _ = reply(&stream, false, "rejected", None, Some("本机已停止接收邀请"));
+        return;
+    }
     {
         let mut current = presence_state().lock();
         current.pending.insert(
@@ -876,7 +941,7 @@ fn handle_invite(stream: TcpStream, peer: SocketAddr, app: AppHandle, stop: Arc<
     );
 
     // 自动接受：仍走同一套 connect 流程，只是不再等用户点按钮
-    if policy == "auto" {
+    if policy == "auto" && !stop.load(Ordering::SeqCst) {
         let app = app.clone();
         let request_id = request.request_id.clone();
         tauri::async_runtime::spawn(async move {
@@ -1010,11 +1075,12 @@ pub async fn send_invite(
     if ip.is_empty() {
         return Err("设备地址为空".to_string());
     }
-    if ip
+    // 必须是内网 IP：之前只校验「能解析成 IP 的地址」，主机名会直接放行，
+    // 于是可以借 DNS 把邀请发到公网
+    let address = ip
         .parse::<IpAddr>()
-        .ok()
-        .is_some_and(|address| !address.is_private_or_local())
-    {
+        .map_err(|_| "设备地址必须是局域网 IP".to_string())?;
+    if !address.is_private_or_local() {
         return Err("只允许邀请局域网设备".to_string());
     }
     state.policy().ensure_lan(Some(ip))?;
@@ -1064,6 +1130,11 @@ pub async fn send_invite(
             job_id,
             request_id: request_id.clone(),
             expires_at,
+            device_id: peer_device_id
+                .clone()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            peer_ip: ip.to_string(),
         },
     );
 
@@ -1133,7 +1204,12 @@ pub async fn send_invite(
 }
 
 /// 主节点校验从节点回传的邀请令牌：一次性，校验通过即作废
-pub fn consume_invite_token(token: &str, job_id: i64) -> Result<(), String> {
+pub fn consume_invite_token(
+    token: &str,
+    job_id: i64,
+    device_id: Option<&str>,
+    peer_ip: IpAddr,
+) -> Result<(), String> {
     let mut guard = tokens().lock();
     let Some(item) = guard.get(token) else {
         return Err("邀请令牌无效或已被使用，请重新邀请".to_string());
@@ -1144,6 +1220,16 @@ pub fn consume_invite_token(token: &str, job_id: i64) -> Result<(), String> {
     if item.expires_at <= now_ms() {
         guard.remove(token);
         return Err("邀请已过期（120 秒），请重新邀请".to_string());
+    }
+    // 令牌绑定设备与来源地址：局域网内嗅探到令牌也无法从别的机器顶替加入
+    if item.peer_ip != peer_ip.to_string() {
+        return Err("邀请令牌与连接来源不匹配，请重新邀请".to_string());
+    }
+    if let Some(expected) = item.device_id.as_deref() {
+        let actual = device_id.map(str::trim).filter(|value| !value.is_empty());
+        if actual != Some(expected) {
+            return Err("邀请令牌与当前设备不匹配，请重新邀请".to_string());
+        }
     }
     let request_id = item.request_id.clone();
     guard.remove(token);
@@ -1211,31 +1297,59 @@ mod tests {
     #[test]
     fn invite_token_is_single_use_and_job_bound() {
         let token = "test-token-single-use";
+        let device = Some("device-a");
+        let ip: IpAddr = "192.168.1.9".parse().unwrap();
         tokens().lock().insert(
             token.to_string(),
             InviteToken {
                 job_id: 7,
                 request_id: "r1".to_string(),
                 expires_at: now_ms() + 10_000,
+                device_id: device.map(str::to_string),
+                peer_ip: ip.to_string(),
             },
         );
-        assert!(consume_invite_token(token, 8).is_err());
-        assert!(consume_invite_token(token, 7).is_ok());
-        assert!(consume_invite_token(token, 7).is_err());
+        assert!(consume_invite_token(token, 8, device, ip).is_err());
+        assert!(consume_invite_token(token, 7, device, ip).is_ok());
+        assert!(consume_invite_token(token, 7, device, ip).is_err());
+    }
+
+    #[test]
+    fn invite_token_is_bound_to_device_and_source_ip() {
+        let token = "test-token-bound";
+        let ip: IpAddr = "192.168.1.9".parse().unwrap();
+        tokens().lock().insert(
+            token.to_string(),
+            InviteToken {
+                job_id: 3,
+                request_id: "r3".to_string(),
+                expires_at: now_ms() + 10_000,
+                device_id: Some("device-a".to_string()),
+                peer_ip: ip.to_string(),
+            },
+        );
+        // 别的设备拿着同一个令牌不行
+        assert!(consume_invite_token(token, 3, Some("device-b"), ip).is_err());
+        // 同一设备换了来源地址也不行
+        let other: IpAddr = "192.168.1.10".parse().unwrap();
+        assert!(consume_invite_token(token, 3, Some("device-a"), other).is_err());
     }
 
     #[test]
     fn expired_invite_token_is_rejected() {
         let token = "test-token-expired";
+        let ip: IpAddr = "192.168.1.9".parse().unwrap();
         tokens().lock().insert(
             token.to_string(),
             InviteToken {
                 job_id: 1,
                 request_id: "r2".to_string(),
                 expires_at: now_ms() - 1,
+                device_id: None,
+                peer_ip: ip.to_string(),
             },
         );
-        assert!(consume_invite_token(token, 1).is_err());
+        assert!(consume_invite_token(token, 1, None, ip).is_err());
     }
 
     #[test]

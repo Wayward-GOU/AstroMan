@@ -682,6 +682,11 @@ async fn run_slave(
 
     let (mut sink, mut read) = ws.split();
     let (tx, mut rx) = mpsc::channel::<ClusterMessage>(SLAVE_QUEUE);
+    // 写通道断开与「用户主动断开」共用一个通知：靠 link_down 区分，避免误报成 left
+    let link_down = Arc::new(AtomicBool::new(false));
+    let writer_abort = abort.clone();
+    let writer_notify = notify.clone();
+    let writer_link = link_down.clone();
     let mut writer = tauri::async_runtime::spawn(async move {
         while let Some(message) = rx.recv().await {
             let text = match serde_json::to_string(&message) {
@@ -691,11 +696,12 @@ async fn run_slave(
                     continue;
                 }
             };
-            if sink.send(Message::Text(text.into())).await.is_err() {
-                break;
-            }
-            // 立即刷出：拒绝 / 失联前最后一条消息不能输给随后的 close 帧
-            if sink.flush().await.is_err() {
+            if sink.send(Message::Text(text.into())).await.is_err() || sink.flush().await.is_err() {
+                // 写通道已断：主循环必须立刻收尾，否则引擎会继续跑满时长，
+                // 采样与 done 全部落进已关闭的队列，报告里这个节点直接消失
+                writer_link.store(true, Ordering::SeqCst);
+                writer_abort.store(true, Ordering::SeqCst);
+                writer_notify.notify_waiters();
                 break;
             }
         }
@@ -773,10 +779,18 @@ async fn run_slave(
         tokio::select! {
             _ = notify.notified() => {
                 abort.store(true, Ordering::SeqCst);
-                let _ = tx.try_send(ClusterMessage::Abort(AbortPayload {
-                    reason: Some("从节点主动断开".to_string()),
-                }));
-                set_status(&state, "left", Some("已断开与主节点的会话".to_string()));
+                if link_down.load(Ordering::SeqCst) {
+                    set_status(
+                        &state,
+                        "lost",
+                        Some("与主节点的发送通道已断开".to_string()),
+                    );
+                } else {
+                    let _ = tx.try_send(ClusterMessage::Abort(AbortPayload {
+                        reason: Some("从节点主动断开".to_string()),
+                    }));
+                    set_status(&state, "left", Some("已断开与主节点的会话".to_string()));
+                }
                 break;
             }
             _ = ticker.tick() => {
@@ -1009,6 +1023,11 @@ async fn run_slave(
                         };
                         match result {
                             Ok(local) => {
+                                // 重复下发配置时先释放上一次预留的任务槽：
+                                // 否则注册表里那条永远不收尾，下一次 try_reserve 会被自己的旧预留拒绝
+                                if let Some(previous) = local_job.take() {
+                                    finish_local(app.as_ref(), previous);
+                                }
                                 {
                                     let mut guard = state.lock();
                                     guard.target = Some(local.target.clone());
@@ -1024,13 +1043,14 @@ async fn run_slave(
                                     missing_vars: Vec::new(),
                                     accepted_concurrent: local.accepted,
                                 }));
-                                // 预检用渲染后的真实目标：变量缺失在前一步已拦截
-                                let target = prepared
+                                // 预检用渲染后的真实接口地址：多接口的 url_text 是展示文案，
+                                // 直接探测会打到一个被百分号编码的畸形路径
+                                let targets = prepared
                                     .as_ref()
-                                    .map(|item| item.url_text.clone())
+                                    .map(|item| item.preflight_targets())
                                     .unwrap_or_default();
                                 let preflight =
-                                    preflight_target(&target, preflight_client.as_ref()).await;
+                                    preflight_target(&targets, preflight_client.as_ref()).await;
                                 // 预检期间没有读连接，缓冲的 Ping 尚未消费；
                                 // 以预检结束时刻为准，避免紧接着的 tick 误判失联
                                 last_rx = Instant::now();
@@ -1165,7 +1185,9 @@ async fn run_slave(
         finish_local(app.as_ref(), job);
     }
     // 会话结束：让仍在等待刷新结果的 VU 立即失败，而不是等超时
-    if let Some(relay) = &relay_handle {
+    // 这里要真正释放 relay（它持有一份 tx 克隆），否则 writer 永远等不到通道关闭，
+    // 最后的 done 只能排队，慢链路下会被随后的 abort 截断
+    if let Some(relay) = relay_handle.take() {
         relay.fail_all();
     }
     // 拒绝 / 失联前的最后一条消息不能被随后的 close 抢掉：留出发送窗口
@@ -1357,6 +1379,13 @@ fn prepare_local(
     // 解密后的变量直接作为运行期变量，后续渲染不再依赖本机库
     config.vars = vars;
     // 参数池由主节点切片下发，从节点按池名取用（新主节点为加密包解密结果）
+    // 声明了池绑定却没拿到任何切片时不能静默回落到本机同名池：
+    // 否则各节点会拿不同账号施压，报告里也看不出差异
+    if !config.pool_bindings.is_empty() && pool_slices.is_empty() {
+        return Err(prepare_failure(
+            "主节点未下发数据池切片，请确认池内有可用条目后重新准备",
+        ));
+    }
     if !pool_slices.is_empty() {
         config.pool_slices = pool_slices;
     }
@@ -1769,44 +1798,50 @@ struct Preflight {
     error: Option<String>,
 }
 
-/// 目标可达性检查
+/// 目标可达性检查（多接口时逐主机探测，共用 10s 总预算）
 ///
 /// 有应用客户端时按与压测完全相同的网络链路探测（代理、客户端证书、TLS 校验），
 /// 避免「只验收直连 TCP」把只能走代理的目标误判为不可达；没有客户端时退回 DNS + TCP。
+/// 407 与 5xx 判失败：这类响应说明起跑后请求必然全失败，不能算「就绪」。
 async fn preflight_target(
-    url_text: &str,
+    url_texts: &[String],
     client: Option<&Result<reqwest::Client, String>>,
 ) -> Preflight {
-    let url = match reqwest::Url::parse(url_text) {
-        Ok(url) => url,
-        Err(error) => {
+    let deadline = Instant::now() + PREFLIGHT_TIMEOUT;
+    for url_text in url_texts {
+        if let Err(error) = preflight_one(url_text, client, deadline).await {
             return Preflight {
                 ok: false,
-                error: Some(format!("目标 URL 不合法：{error}")),
-            }
+                error: Some(error),
+            };
         }
-    };
+    }
+    Preflight {
+        ok: true,
+        error: None,
+    }
+}
+
+async fn preflight_one(
+    url_text: &str,
+    client: Option<&Result<reqwest::Client, String>>,
+    deadline: Instant,
+) -> Result<(), String> {
+    let url = reqwest::Url::parse(url_text).map_err(|error| format!("目标 URL 不合法：{error}"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Preflight {
-            ok: false,
-            error: Some(format!("不支持的目标协议：{}", url.scheme())),
-        };
+        return Err(format!("不支持的目标协议：{}", url.scheme()));
     }
     if let Some(result) = client {
         let client = match result {
             Ok(client) => client,
             Err(error) => {
-                return Preflight {
-                    ok: false,
-                    error: Some(format!(
-                        "本机网络客户端不可用（请检查代理 / 客户端证书设置）：{error}"
-                    )),
-                }
+                return Err(format!(
+                    "本机网络客户端不可用（请检查代理 / 客户端证书设置）：{error}"
+                ))
             }
         };
         // HEAD 优先；部分服务会直接断开 HEAD，再用 GET 兜底。
-        // 只要拿到任意 HTTP 响应（含 401 / 403 / 405）都说明链路可达。
-        let deadline = Instant::now() + PREFLIGHT_TIMEOUT;
+        // 401 / 403 / 405 说明链路可达；407 与 5xx 说明后续请求必然失败。
         let mut last_error = String::new();
         for method in [reqwest::Method::HEAD, reqwest::Method::GET] {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1816,28 +1851,28 @@ async fn preflight_target(
             match tokio::time::timeout(left, client.request(method.clone(), url.clone()).send())
                 .await
             {
-                Ok(Ok(_)) => {
-                    return Preflight {
-                        ok: true,
-                        error: None,
+                Ok(Ok(response)) => {
+                    let status = response.status();
+                    if status == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+                        return Err(format!(
+                            "{url} 返回 407：代理需要认证，请先在从节点完成代理凭据配置"
+                        ));
                     }
+                    if status.is_server_error() {
+                        return Err(format!("{url} 返回 {status}：目标服务当前不可用"));
+                    }
+                    return Ok(());
                 }
                 Ok(Err(error)) => last_error = format!("{} {error}", method.as_str()),
                 Err(_) => last_error = format!("{} 超时", method.as_str()),
             }
         }
-        return Preflight {
-            ok: false,
-            error: Some(format!(
-                "目标 {url} 请求失败（已按本节点代理 / 证书设置探测）：{last_error}"
-            )),
-        };
+        return Err(format!(
+            "目标 {url} 请求失败（已按本节点代理 / 证书设置探测）：{last_error}"
+        ));
     }
     let Some(host) = url.host_str().map(str::to_string) else {
-        return Preflight {
-            ok: false,
-            error: Some("目标 URL 缺少主机名".to_string()),
-        };
+        return Err("目标 URL 缺少主机名".to_string());
     };
     let port = url.port_or_known_default().unwrap_or(80);
     let addrs = match tokio::time::timeout(
@@ -1847,26 +1882,12 @@ async fn preflight_target(
     .await
     {
         Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
-        Ok(Err(error)) => {
-            return Preflight {
-                ok: false,
-                error: Some(format!("无法解析目标主机 {host}：{error}")),
-            }
-        }
-        Err(_) => {
-            return Preflight {
-                ok: false,
-                error: Some(format!("解析目标主机 {host} 超时")),
-            }
-        }
+        Ok(Err(error)) => return Err(format!("无法解析目标主机 {host}：{error}")),
+        Err(_) => return Err(format!("解析目标主机 {host} 超时")),
     };
     if addrs.is_empty() {
-        return Preflight {
-            ok: false,
-            error: Some(format!("目标主机 {host} 没有可用地址")),
-        };
+        return Err(format!("目标主机 {host} 没有可用地址"));
     }
-    let deadline = Instant::now() + PREFLIGHT_TIMEOUT;
     let mut last_error = String::new();
     for addr in addrs {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1874,27 +1895,19 @@ async fn preflight_target(
             break;
         }
         match tokio::time::timeout(left, TcpStream::connect(addr)).await {
-            Ok(Ok(_)) => {
-                return Preflight {
-                    ok: true,
-                    error: None,
-                }
-            }
+            Ok(Ok(_)) => return Ok(()),
             Ok(Err(error)) => last_error = format!("{addr}: {error}"),
             Err(_) => last_error = format!("{addr}: 连接超时"),
         }
     }
-    Preflight {
-        ok: false,
-        error: Some(format!(
-            "目标 {host}:{port} 不可达{}",
-            if last_error.is_empty() {
-                String::new()
-            } else {
-                format!("（{last_error}）")
-            }
-        )),
-    }
+    Err(format!(
+        "目标 {host}:{port} 不可达{}",
+        if last_error.is_empty() {
+            String::new()
+        } else {
+            format!("（{last_error}）")
+        }
+    ))
 }
 
 /* ---------- 状态与清理 ---------- */

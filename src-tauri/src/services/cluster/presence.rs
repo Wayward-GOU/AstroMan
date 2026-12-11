@@ -263,7 +263,7 @@ fn master_invites() -> &'static Mutex<HashMap<String, MasterInvite>> {
 /* ---------- 身份与启动 ---------- */
 
 /// 设备 ID：存在数据目录，保证重启后同机身份不变
-fn device_id_for(data_dir: &Path) -> String {
+pub(crate) fn device_id_for(data_dir: &Path) -> String {
     let file = data_dir.join("cluster_device_id");
     if let Ok(text) = std::fs::read_to_string(&file) {
         let value = text.trim();

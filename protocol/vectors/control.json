@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "description": "relay 控制协议与隧道握手的共享测试向量：Python 与 Rust 两侧共同读取，字段或错误码漂移时测试直接失败。",
+  "control": [
+    {
+      "name": "hello.agent",
+      "direction": "client",
+      "message": {
+        "type": "hello",
+        "v": 1,
+        "role": "agent",
+        "token": "device-token",
+        "orgId": "org-0123456789abcdef",
+        "deviceId": "dev-1",
+        "ts": 1760000000000
+      },
+      "required": ["type", "v", "role", "token", "orgId", "deviceId", "ts"]
+    },
+    {
+      "name": "hello.master",
+      "direction": "client",
+      "message": {
+        "type": "hello",
+        "v": 1,
+        "role": "master",
+        "token": "master-token",
+        "orgId": "org-0123456789abcdef",
+        "ts": 1760000000000
+      },
+      "required": ["type", "v", "role", "token", "orgId", "ts"]
+    },
+    {
+      "name": "welcome",
+      "direction": "server",
+      "message": {
+        "type": "welcome",
+        "v": 1,
+        "relayId": "relay-01",
+        "serverTime": 1760000000000,
+        "limits": { "maxNodesPerJob": 16 }
+      },
+      "required": ["type", "v", "relayId", "serverTime", "limits"]
+    },
+    {
+      "name": "agents.list.result",
+      "direction": "server",
+      "message": {
+        "type": "agents.list.result",
+        "reqId": "r-1",
+        "devices": [
+          {
+            "deviceId": "dev-1",
+            "name": "agent-1",
+            "state": "idle",
+            "allowInvite": true,
+            "cores": 8,
+            "memGb": 16,
+            "budget": 512,
+            "lastSeen": 1760000000000,
+            "rttMs": 20,
+            "version": "2.0.0",
+            "os": "darwin",
+            "arch": "aarch64",
+            "caps": ["relay"]
+          }
+        ]
+      },
+      "required": ["type", "reqId", "devices"]
+    },
+    {
+      "name": "job.invite",
+      "direction": "client",
+      "message": {
+        "type": "job.invite",
+        "reqId": "r-2",
+        "jobId": "j-1",
+        "deviceIds": ["dev-1"]
+      },
+      "required": ["type", "reqId", "jobId", "deviceIds"]
+    },
+    {
+      "name": "invite.result",
+      "direction": "server",
+      "message": {
+        "type": "invite.result",
+        "reqId": "r-2",
+        "results": [{ "deviceId": "dev-1", "status": "pending" }]
+      },
+      "required": ["type", "reqId", "results"]
+    },
+    {
+      "name": "job.tunnel.ticket",
+      "direction": "server",
+      "message": {
+        "type": "job.tunnel.ticket",
+        "reqId": "r-3",
+        "tunnelId": "t-1",
+        "role": "master",
+        "ticket": "ticket-1",
+        "expiresAt": 1760000060000
+      },
+      "required": ["type", "tunnelId", "role", "ticket", "expiresAt"]
+    },
+    {
+      "name": "master.events.tunnelOpened",
+      "direction": "server",
+      "message": {
+        "type": "master.events",
+        "event": "tunnelOpened",
+        "jobId": "j-1",
+        "deviceId": "dev-1",
+        "tunnelId": "t-1"
+      },
+      "required": ["type", "event", "jobId", "deviceId", "tunnelId"]
+    },
+    {
+      "name": "error.limit",
+      "direction": "server",
+      "message": {
+        "type": "error",
+        "reqId": "r-4",
+        "code": "E_LIMIT",
+        "message": "邀请频率超限",
+        "retryable": false
+      },
+      "required": ["type", "code", "message", "retryable"]
+    }
+  ],
+  "errors": [
+    { "code": "E_AUTH", "retryable": false },
+    { "code": "E_ORG_DISABLED", "retryable": false },
+    { "code": "E_LIMIT", "retryable": false },
+    { "code": "E_NOT_FOUND", "retryable": false },
+    { "code": "E_BUSY", "retryable": true },
+    { "code": "E_VERSION", "retryable": false },
+    { "code": "E_TARGET_DENIED", "retryable": false },
+    { "code": "E_INVITE_EXPIRED", "retryable": true },
+    { "code": "E_TUNNEL_TICKET", "retryable": true },
+    { "code": "E_TIMEOUT", "retryable": true },
+    { "code": "E_INTERNAL", "retryable": true },
+    { "code": "E_PROTOCOL", "retryable": false }
+  ],
+  "tunnelHandshake": {
+    "protocol": "ASTROMAN-RELAY/1",
+    "samples": [
+      { "role": "master", "tunnelId": "t-1", "ticket": "ticket-1" },
+      { "role": "agent", "tunnelId": "t-1", "ticket": "ticket-2" }
+    ]
+  }
+}

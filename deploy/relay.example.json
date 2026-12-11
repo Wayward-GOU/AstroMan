@@ -1,0 +1,36 @@
+{
+  "relayId": "relay-01",
+  "listen": {
+    "control": "0.0.0.0:443",
+    "tunnel": "0.0.0.0:8443",
+    "admin": "127.0.0.1:9443"
+  },
+  "tls": {
+    "enabled": true,
+    "cert": "/app/astroman/relay.crt",
+    "key": "/app/astroman/relay.key",
+    "minVersion": "tls1.2"
+  },
+  "adminToken": "change-me-32-bytes-change-me-32-bytes",
+  "dataDir": "/app/astroman/data",
+  "publicUrl": "relay.example.com:443",
+  "limits": {
+    "maxOnlineAgentsPerOrg": 200,
+    "maxNodesPerJob": 16,
+    "maxConcurrentJobsPerOrg": 20,
+    "invitesPerMinutePerOrg": 60,
+    "jobsPerDayPerOrg": 200,
+    "tunnelPairTimeoutSec": 30,
+    "tunnelIdleTimeoutSec": 45,
+    "controlIdleTimeoutSec": 45,
+    "maxLineBytes": 1048576,
+    "tunnelBufferBytes": 262144,
+    "enrollTicketTtlHours": 24,
+    "tunnelTicketTtlSec": 60,
+    "controlMessagesPerSec": 50,
+    "maxConnections": 1000,
+    "maxTunnels": 512,
+    "maxAuthFailuresPerMinute": 10,
+    "masterJobGraceSec": 90
+  }
+}

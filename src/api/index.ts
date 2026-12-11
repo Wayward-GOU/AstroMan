@@ -130,6 +130,15 @@ import type {
   DiscoveryStatus,
   MasterInvite,
   PresenceStatus,
+  RelayAgentConnectPayload,
+  RelayAgentStatus,
+  RelayConnectPayload,
+  RelayInviteOutcome,
+  RelayJobInfo,
+  RelayPoolDevice,
+  RelaySettingsView,
+  RelayStatus,
+  RelayTicket,
   StressBudget,
   VarAuditReport,
 } from '@/types/cluster'
@@ -487,6 +496,20 @@ export const clusterMasterAbort = (jobId: number, reason?: string | null) =>
 export const clusterMasterClose = (jobId: number) =>
   invoke<void>('cluster_master_close', { jobId })
 
+/** 公网目标白名单：默认拒绝，空数组表示全部拒绝 */
+export const clusterRelayAllowlistGet = () => invoke<string[]>('cluster_relay_allowlist_get')
+
+export const clusterRelayAllowlistSet = (entries: string[]) =>
+  invoke<string[]>('cluster_relay_allowlist_set', { entries })
+
+/** 清除某个 relay 的证书信任（证书轮换后由运维显式重置） */
+export const clusterRelayTrustReset = (url: string) =>
+  invoke<void>('cluster_relay_trust_reset', { url })
+
+/** 一键诊断包：任务、节点时间线、relay 状态与最近错误（脱敏） */
+export const clusterDiagnostics = (jobId: number) =>
+  invoke<Record<string, unknown>>('cluster_diagnostics', { jobId })
+
 export const clusterSlaveConnect = (payload: ClusterSlaveConnectPayload) =>
   invoke<ClusterSlaveSnapshot>('cluster_slave_connect', { payload })
 
@@ -585,6 +608,81 @@ export const clusterInviteSend = (
 /** 被邀请方接受 / 拒绝邀请 */
 export const clusterInviteRespond = (requestId: string, accept: boolean) =>
   invoke<ClusterSlaveSnapshot>('cluster_invite_respond', { requestId, accept })
+
+/* ---------- P3：公网设备池（中转服务） ---------- */
+
+/** 连接中转服务（组织密钥只用于连接，前端不持久化） */
+export const clusterRelayConnect = (payload: RelayConnectPayload) =>
+  invoke<RelayStatus>('cluster_relay_connect', { payload })
+
+export const clusterRelayDisconnect = () => invoke<RelayStatus>('cluster_relay_disconnect')
+
+export const clusterRelayStatus = () => invoke<RelayStatus>('cluster_relay_status')
+
+/** 使用已保存的组织密钥自动连接（进入页面 / 断线重连） */
+export const clusterRelayAutoConnect = () => invoke<RelayStatus>('cluster_relay_auto_connect')
+
+/** 已保存的 relay 配置开关（不返回明文密钥） */
+export const clusterRelaySettings = () => invoke<RelaySettingsView>('cluster_relay_settings')
+
+export const clusterRelaySettingsSet = (options: {
+  autoConnect?: boolean
+  forgetOrgKey?: boolean
+  agentAutoAccept?: boolean
+  agentAutoReconnect?: boolean
+  forgetAgentToken?: boolean
+}) => invoke<void>('cluster_relay_settings_set', options)
+
+/** 生成登记票据：明文 ticket 只在本次响应里出现一次 */
+export const clusterRelayTicketCreate = (count: number, ttlSec: number, maxUses: number) =>
+  invoke<RelayTicket[]>('cluster_relay_ticket_create', { count, ttlSec, maxUses })
+
+export const clusterRelayTicketList = () => invoke<RelayTicket[]>('cluster_relay_ticket_list')
+
+export const clusterRelayTicketRevoke = (ticketId: string) =>
+  invoke<void>('cluster_relay_ticket_revoke', { ticketId })
+
+/** 中转侧设备池（已登记设备及其心跳 / 负载） */
+export const clusterRelayPoolList = () => invoke<RelayPoolDevice[]>('cluster_relay_pool_list')
+
+/** 把本地主控任务登记为 relay 公网任务 */
+export const clusterRelayJobCreate = (
+  localJobId: number,
+  durationSec?: number | null,
+  name?: string | null,
+) =>
+  invoke<RelayJobInfo>('cluster_relay_job_create', { localJobId, durationSec, name })
+
+/** 邀请设备加入公网任务 */
+export const clusterRelayJobInvite = (jobId: string, deviceIds: string[]) =>
+  invoke<RelayInviteOutcome[]>('cluster_relay_job_invite', { jobId, deviceIds })
+
+export const clusterRelayJobCancelInvites = (jobId: string) =>
+  invoke<void>('cluster_relay_job_cancel_invites', { jobId })
+
+export const clusterRelayJobClose = (jobId: string) =>
+  invoke<void>('cluster_relay_job_close', { jobId })
+
+/* ---------- P4：被邀请端（relay agent） ---------- */
+
+export const clusterRelayAgentConnect = (payload: RelayAgentConnectPayload) =>
+  invoke<RelayAgentStatus>('cluster_relay_agent_connect', { payload })
+
+/** 用已保存的设备令牌自动恢复在线（应用重启 / 断线重连） */
+export const clusterRelayAgentAutoConnect = () =>
+  invoke<RelayAgentStatus>('cluster_relay_agent_auto_connect')
+
+export const clusterRelayAgentDisconnect = () =>
+  invoke<RelayAgentStatus>('cluster_relay_agent_disconnect')
+
+export const clusterRelayAgentStatus = () =>
+  invoke<RelayAgentStatus>('cluster_relay_agent_status')
+
+export const clusterRelayAgentAllowInvite = (enabled: boolean) =>
+  invoke<RelayAgentStatus>('cluster_relay_agent_allow_invite', { enabled })
+
+export const clusterRelayAgentInviteRespond = (inviteId: string, accept: boolean) =>
+  invoke<RelayAgentStatus>('cluster_relay_agent_invite_respond', { inviteId, accept })
 
 /** 本机并发预算（自动探测 / 手动） */
 export const stressBudgetGet = () => invoke<StressBudget>('stress_budget_get')

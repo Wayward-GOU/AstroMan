@@ -36,6 +36,7 @@ export type ClusterNodeStatus =
   | 'lost'
   | 'left'
   | 'rejected'
+  | 'reconnecting'
 
 /** 节点能力：核数 / 内存 / 本机预算 */
 export interface NodeCapacity {
@@ -125,6 +126,21 @@ export interface ClusterNodeInfo {
   envBundle: boolean
   /** 本次下发给该节点的池切片字节数（prepare 后才有） */
   poolSliceBytes?: number | null
+  /** 调度时间线：配对、准备、开跑、结束、失联等关键事件 */
+  events?: NodeEvent[]
+  /** 宽限截止时刻（毫秒）：reconnecting 期间有效 */
+  reconnectUntil?: number | null
+  /** 本任务重连成功次数 */
+  resumeCount?: number
+}
+
+/** 节点调度时间线上的一个事件 */
+export interface NodeEvent {
+  /** 事件时刻（主节点时钟毫秒） */
+  at: number
+  /** joined / preparing / preflight / ready / running / firstSample / done / lost / left / rejected */
+  kind: string
+  detail?: string | null
 }
 
 /** 数据池体量预估：创建任务时按池条目算一次 */
@@ -220,6 +236,10 @@ export interface ClusterMasterSnapshot {
   poolSliceLimitBytes: number
   /** 本任务发出的设备邀请 */
   invites?: MasterInvite[]
+  /** 经公网 relay 中转时的 relay 标识；局域网任务为 null */
+  relayId?: string | null
+  /** 主节点是否参与施压（false = 仅调度） */
+  masterParticipates: boolean
   createdAt: number
 }
 
@@ -331,6 +351,8 @@ export interface ClusterMasterStartPayload {
   pairCodeTtlSec?: number | null
   /** 主节点自身显示名，缺省取本机计算机名 */
   masterName?: string | null
+  /** 主节点是否参与施压；false = 仅调度，不占并发也不进报告节点 */
+  masterParticipates?: boolean
 }
 
 /** 单节点权重：缺省为 1，主节点与从节点一视同仁 */
@@ -603,4 +625,169 @@ export interface ClusterReportNode {
   hostCpuAvg?: number | null
   /** 入站带宽平均（KB/s） */
   ingressAvgKbps?: number | null
+}
+
+/* ---------- P3：公网设备池（中转服务） ---------- */
+
+/** 中转连接状态：disconnected / connecting / connected / error */
+export type RelayState = 'disconnected' | 'connecting' | 'connected' | 'error'
+
+/** 中转连接状态摘要 */
+export interface RelayStatus {
+  state: RelayState
+  relayId?: string | null
+  orgId?: string | null
+  role?: string | null
+  lastError?: string | null
+  connectedAt?: number | null
+  deviceCount: number
+  ticketCount: number
+  /** 主控在 relay 上创建的公网任务 */
+  jobs: RelayJobInfo[]
+}
+
+/** relay 公网任务与本地主控任务的映射 */
+export interface RelayJobInfo {
+  relayJobId: string
+  localJobId: number
+  localPort: number
+  name: string
+  target: string
+  concurrency: number
+  durationSec?: number | null
+  createdAt: number
+  /** 创建前本地任务的自动接受开关，关闭任务时恢复 */
+  previousAutoAccept?: boolean
+}
+
+/** relay 主控事件（邀请、隧道、任务） */
+export interface RelayEvent {
+  type?: string
+  event?: string
+  jobId?: string
+  deviceId?: string
+  tunnelId?: string
+  message?: string
+}
+
+/** 已保存的 relay 接入配置（只返回是否保存了密钥，不返回明文） */
+export interface RelaySettingsView {
+  master: {
+    url: string
+    fingerprint: string
+    tunnelPort: number
+    tls: boolean
+    hasOrgKey: boolean
+    autoConnect: boolean
+  }
+  agent: {
+    url: string
+    orgId: string
+    tunnelPort: number
+    fingerprint: string
+    tls: boolean
+    hasToken: boolean
+    autoAccept: boolean
+    autoReconnect: boolean
+  }
+}
+
+/** 邀请逐台结果 */
+export interface RelayInviteOutcome {
+  deviceId: string
+  /** pending / offline / busy / rejected / rate_limited / invalid */
+  status: string
+  inviteId?: string | null
+  message?: string | null
+}
+
+/** 连接中转服务的入参 */
+export interface RelayConnectPayload {
+  /** 中转服务地址（https / wss 等由后端解析） */
+  url: string
+  /** 组织密钥：只用于连接，不做持久化 */
+  orgKey: string
+  /** 证书指纹：留空表示不做额外校验 */
+  fingerprint?: string | null
+  /** 本机在中转侧的显示名，留空由后端取计算机名 */
+  name?: string | null
+  /** 是否使用 TLS，留空取后端默认（开启） */
+  tls?: boolean | null
+  /** 隧道面端口，缺省 8443 */
+  tunnelPort?: number | null
+}
+
+/** 登记票据：明文 ticket 只在创建响应里出现一次 */
+export interface RelayTicket {
+  ticketId: string
+  /** 明文只在 create 响应里出现一次，列表里恒为空 */
+  ticket?: string | null
+  maxUses: number
+  used: number
+  expiresAt: number
+  revoked: boolean
+}
+
+/** 设备池里的一台设备 */
+export interface RelayPoolDevice {
+  deviceId: string
+  name: string
+  labels: string[]
+  os: string
+  arch: string
+  cores: number
+  memGb: number
+  budget: number
+  state: string
+  allowInvite: boolean
+  currentJobId?: string | null
+  host?: { cpuPct?: number; memUsedMb?: number; netKbps?: number } | null
+  lastSeen?: number | null
+  rttMs?: number | null
+  online: boolean
+  version?: string
+}
+
+/* ---------- P4：被邀请端（relay agent） ---------- */
+
+/** 被邀请端连接 relay 的入参 */
+export interface RelayAgentConnectPayload {
+  url: string
+  /** 组织 ID：加入串里的 org */
+  orgId: string
+  /** 一次性登记票据 */
+  ticket: string
+  fingerprint?: string | null
+  name?: string | null
+  tls?: boolean | null
+  tunnelPort?: number | null
+}
+
+/** 收到的邀请 */
+export interface RelayInvite {
+  inviteId: string
+  jobId: string
+  masterName: string
+  name: string
+  target?: string | null
+  concurrency?: number | null
+  durationSec?: number | null
+  expiresAt: number
+  /** pending / accepted / rejected / cancelled / timeout */
+  status: string
+  receivedAt: number
+}
+
+/** 被邀请端状态 */
+export interface RelayAgentStatus {
+  state: RelayState
+  relayId?: string | null
+  orgId?: string | null
+  deviceId?: string | null
+  lastError?: string | null
+  connectedAt?: number | null
+  allowInvite: boolean
+  activeJobId?: string | null
+  activeTunnelId?: string | null
+  invites: RelayInvite[]
 }

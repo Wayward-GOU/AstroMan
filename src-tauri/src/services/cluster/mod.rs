@@ -8,6 +8,7 @@
 
 use std::net::{IpAddr, UdpSocket};
 
+pub mod audit;
 pub mod client;
 pub mod discovery;
 pub mod env_bundle;
@@ -17,7 +18,9 @@ pub mod merge;
 pub mod pool_refresh;
 pub mod presence;
 pub mod protocol;
+pub mod relay;
 pub mod server;
+pub mod target;
 
 #[cfg(test)]
 mod acceptance;

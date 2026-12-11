@@ -1,0 +1,73 @@
+# AstroMan relay systemd 单元
+#
+# 推荐用 deploy/install-relay.sh 安装：它会按实际安装目录与运行用户
+# （执行 sudo 的登录用户，不新建系统用户）替换下面的 User / Group / 路径。
+#
+# 手工安装：
+#   sudo install -m 0644 deploy/astroman-relay.service /etc/systemd/system/astroman-relay.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now astroman-relay
+#
+# 前置：
+#   1) User/Group 改成实际运行 relay 的系统用户（默认示例 astroman）；
+#   2) 代码在 /app/astroman/relay/，配置 /app/astroman/relay.json；
+#   3) 数据目录 /app/astroman/data 归属运行用户，权限 0700。
+
+[Unit]
+Description=AstroMan Relay (公网会合服务：控制面 443 / 隧道 8443 / 面板 9443)
+Documentation=https://github.com/astroman/relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=astroman
+Group=astroman
+WorkingDirectory=/app/astroman
+
+# 只读根文件系统下不允许写 .pyc；保持日志实时刷出
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+
+# 启动前自检：只校验配置与证书，不监听端口。
+# 若所用版本尚未实现 --check，可注释掉本行并在变更前手工执行自检。
+ExecStartPre=/usr/bin/python3 -m relay --check --config /app/astroman/relay.json
+ExecStart=/usr/bin/python3 -m relay --config /app/astroman/relay.json
+
+Restart=always
+RestartSec=3
+
+# 网络与连接上限：按 100 agent + 160 隧道规模预留
+LimitNOFILE=65535
+
+# 非 root 绑定 443 所需的唯一能力
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# 最小权限加固：系统目录只读，仅数据目录可写
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/app/astroman/data
+
+# 系统休眠/挂起会打断长连接与任务，运维机建议关闭休眠
+# （不在单元层强制；见 docs/relay-deployment.md 前置条件）
+
+# 日志统一进 journald，并按 relayId 标记
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=astroman-relay
+
+# 优雅退出：SIGTERM 触发 drain（停止新连接、广播 relay.draining、等待 10 秒）
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

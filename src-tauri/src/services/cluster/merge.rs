@@ -66,6 +66,10 @@ pub(crate) struct MergeRequest {
     pub finished_at: i64,
     pub incomplete: bool,
     pub note: Option<String>,
+    /// 传输方式：lan / relay；公网任务由 relay 中转
+    pub transport: Option<String>,
+    /// 公网 relay 标识，局域网任务为空
+    pub relay_id: Option<String>,
     /// 主节点本地引擎的配置快照；合并后把集群元数据插进 `cluster` 字段
     pub config_snapshot: String,
     pub nodes: Vec<MergeNode>,
@@ -622,6 +626,18 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
     if let Some(note) = request.note.as_ref().filter(|text| !text.trim().is_empty()) {
         notes.push(note.clone());
     }
+    if request.transport.as_deref() == Some("relay") {
+        match request
+            .relay_id
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            Some(relay_id) => {
+                notes.push(format!("本次任务经公网 relay 中转（relayId={relay_id}）"))
+            }
+            None => notes.push("本次任务经公网 relay 中转".to_string()),
+        }
+    }
     if dropped_samples > 0 {
         notes.push(format!(
             "{dropped_samples} 条每秒采样因节点时钟误差超过 {CLOCK_DROP_UNCERTAINTY_MS:.0}ms 被丢弃，曲线合计与总量存在差异"
@@ -652,6 +668,9 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
         started_at: start_ms,
         finished_at: end_ms,
         dropped_samples,
+        transport: request.transport.clone(),
+        relay_id: request.relay_id.clone(),
+        clock_quality: Some(clock_quality(&request.nodes)),
         nodes: node_meta,
         peaks: Some(peaks),
         node_series,
@@ -723,6 +742,26 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
         errors: error_samples,
         meta,
         config_snapshot: config.to_string(),
+    }
+}
+
+/// 汇总从节点的时钟不确定度，给出报告里的时钟质量结论
+///
+/// 主节点是时钟基准，不计入；没有任何从节点测量值时返回 unknown。
+fn clock_quality(nodes: &[MergeNode]) -> String {
+    let worst = nodes
+        .iter()
+        .filter(|node| node.role != "master")
+        .map(|node| node.clock_uncertainty_ms)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .fold(None::<f64>, |acc, value| {
+            Some(acc.map_or(value, |cur| cur.max(value)))
+        });
+    match worst {
+        None => "unknown".to_string(),
+        Some(ms) if ms < 30.0 => "good".to_string(),
+        Some(ms) if ms < 200.0 => "warn".to_string(),
+        Some(_) => "poor".to_string(),
     }
 }
 
@@ -1498,9 +1537,50 @@ mod tests {
             finished_at: 11_000,
             incomplete: false,
             note: None,
+            transport: None,
+            relay_id: None,
             config_snapshot: "{}".to_string(),
             nodes,
         }
+    }
+
+    #[test]
+    fn relay_transport_is_recorded_in_report_meta() {
+        let mut req = request(vec![node(
+            "a",
+            vec![sample(1, 10.0, 10, vec![(10, 10)])],
+            Some(done(100, vec![(10, 100)])),
+        )]);
+        req.transport = Some("relay".to_string());
+        req.relay_id = Some("relay-01".to_string());
+        let merged = merge(req);
+        assert_eq!(merged.meta.transport.as_deref(), Some("relay"));
+        assert_eq!(merged.meta.relay_id.as_deref(), Some("relay-01"));
+        let note = merged.meta.note.unwrap_or_default();
+        assert!(
+            note.contains("relayId=relay-01"),
+            "note 应标注 relay：{note}"
+        );
+    }
+
+    #[test]
+    fn clock_quality_follows_worst_slave_uncertainty() {
+        let good = node(
+            "a",
+            vec![sample(1, 10.0, 10, vec![(10, 10)])],
+            Some(done(100, vec![(10, 100)])),
+        );
+        let merged = merge(request(vec![good]));
+        assert_eq!(merged.meta.clock_quality.as_deref(), Some("good"));
+
+        let mut poor = node(
+            "b",
+            vec![sample(1, 10.0, 10, vec![(10, 10)])],
+            Some(done(100, vec![(10, 100)])),
+        );
+        poor.clock_uncertainty_ms = 250.0;
+        let mixed = merge(request(vec![poor]));
+        assert_eq!(mixed.meta.clock_quality.as_deref(), Some("poor"));
     }
 
     #[test]

@@ -17,6 +17,7 @@
 | [`astroman-ai`](astroman-ai/SKILL.md) | 改航仔（模型接入、工具、提示词、流式） | 双模式、三协议、上下文预算与摘要、147 个工具（含 22 测试域、9 抓包域、22 集群域、10 池工具）、确认卡、复盘 |
 | [`astroman-testing`](astroman-testing/SKILL.md) | 加测试、改门禁、CI 变红 | vitest、cargo test、tarpaulin 覆盖率、四道门禁、硬编码样式门禁口径、版本号同步、沙箱坑 |
 | [`astroman-build-release`](astroman-build-release/SKILL.md) | 打包、换图标、发版 | 构建命令、打包配置、图标体系、发版流程、构建排错 |
+| [`astroman-relay-ops`](astroman-relay-ops/SKILL.md) | 部署 / 升级 / 排障公网 relay，或改 deploy 脚本 | `/app/astroman` 目录与运行用户、一键安装参数、OrbStack 本地模拟、凭证交付、relay-ctl 运维、部署变更流程 |
 
 维护约定：
 

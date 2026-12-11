@@ -148,7 +148,7 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
           releaseBody: |
-            AstroMan ${{ github.ref_name }} — 纯本地运行的 API 调试、抓包、压测、记事本与开发工具箱。
+            AstroMan ${{ github.ref_name }} — 本地优先的 API 调试、抓包、压测、记事本与开发工具箱（可选用自建 relay 做公网分布式压测）。
 
             ### 下载
             - macOS 10.15+（Apple Silicon / Intel 通用）：`AstroMan_*_universal.dmg` + 一键安装脚本 `install-macos.sh`
@@ -156,6 +156,7 @@ jobs:
             - Windows 离线安装（断网 / 内网）：`AstroMan_*_x64-offline-setup.exe` / `AstroMan_*_x86-offline-setup.exe`（约 211MB，内置 WebView2）
             - Windows 10（32 位 x86）：`AstroMan_*_x86-setup.exe`
             - Windows 便携版（无需安装）：`AstroMan_*_x64-portable.zip` / `AstroMan_*_x86-portable.zip`，解压双击 `astroman.exe` 即用；安装器报错时优先用这个
+            - Linux relay 服务端（最小离线包）：`astroman-relay.tar.gz`（含 relay 代码、安装脚本、systemd 单元与运维命令，固定链接始终指向最新版；固定版本用 `astroman-relay-<版本号>.tar.gz`）
 
             > 系统要求：Windows 10 1809+ / Windows 11（ARM64 可直接运行 x64 包）；macOS 10.15+。Windows 7 / 8 / 8.1 与 macOS 10.14 及更早系统无法运行。
             > 标准安装包约 5MB，缺 WebView2 时安装过程联网补齐；断网、内网、LTSC / Server 机器请用带 offline 的安装包。
@@ -178,39 +179,34 @@ jobs:
 
             > 安装包已做 ad-hoc 签名但未做 Apple 公证，SmartScreen / Gatekeeper 首次提示属正常现象。
 
-            ### 本次更新（1.1.9）
+            ### 本次更新（v2.0.0）
 
-            **分布式压测错误诊断**
-            - 错误请求不再只显示 NETWORK / CONNECT：网络错误展开完整错误链，DNS、连接拒绝、连接重置、超时、TLS 失败分别给出具体原因和目标地址
-            - HTTP 4xx / 5xx 错误附带状态短语与响应体摘要，经典报告与压测报告都能直接看到接口返回了什么
-            - 从节点随 Done 回传错误明细，报告按节点分配 500 条额度并标注施压节点；错误样例按接口分层，避免单个接口占满
-            - 失联节点通过心跳补全错误类型分布；Done 消息改为带超时等待，避免关键结果被队列丢弃
+            **公网 relay（新增）**
+            - 新增独立 relay 服务端（Python 标准库，不需要 Node / Rust、不需要构建）：TLS 控制面、组织密钥与 enroll 票据、设备注册与邀请、隧道双向转发，支持 drain 排空升级
+            - 桌面端新增「公网接入 / 公网设备池」：填地址、证书指纹与组织密钥即可把集群扩到跨网段；`astroman://` 加入串粘贴即接入，设备令牌加密保存、重启后自动恢复在线
+            - 运维面板：在线设备 / 隧道 15 分钟趋势、设备 CPU / 内存 / RTT 与详情曲线、任务邀请与隧道双向字节、审计筛选与 JSONL 导出、指标页；服务端新增 `/api/history`、`/api/invites`、`/api/tunnel-stats` 与主机 CPU / 内存 / 网卡速率
 
-            **集群健壮性与统计口径**
-            - 任务正常完成后立即释放监听端口与看门狗：连续跑多个任务端口不再漂移，配对码同步失效
-            - 预检阶段不再被 6s 心跳误判失联（预检最长 10s），慢目标或高延迟代理不会取消整轮任务
-            - 从节点写通道断开立即中止并标记失联，不再出现主节点已断、从节点空跑、报告缺节点
-            - 失联连接 65s 空闲兜底并落库；掉线 / 被拒节点不阻塞准备与并发分配
-            - 准备阶段把池切片、环境包解密与加密移出状态锁，16 节点准备不再卡住采样与心跳
-            - 预检改用真实接口地址（多接口按主机去重），407 / 5xx 判失败；池切片缺失时直接失败，不再静默用本机池
-            - 统计口径：TTFB P95 分母改用真实桶数、时钟丢弃置报告不完整、状态码完整性标记、曲线抽稀步长取整
+            **公网治理**
+            - 目标白名单默认拒绝：公网任务必须先登记域名 / `*.` 后缀 / IP / CIDR / 端口，白名单为空时一律拒绝
+            - 主控仅调度：可关闭本机参与施压，主控只调度与合并，不占并发、不进报告节点
+            - 调度审计与信任 relay：记录任务 / 邀请 / 白名单变更；首次连接固化 relay 证书指纹，变化即拒绝并可重置信任
+            - 任务 journal：异常退出后标记中断，仍可核对已收采样
+            - 15 秒断线宽限与引擎级采样补发：断线期间本机引擎继续运行、采样进 900 秒环形缓冲，重连后按秒去重补发，报告不再缺段
+            - 报告写入 `transport` / `relayId` / `clockQuality`，公网任务标注 relayId；节点调度时间线与「复制诊断」一键导出脱敏诊断包
 
-            **稳定性与数据**
-            - 长任务采样与健康度统计修正：报告不再只覆盖最后 300 秒，采样丢失不再误报
-            - 主从协议升级到 v3，数据库升级到 v25；启动自动迁移，旧报告、旧计划仍可读
-            - `report_errors` 新增 `node` 列，错误 CSV / Excel 导出同步增加施压节点
-            - 主从节点需要同版本，旧从节点会被 v3 主节点拒绝
+            **部署（一条命令）**
+            - `bootstrap-relay.sh` 零参数装完：自动探测公网 IP 作证书 SAN、生成组织密钥与面板令牌、输出完整交付块并签发 24 小时加入串；安全默认不改主机防火墙（显式 `--open-firewall`）
+            - 安装目录统一 `/app/astroman`（数据 `data/`、备份 `backup/`），不再创建 `astroman` 系统用户：服务以执行 `sudo` 的登录用户运行，443 由 systemd 授予 `CAP_NET_BIND_SERVICE`
+            - `relay-ctl info|join|org-key|panel|handoff|backup|restore|upgrade` 覆盖日常运维；`local-sim.sh` 可在 macOS（OrbStack）一键实装演练
+            - 本 Release 附带 relay 最小离线包 `astroman-relay.tar.gz`（含 `relay/` 与安装所需 `deploy/`，另附固定版本与 SHA-256），内网 / 私有仓库可直接下载安装
 
-            **安全与设备发现**
-            - 邀请令牌绑定设备号与来源 IP，发起邀请强制内网 IP；单连接非法消息超限即断开
-            - 停止设备发现时等待监听线程退出，快速开关不再端口占用；过期邀请自动淘汰
-
-            **抓包**
-            - 自动捕获默认关闭，启动应用不再自动接管系统代理；需要时在抓包页手动开启
-            - 抓包域名 / 文件夹默认折叠，减少大量接口时的列表干扰
+            **平台与流水线**
+            - Windows 自动捕获补上 PAC 按域名分流：写当前用户 `AutoConfigURL`、临时关闭 WPAD 与全局代理，停止 / 退出按备份还原
+            - CI 新增 macOS Rust 门禁（clippy + 单测，含 universal sidecar 准备）与 relay 离线包结构校验
+            - 数据库升到 v26（新增集群审计、信任 relay、任务 journal 三表，启动自动创建）；主从协议 v3，主从节点需同版本
 
             ### 历史版本
-            1.1.9 的配置下发、思考时间 / 预热、AI 多接口集群等首发内容与 1.1.8 及更早版本的完整变更见 [CHANGELOG](https://github.com/Wayward-GOU/AstroMan/blob/main/CHANGELOG.md)。
+            1.1.9 的分布式配置下发、错误诊断、思考时间 / 预热与集群健壮性，以及 1.1.8 及更早版本的完整变更见 [CHANGELOG](https://github.com/Wayward-GOU/AstroMan/blob/main/CHANGELOG.md)。
 
             ### 主要功能
             - 项目 / 集合 / 接口管理：cURL、Postman / Apifox、OpenAPI、HAR 导入，项目 JSON / OpenAPI 导出，接口全局搜索
@@ -348,6 +344,28 @@ jobs:
         run: |
           chmod +x scripts/install-macos.sh
           gh release upload "${{ github.ref_name }}" scripts/install-macos.sh --clobber
+
+      # relay 最小离线包：内网 / 私有仓库访问不了 GitHub 时，下载后解压即可安装。
+      # tar 内必须保持 relay/ 与 deploy/ 同级——install-relay.sh 靠 ../relay 找代码。
+      # 同时上传带版本号与固定名两份：固定名给 releases/latest/download/ 链接用。
+      - name: Package relay deploy bundle
+        if: matrix.platform == 'macos-latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node --input-type=commonjs -p 'require("./package.json").version')"
+          versioned="astroman-relay-${version}.tar.gz"
+          COPYFILE_DISABLE=1 tar czf "$versioned" \
+            --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
+            relay deploy/install-relay.sh deploy/astroman-relay.service \
+            deploy/relay-ctl.sh deploy/relay.example.json
+          cp "$versioned" astroman-relay.tar.gz
+          shasum -a 256 "$versioned" > "$versioned.sha256"
+          shasum -a 256 astroman-relay.tar.gz > astroman-relay.tar.gz.sha256
+          ls -lh astroman-relay*.tar.gz
+          gh release upload "${{ github.ref_name }}" \
+            "$versioned" "$versioned.sha256" \
+            astroman-relay.tar.gz astroman-relay.tar.gz.sha256 --clobber
 
       - name: Verify macOS universal binary
         if: matrix.platform == 'macos-latest'

@@ -29,6 +29,7 @@ Windows 下 `cargo check` 若报 `hit restricted ... D:\Software\Rust\cargo\.glo
 - `bundle.windows.webviewInstallMode = embedBootstrapper`：标准安装包约 5MB，缺 WebView2 时安装过程联网补齐；`src-tauri/tauri.offline.conf.json` 覆盖为 `offlineInstaller`，`npm run build:win:offline` 产出约 211MB 的离线包，CI 会重命名为 `AstroMan_<版本>_<arch>-offline-setup.exe` 一并上传
 - 32 位安装包：`rustup target add i686-pc-windows-msvc` 后执行 `npm run build:win32`，产物为 `AstroMan_<版本>_x86-setup.exe`；CI 已加对应矩阵
 - 便携版兜底：CI 每组 Windows 构建后额外把 `astroman.exe` 打成 `AstroMan_<版本>_<arch>-portable.zip` 并上传；个别机器 NSIS 创建快捷方式报 `0xc0000005`（安全软件拦截 shell）时，让用户改用便携版解压运行
+- relay 最小离线包：macOS job 在 `tauri-action` 之后打 `astroman-relay-<版本>.tar.gz` 并复制一份固定名 `astroman-relay.tar.gz`（给 `releases/latest/download/` 用），同时上传两份 `.sha256`。包内必须保持 `relay/` 与 `deploy/` 同级（`install-relay.sh` 靠 `../relay` 找代码），且只带 `install-relay.sh` / `astroman-relay.service` / `relay-ctl.sh` / `relay.example.json` 四项 deploy 文件
 - Cargo `[package] name = "astroman"` / `[lib] name = "astroman_lib"` → 未打包的裸可执行文件是 `target/release/astroman.exe`，与安装包命名一致；改 crate 名必须同步 `main.rs` 的 `astroman_lib::run()`
 - `identifier: "com.astroman.app"` → 决定配置文件目录（`%APPDATA%\com.astroman.app` / `~/Library/Application Support/com.astroman.app`）。旧值 `com.fbinhttp.app`、`com.finkmeter.app` 已迁走，`state.rs` 启动时会把旧目录里的 json 复制过来；数据目录默认 `AstroMan`，数据库 `astroman.db`，会依次从 `FbinHttp\fbinhttp.db` / `FinkMeter\finkmeter.db` 迁移（含 -wal/-shm）；自定义目录里的旧库也会自动改名。再次改动必须同时补迁移，否则数据会"消失"
 - `bundle.icon: ["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]`
@@ -58,6 +59,7 @@ Windows 下 `cargo check` 若报 `hit restricted ... D:\Software\Rust\cargo\.glo
 
 1. 同步版本号：`npm run version:set 1.0.9` 一次写入 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处；脚本**不动** lock 文件——`package-lock.json` 用 `npm install --package-lock-only` 跟上，`Cargo.lock` 跑一次 `cargo check` 会自动同步。`npm run version:check` 必须通过（CI 的 `frontend` job 第一步就是它）
 2. 提交前跑一遍与 CI 同源的门禁：`npm run test`、`npm run ui:check`（硬编码样式 + 24 套主题对比度）、`npm run build`、`cargo fmt --check --all`、`cargo clippy --lib --all-targets -- -D warnings`、`cargo test --lib`；覆盖率由 `src-tauri/tarpaulin.toml` 的 `fail-under`（当前 25%）判定，报告在 `target/coverage/`
+2.1 改了部署（`deploy/`、relay 文档、安装路径 / 运行用户）时，按 skill `astroman-relay-ops` 的「部署相关变更流程」同步脚本、四篇文档、CHANGELOG 与发布说明，并跑一次 `bash deploy/local-sim.sh up` + `curl -ks https://127.0.0.1:9443/healthz` 实装验证
 3. 提交后打 tag：`git tag v1.0.9 && git push origin v1.0.9`，同时把 `.github/workflows/release.yml` 里的 `releaseBody` 更新成本次版本说明（GitHub Release 直接用它）；版本说明追加到 `### 本次更新（x.y.z）` 段落。历史版本不要继续堆在 `releaseBody` 里，只留一行 CHANGELOG 链接
 4. **`releaseBody` 有硬上限，改完必须算长度**：该字段含 `${{ github.ref_name }}`，GitHub 按模板值计长，上限 21000，超了不会给出可读报错，而是把整个 workflow 判为 invalid —— Actions 里工作流名从 `Release` 退化成 `.github/workflows/release.yml`，push 不再产生任何 job（`total_count: 0`）。v1.1.5 踩过一次：累积三个版本说明后 11952 字符 / 22921 字节，加了 9 行就变 24047 字节越界。追加文案前先跑：
 

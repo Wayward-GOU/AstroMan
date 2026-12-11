@@ -6,7 +6,7 @@
 //! 与主节点一致，传输是内网明文 WebSocket + JSON；变量值只在本机解析，
 //! 主节点下发的配置里只有变量名与引用。断线重连、跨网段不在本期。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,9 +27,9 @@ use super::protocol::{
     AbortPayload, ClusterMessage, ClusterSlaveSnapshot, DonePayload, EngineStats, EnvBundle,
     ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload, HelloRejectedPayload,
     HostSample, PingPayload, PongPayload, PoolRefreshRequestPayload, PoolRefreshResultPayload,
-    PreflightPayload, PrepareAckPayload, PreparePayload, SlaveRequestInfo, StartPayload,
-    TimeAckPayload, TimeProbePayload, DEFAULT_PORT, ENV_BUNDLE_VERSION, HEARTBEAT_MISSES,
-    HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
+    PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload, SlaveRequestInfo,
+    StartPayload, TimeAckPayload, TimeProbePayload, DEFAULT_PORT, ENV_BUNDLE_VERSION,
+    HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
 };
 use super::server::local_node_name;
 use crate::commands::stress::{
@@ -44,6 +44,17 @@ use crate::util::now_ms;
 pub const EVENT_SLAVE: &str = "cluster:slave";
 /// 主节点连续无消息的判定阈值：与主节点看从节点一致（2s × 3）
 const MASTER_SILENCE: Duration = Duration::from_secs(HEARTBEAT_SEC * HEARTBEAT_MISSES as u64);
+/// 断线重连窗口：覆盖主控侧默认 15 秒宽限，留一点网络往返余量
+const RESUME_WINDOW: Duration = Duration::from_secs(20);
+/// 重连重试间隔
+const RESUME_RETRY: Duration = Duration::from_millis(800);
+/// 断线期间本地采样缓冲上限（约 15 分钟，1 秒 1 条）
+const SAMPLE_BUS_CAP: usize = 900;
+
+/// 从节点 WebSocket 读半部：初始连接与重连连接类型一致
+type WsRead = futures_util::stream::SplitStream<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+>;
 /// 连接握手与 hello 回执的超时
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -288,7 +299,8 @@ impl SlaveState {
     }
 
     fn snapshot(&self) -> ClusterSlaveSnapshot {
-        let elapsed_sec = if self.status == "running" {
+        // 重连中本机引擎仍在跑，耗时继续走，避免从节点界面看起来卡住
+        let elapsed_sec = if matches!(self.status.as_str(), "running" | "reconnecting") {
             self.start_at_ms
                 .map(|at| (now_ms() - at).max(0) as u64 / 1000)
                 .unwrap_or(self.elapsed_sec)
@@ -464,10 +476,12 @@ impl PoolRefreshRelay for WsPoolRefreshRelay {
     }
 }
 
-/// 从节点会话管理器：同一进程只允许一个从节点会话
-#[derive(Default)]
+/// 从节点会话管理器：同一进程只允许一个从节点会话。
+///
+/// `Arc` 让 relay agent 隧道任务在结束时能主动断开本机从节点会话。
+#[derive(Clone, Default)]
 pub struct ClusterSlave {
-    inner: Mutex<Option<RunningSlave>>,
+    inner: Arc<Mutex<Option<RunningSlave>>>,
 }
 
 impl ClusterSlave {
@@ -752,6 +766,9 @@ async fn run_slave(
         pool_crypto: true,
         clock_recheck: true,
         url_stats: true,
+        // 首次接入没有重连令牌；断线后由重连流程带上
+        resume_token: String::new(),
+        last_elapsed_sec: 0,
     }));
 
     let mut prepared: Option<PreparedStress> = None;
@@ -759,6 +776,8 @@ async fn run_slave(
     let mut watch: Option<Arc<AtomicBool>> = None;
     let mut greeted = false;
     let mut last_rx = Instant::now();
+    // 公网任务的重连令牌：HelloAck 下发，断线重连时原样带回
+    let mut resume_token = String::new();
     // 主节点是否支持统一刷新 token：旧主节点为 false，退回本地单飞
     let mut relay_supported = false;
     let mut relay_handle: Option<Arc<WsPoolRefreshRelay>> = None;
@@ -854,6 +873,7 @@ async fn run_slave(
                         job_id,
                         public_key,
                         pool_refresh_relay,
+                        resume_token: ack_token,
                         ..
                     }) => {
                         if version != PROTOCOL_VERSION {
@@ -869,6 +889,9 @@ async fn run_slave(
                         }
                         greeted = true;
                         relay_supported = pool_refresh_relay;
+                        if let Some(token) = ack_token.filter(|value| !value.is_empty()) {
+                            resume_token = token;
+                        }
                         if let Some(raw) = public_key {
                             match super::env_bundle::decode_public(&raw) {
                                 Ok(key) => master_public = Some(key),
@@ -1119,20 +1142,42 @@ async fn run_slave(
                             guard.clock_offset_ms = offset_ms;
                         }
                         emit_state(app.as_ref(), &state);
-                        let end = run_session(
-                            app.as_ref(),
-                            &tx,
-                            &state,
-                            &abort,
-                            &notify,
-                            &mut read,
-                            relay_handle.clone(),
-                            item,
-                            job,
-                            run_watch,
-                            local_at_ms,
-                        )
-                        .await;
+                        // 公网任务走可重连版本：断线期间引擎继续跑，采样进本地缓冲后补发；
+                        // 局域网/旧主节点仍走原实现，断线即失联
+                        let end = if resume_token.is_empty() {
+                            run_session(
+                                app.as_ref(),
+                                &tx,
+                                &state,
+                                &abort,
+                                &notify,
+                                &mut read,
+                                relay_handle.clone(),
+                                item,
+                                job,
+                                run_watch,
+                                local_at_ms,
+                            )
+                            .await
+                        } else {
+                            run_session_resumable(
+                                app.as_ref(),
+                                &master,
+                                &node_name,
+                                &resume_token,
+                                &tx,
+                                &state,
+                                &abort,
+                                &notify,
+                                &mut read,
+                                relay_handle.clone(),
+                                item,
+                                job,
+                                run_watch,
+                                local_at_ms,
+                            )
+                            .await
+                        };
                         match end {
                             RunEnd::Done => set_status(&state, "done", None),
                             RunEnd::Aborted(reason) => set_status(&state, "left", Some(reason)),
@@ -1721,6 +1766,563 @@ where
         state.lock().qps = 0.0;
     }
     end
+}
+
+/* ---------- 公网断线续传 ---------- */
+
+/// 断线期间的本地采样缓冲：连接恢复后按顺序补发，主节点按 elapsed 去重
+///
+/// 缓冲只保留最近 `SAMPLE_BUS_CAP` 秒，且不随发送删除：重连时按主节点回报的
+/// `from_elapsed_sec` 裁掉已确认的秒数，其余重新补发一遍（重复由主节点丢弃），
+/// 这样即使断线瞬间有采样已写进内核缓冲但没送达，也能在重连后补齐。
+#[derive(Default)]
+struct SampleBus {
+    queue: VecDeque<SamplePayload>,
+    last_elapsed: u64,
+    /// 下一个待发秒：已发出的秒都小于它，用于判断补发是否结束、统计真正丢弃的采样
+    next_elapsed: u64,
+    dropped: u64,
+}
+
+struct ResumedConn {
+    read: WsRead,
+    tx: mpsc::Sender<ClusterMessage>,
+    from_elapsed: u64,
+}
+
+enum ReconnectEnd {
+    Connected(ResumedConn),
+    EngineDone(Option<Box<EngineOutcome>>),
+    Failed(String),
+}
+
+enum ConnEnd {
+    Disconnected(String),
+    Aborted(String),
+    Lost(String),
+    EngineDone(Box<EngineOutcome>),
+}
+
+fn push_buffered_sample(bus: &Arc<Mutex<SampleBus>>, notify: &Arc<Notify>, sample: SamplePayload) {
+    let mut guard = bus.lock();
+    if sample.elapsed_sec > guard.last_elapsed {
+        guard.last_elapsed = sample.elapsed_sec;
+    }
+    if guard.queue.len() >= SAMPLE_BUS_CAP {
+        if let Some(old) = guard.queue.pop_front() {
+            // 只有还没发出去就被挤掉，才算真正丢了一份采样
+            if old.elapsed_sec >= guard.next_elapsed {
+                guard.dropped = guard.dropped.saturating_add(1);
+            }
+        }
+    }
+    guard.queue.push_back(sample);
+    drop(guard);
+    notify.notify_one();
+}
+
+/// 把本地缓冲按顺序喂给当前连接；发送失败时缓冲不动，重连后从缺口继续补发
+///
+/// `next_elapsed` 是本次连接要补发的第一秒：首次连接从 0 开始，
+/// 重连时由主节点回报的 `from_elapsed_sec + 1` 决定。
+fn spawn_sample_forwarder(
+    bus: Arc<Mutex<SampleBus>>,
+    notify: Arc<Notify>,
+    tx: mpsc::Sender<ClusterMessage>,
+    next_elapsed: u64,
+) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        let mut cursor = next_elapsed;
+        loop {
+            let pending: Vec<SamplePayload> = {
+                let guard = bus.lock();
+                guard
+                    .queue
+                    .iter()
+                    .filter(|sample| sample.elapsed_sec >= cursor)
+                    .cloned()
+                    .collect()
+            };
+            if pending.is_empty() {
+                notify.notified().await;
+                continue;
+            }
+            for sample in pending {
+                let next = sample.elapsed_sec.saturating_add(1);
+                if tx.send(ClusterMessage::Sample(sample)).await.is_err() {
+                    return;
+                }
+                cursor = next;
+                let mut guard = bus.lock();
+                if next > guard.next_elapsed {
+                    guard.next_elapsed = next;
+                }
+            }
+        }
+    })
+}
+
+/// 一次连接上的消息循环：引擎结束或连接断开时返回，由调用方决定是否重连
+async fn run_connection(
+    read: &mut WsRead,
+    tx: &mpsc::Sender<ClusterMessage>,
+    state: &Arc<Mutex<SlaveState>>,
+    notify: &Notify,
+    relay: &Option<Arc<WsPoolRefreshRelay>>,
+    engine: &mut tauri::async_runtime::JoinHandle<EngineOutcome>,
+) -> ConnEnd {
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await;
+    let mut last_rx = Instant::now();
+    loop {
+        tokio::select! {
+            outcome = &mut *engine => {
+                return match outcome {
+                    Ok(outcome) => ConnEnd::EngineDone(Box::new(outcome)),
+                    Err(error) => ConnEnd::Lost(format!("本机引擎异常：{error}")),
+                };
+            }
+            _ = notify.notified() => {
+                return ConnEnd::Aborted("已断开与主节点的会话".to_string());
+            }
+            _ = ticker.tick() => {
+                if last_rx.elapsed() >= MASTER_SILENCE {
+                    return ConnEnd::Disconnected("与主节点失联超过 6 秒".to_string());
+                }
+            }
+            frame = read.next() => {
+                let Some(frame) = frame else {
+                    return ConnEnd::Disconnected("主节点关闭了连接".to_string());
+                };
+                last_rx = Instant::now();
+                match frame {
+                    Ok(Message::Text(text)) => {
+                        let Ok(message) = serde_json::from_str::<ClusterMessage>(&text) else {
+                            continue;
+                        };
+                        match message {
+                            ClusterMessage::Ping(PingPayload { at_ms, .. }) => {
+                                let stats = state.lock().engine_stats.clone();
+                                let _ = tx.try_send(ClusterMessage::Pong(PongPayload {
+                                    at_ms,
+                                    stats,
+                                }));
+                            }
+                            ClusterMessage::TimeProbe(TimeProbePayload { seq, t0 }) => {
+                                let _ = tx.try_send(ClusterMessage::TimeAck(TimeAckPayload {
+                                    seq,
+                                    t0,
+                                    t1: now_ms(),
+                                }));
+                            }
+                            ClusterMessage::Abort(AbortPayload { reason }) => {
+                                let detail = reason
+                                    .filter(|text| !text.trim().is_empty())
+                                    .unwrap_or_else(|| "主节点中止了任务".to_string());
+                                return ConnEnd::Aborted(detail);
+                            }
+                            ClusterMessage::Error(ErrorPayload { message }) => {
+                                return ConnEnd::Lost(format!("主节点报错：{message}"));
+                            }
+                            ClusterMessage::PoolRefreshResult(payload) => {
+                                if let Some(relay) = relay {
+                                    relay.complete(payload);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(Message::Close(_)) => {
+                        return ConnEnd::Disconnected("主节点关闭了连接".to_string());
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        return ConnEnd::Disconnected(format!("读取主节点消息失败：{error}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 重连：反复尝试建立新连接并发送 hello(resumeToken)，直到超时或引擎结束
+#[allow(clippy::too_many_arguments)]
+async fn connect_resumed(
+    master: &MasterAddr,
+    node_name: &str,
+    resume_token: &str,
+    last_elapsed: u64,
+    deadline: Instant,
+    state: &Arc<Mutex<SlaveState>>,
+    abort: &Arc<AtomicBool>,
+    notify: &Notify,
+    finished: &Arc<AtomicBool>,
+    engine: &mut tauri::async_runtime::JoinHandle<EngineOutcome>,
+) -> ReconnectEnd {
+    let mut last_error = "重连未开始".to_string();
+    while Instant::now() < deadline {
+        if abort.load(Ordering::SeqCst) {
+            return ReconnectEnd::Failed("已中止".to_string());
+        }
+        if finished.load(Ordering::SeqCst) {
+            return ReconnectEnd::EngineDone((&mut *engine).await.ok().map(Box::new));
+        }
+        match try_resume_once(master, node_name, resume_token, last_elapsed, state).await {
+            Ok(conn) => return ReconnectEnd::Connected(conn),
+            Err(error) => last_error = error,
+        }
+        tokio::select! {
+            _ = notify.notified() => {
+                abort.store(true, Ordering::SeqCst);
+                return ReconnectEnd::Failed("已断开与主节点的会话".to_string());
+            }
+            _ = tokio::time::sleep(RESUME_RETRY) => {}
+        }
+    }
+    ReconnectEnd::Failed(last_error)
+}
+
+async fn try_resume_once(
+    master: &MasterAddr,
+    node_name: &str,
+    resume_token: &str,
+    last_elapsed: u64,
+    state: &Arc<Mutex<SlaveState>>,
+) -> Result<ResumedConn, String> {
+    let mut config = WebSocketConfig::default();
+    config.max_message_size = Some(MAX_PREPARE_BYTES);
+    config.max_frame_size = Some(MAX_PREPARE_BYTES);
+    let ws = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_with_config(master.ws_url.as_str(), Some(config), false),
+    )
+    .await
+    .map_err(|_| "重连主节点超时".to_string())?
+    .map_err(|error| format!("重连主节点失败：{error}"))?
+    .0;
+    let (mut sink, mut read) = ws.split();
+    let (tx, mut rx) = mpsc::channel::<ClusterMessage>(SLAVE_QUEUE);
+    tauri::async_runtime::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            let text = match serde_json::to_string(&message) {
+                Ok(text) => text,
+                Err(_) => continue,
+            };
+            if sink.send(Message::Text(text.into())).await.is_err() || sink.flush().await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    let _ = tx.try_send(ClusterMessage::Hello(HelloPayload {
+        version: PROTOCOL_VERSION,
+        pair_code: String::new(),
+        node_name: node_name.to_string(),
+        join_mode: Some("request".to_string()),
+        invite_token: None,
+        device_id: Some(node_name.to_string()),
+        capacity_concurrent: None,
+        node_capacity: None,
+        public_key: None,
+        pool_columns: true,
+        pool_crypto: true,
+        clock_recheck: true,
+        url_stats: true,
+        resume_token: resume_token.to_string(),
+        last_elapsed_sec: last_elapsed,
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("重连后等待主节点回执超时".to_string());
+        }
+        let frame = tokio::time::timeout(remaining, read.next())
+            .await
+            .map_err(|_| "重连后等待主节点回执超时".to_string())?;
+        let Some(frame) = frame else {
+            return Err("重连后主节点立即关闭了连接".to_string());
+        };
+        let text = match frame {
+            Ok(Message::Text(text)) => text,
+            Ok(Message::Close(_)) => return Err("重连后主节点关闭了连接".to_string()),
+            Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => continue,
+            Ok(Message::Binary(_)) => return Err("主节点返回了二进制帧".to_string()),
+            Err(error) => return Err(format!("重连读取失败：{error}")),
+        };
+        let message: ClusterMessage = match serde_json::from_str(&text) {
+            Ok(message) => message,
+            Err(_) => continue,
+        };
+        match message {
+            ClusterMessage::HelloAck(HelloAckPayload {
+                version,
+                from_elapsed_sec,
+                node_id,
+                job_id,
+                ..
+            }) => {
+                if version != PROTOCOL_VERSION {
+                    return Err(format!(
+                        "协议版本不一致：主节点 v{version}，本机 v{PROTOCOL_VERSION}"
+                    ));
+                }
+                {
+                    let mut guard = state.lock();
+                    guard.node_id = Some(node_id);
+                    guard.master_job_id = Some(job_id);
+                }
+                return Ok(ResumedConn {
+                    read,
+                    tx: tx.clone(),
+                    from_elapsed: from_elapsed_sec,
+                });
+            }
+            ClusterMessage::HelloRejected(HelloRejectedPayload { reason }) => return Err(reason),
+            ClusterMessage::Error(ErrorPayload { message }) => return Err(message),
+            ClusterMessage::Ping(PingPayload { at_ms, .. }) => {
+                let stats = state.lock().engine_stats.clone();
+                let _ = tx.try_send(ClusterMessage::Pong(PongPayload { at_ms, stats }));
+            }
+            ClusterMessage::TimeProbe(TimeProbePayload { seq, t0 }) => {
+                let _ = tx.try_send(ClusterMessage::TimeAck(TimeAckPayload {
+                    seq,
+                    t0,
+                    t1: now_ms(),
+                }));
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn stop_engine(engine: &mut tauri::async_runtime::JoinHandle<EngineOutcome>) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), &mut *engine).await;
+}
+
+/// 引擎正常结束：把 done 发回当前连接，返回 Done
+async fn finish_run(
+    app: &dyn ClusterApp,
+    state: &Arc<Mutex<SlaveState>>,
+    bus: &Arc<Mutex<SampleBus>>,
+    tx: mpsc::Sender<ClusterMessage>,
+    job_id: u64,
+    outcome: EngineOutcome,
+) -> RunEnd {
+    // 先等缓冲里的采样发完，再发 done；否则最后几秒会被 done 之后的消息挤到合并之后
+    for _ in 0..100 {
+        let caught_up = {
+            let guard = bus.lock();
+            guard.queue.is_empty() || guard.next_elapsed > guard.last_elapsed
+        };
+        if caught_up {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let elapsed_sec = outcome
+        .report
+        .end_time
+        .unwrap_or(0)
+        .saturating_sub(outcome.report.start_time.unwrap_or(0)) as u64
+        / 1000;
+    let offset_ms = state.lock().clock_offset_ms;
+    {
+        let mut guard = state.lock();
+        guard.elapsed_sec = elapsed_sec;
+        guard.qps = 0.0;
+    }
+    let mut payload = done_payload(&outcome, offset_ms);
+    let bus_dropped = bus.lock().dropped;
+    payload.dropped_samples = payload.dropped_samples.saturating_add(bus_dropped);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(10),
+        tx.send(ClusterMessage::Done(payload)),
+    )
+    .await;
+    finish_local(app, job_id);
+    RunEnd::Done
+}
+
+/// 公网可重连会话：引擎独立运行，断线时采样进本地缓冲，重连后按 elapsed 补发
+#[allow(clippy::too_many_arguments)]
+async fn run_session_resumable(
+    app: &dyn ClusterApp,
+    master: &MasterAddr,
+    node_name: &str,
+    resume_token: &str,
+    tx: &mpsc::Sender<ClusterMessage>,
+    state: &Arc<Mutex<SlaveState>>,
+    abort: &Arc<AtomicBool>,
+    notify: &Notify,
+    read: &mut WsRead,
+    relay: Option<Arc<WsPoolRefreshRelay>>,
+    prepared: PreparedStress,
+    job_id: u64,
+    watch: Arc<AtomicBool>,
+    at_ms: i64,
+) -> RunEnd {
+    let bus = Arc::new(Mutex::new(SampleBus::default()));
+    let sample_notify = Arc::new(Notify::new());
+    let sink: EngineSampleSink = {
+        let state = state.clone();
+        let bus = bus.clone();
+        let sample_notify = sample_notify.clone();
+        let sampler = Arc::new(Mutex::new(HostSampler::new()));
+        Arc::new(move |mut sample| {
+            // 每秒采样顺手带上本机资源：主节点可直接展示，不必额外开通道
+            let host = sampler.lock().sample();
+            sample.host = Some(host.clone());
+            {
+                let mut guard = state.lock();
+                guard.qps = sample.qps;
+                guard.peak_host.absorb(&host);
+                if sample.qps > guard.peak_qps {
+                    guard.peak_qps = sample.qps;
+                }
+                let stats = guard.engine_stats.get_or_insert_with(EngineStats::default);
+                stats.elapsed_sec = sample.elapsed_sec;
+                stats.concurrent = sample.concurrent;
+                stats.qps = sample.qps;
+                stats.total = stats
+                    .total
+                    .saturating_add(sample.success_count)
+                    .saturating_add(sample.error_count);
+                stats.success = stats.success.saturating_add(sample.success_count);
+                stats.errors = stats.errors.saturating_add(sample.error_count);
+                stats.bytes = stats.bytes.saturating_add(sample.bytes);
+                stats.error_types = sample.error_types.clone();
+                sample.error_types.clear();
+            }
+            push_buffered_sample(&bus, &sample_notify, sample);
+        })
+    };
+    let mut current_tx = tx.clone();
+    let mut forwarder =
+        spawn_sample_forwarder(bus.clone(), sample_notify.clone(), current_tx.clone(), 0);
+    // tauri 的 JoinHandle 没有 is_finished：用独立标志标记引擎是否已结束
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_task = finished.clone();
+    let engine_watch = watch.clone();
+    let mut engine = tauri::async_runtime::spawn(async move {
+        let outcome = run_engine(
+            prepared,
+            job_id,
+            None,
+            Some(&engine_watch),
+            EngineOptions {
+                start_at_ms: Some(at_ms),
+                sink: Some(sink),
+            },
+        )
+        .await;
+        finished_task.store(true, Ordering::SeqCst);
+        outcome
+    });
+
+    loop {
+        match run_connection(read, &current_tx, state, notify, &relay, &mut engine).await {
+            ConnEnd::EngineDone(outcome) => {
+                let end = finish_run(app, state, &bus, current_tx.clone(), job_id, *outcome).await;
+                forwarder.abort();
+                return end;
+            }
+            ConnEnd::Aborted(reason) => {
+                abort.store(true, Ordering::SeqCst);
+                watch.store(true, Ordering::SeqCst);
+                stop_engine(&mut engine).await;
+                forwarder.abort();
+                finish_local(app, job_id);
+                return RunEnd::Aborted(reason);
+            }
+            ConnEnd::Lost(reason) => {
+                abort.store(true, Ordering::SeqCst);
+                watch.store(true, Ordering::SeqCst);
+                stop_engine(&mut engine).await;
+                forwarder.abort();
+                finish_local(app, job_id);
+                return RunEnd::Lost(reason);
+            }
+            ConnEnd::Disconnected(reason) => {
+                {
+                    let mut guard = state.lock();
+                    guard.status = "reconnecting".to_string();
+                    guard.error = Some(format!("{reason}，正在重连"));
+                }
+                emit_state(app, state);
+                let last_elapsed = bus.lock().last_elapsed;
+                let deadline = Instant::now() + RESUME_WINDOW;
+                match connect_resumed(
+                    master,
+                    node_name,
+                    resume_token,
+                    last_elapsed,
+                    deadline,
+                    state,
+                    abort,
+                    notify,
+                    &finished,
+                    &mut engine,
+                )
+                .await
+                {
+                    ReconnectEnd::Connected(conn) => {
+                        let from_elapsed = conn.from_elapsed;
+                        forwarder.abort();
+                        current_tx = conn.tx.clone();
+                        // 主节点已经有的秒数不必再发：裁掉后从缺口继续补发
+                        {
+                            let mut guard = bus.lock();
+                            while guard
+                                .queue
+                                .front()
+                                .map(|item| item.elapsed_sec <= from_elapsed)
+                                .unwrap_or(false)
+                            {
+                                guard.queue.pop_front();
+                            }
+                            guard.next_elapsed = from_elapsed.saturating_add(1);
+                        }
+                        forwarder = spawn_sample_forwarder(
+                            bus.clone(),
+                            sample_notify.clone(),
+                            current_tx.clone(),
+                            from_elapsed.saturating_add(1),
+                        );
+                        *read = conn.read;
+                        {
+                            let mut guard = state.lock();
+                            guard.status = "running".to_string();
+                            guard.error = None;
+                        }
+                        emit_state(app, state);
+                    }
+                    ReconnectEnd::EngineDone(outcome) => {
+                        // 重连窗口内引擎结束：已无可用连接，结果无法回传
+                        if let Some(outcome) = outcome {
+                            log::warn!(
+                                "重连窗口内任务结束，结果未能回传：total={}",
+                                outcome.report.total_requests
+                            );
+                        }
+                        forwarder.abort();
+                        finish_local(app, job_id);
+                        return RunEnd::Lost("重连窗口内任务结束，结果未能回传".to_string());
+                    }
+                    ReconnectEnd::Failed(error) => {
+                        // 重连窗口用完：先停本机引擎，避免游离任务继续施压
+                        abort.store(true, Ordering::SeqCst);
+                        watch.store(true, Ordering::SeqCst);
+                        stop_engine(&mut engine).await;
+                        forwarder.abort();
+                        finish_local(app, job_id);
+                        return RunEnd::Lost(format!("{reason}；重连失败：{error}"));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// 从引擎结果生成 `done`：合并只认原始计数与毫秒桶

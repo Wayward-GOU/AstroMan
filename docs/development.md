@@ -274,3 +274,5 @@ npm run tauri build
 - 记事本的提醒语义集中在 `src-tauri/src/notes/reminder.rs` 与 `notes/mod.rs`：先写库推进时间、再 `emit("notes:reminder")`；「稍后」必须改 `snooze_until` 并清 `notified_at`，不能只改前端展示；附件按 sha256 去重存 BLOB
 - 压测报告 QPS 指标组的唯一入口是 `src/utils/reportAnalytics.ts` 的 `qpsOverview()`，详情页与 HTML / Excel 导出都调它，不要在模板或导出函数里另算
 - 视觉改动不要只看代码：起 `vite preview` + 无头 Chrome 截图核对，或 `npm run tauri dev` 实机确认；`prefers-reduced-motion` 下的静止态要一起验
+- 变更记录：用户可见的变化写进 `CHANGELOG.md`，同时对应当前版本的 `docs/release-vX.Y.Z.md`；表格里「修复了什么现象」要写成用户能观察到的行为，不要只写内部函数名
+- 部署相关变更（`deploy/`、安装路径、运行用户、relay 凭证交付）按 `skill/astroman-relay-ops` 的「部署相关变更流程」执行：脚本 → 四篇文档 → CHANGELOG / 发布说明 → `bash deploy/local-sim.sh up` 实装验证；现行口径是 `/app/astroman` + 登录用户，不新建系统用户

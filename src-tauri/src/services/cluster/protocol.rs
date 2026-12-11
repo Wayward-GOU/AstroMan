@@ -218,6 +218,12 @@ pub struct HelloPayload {
     /// 是否支持在 done 中上报按 URL 聚合统计；旧节点缺省 false
     #[serde(default)]
     pub url_stats: bool,
+    /// 断线重连令牌：运行期断线后重连时携带，主节点据此复用原节点记录
+    #[serde(default)]
+    pub resume_token: String,
+    /// 断线前已发出的最大采样秒：重连后主节点据此去重并补发缺口
+    #[serde(default)]
+    pub last_elapsed_sec: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +243,12 @@ pub struct HelloAckPayload {
     /// 主节点是否支持池自定义列（v20）；旧主节点缺省 false
     #[serde(default)]
     pub pool_columns: bool,
+    /// 会话重连令牌：从节点保存后，断线重连时原样带回
+    #[serde(default)]
+    pub resume_token: Option<String>,
+    /// 重连场景：主节点已收到的最大采样秒，从节点从这里继续补发
+    #[serde(default)]
+    pub from_elapsed_sec: u64,
 }
 
 /// 节点能力：用于分配阶段按算力加权
@@ -769,6 +781,28 @@ pub struct ClusterNodeInfo {
     /// 本次下发给该节点的池切片序列化字节数（prepare 后才有）
     #[serde(default)]
     pub pool_slice_bytes: Option<u64>,
+    /// 调度时间线：进入配对、准备、开跑、结束、失联等关键节点事件
+    #[serde(default)]
+    pub events: Vec<NodeEvent>,
+    /// 宽限截止时刻（毫秒）：reconnecting 期间有效，超时转失联
+    #[serde(default)]
+    pub reconnect_until: Option<i64>,
+    /// 本任务重连成功次数
+    #[serde(default)]
+    pub resume_count: u32,
+}
+
+/// 节点调度时间线上的一个事件
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeEvent {
+    /// 事件时刻（主节点时钟毫秒）
+    pub at: i64,
+    /// joined / preparing / ready / running / firstSample / done / lost / left / rejected / error
+    pub kind: String,
+    /// 附加说明（错误原因、失联原因等）
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 /// 数据池体量预估：创建任务时按池条目算一次，供下发前提示
@@ -857,6 +891,12 @@ pub struct ClusterMasterSnapshot {
     /// 本任务发出的设备邀请（等待对方确认 / 已接受 / 已过期）
     #[serde(default)]
     pub invites: Vec<super::presence::MasterInvite>,
+    /// 经公网 relay 中转时的 relay 标识；局域网任务为空
+    #[serde(default)]
+    pub relay_id: Option<String>,
+    /// 主节点是否参与施压（false = 仅调度）
+    #[serde(default)]
+    pub master_participates: bool,
     pub created_at: i64,
 }
 
@@ -967,6 +1007,15 @@ pub struct ClusterReportMeta {
     pub started_at: i64,
     pub finished_at: i64,
     pub dropped_samples: u64,
+    /// 传输方式：lan / relay；旧报告缺省为空
+    #[serde(default)]
+    pub transport: Option<String>,
+    /// 经公网 relay 中转时的 relay 标识，局域网任务为空
+    #[serde(default)]
+    pub relay_id: Option<String>,
+    /// 时钟质量：good / warn / poor / unknown
+    #[serde(default)]
+    pub clock_quality: Option<String>,
     pub nodes: Vec<ClusterReportNode>,
     /// 峰值指标专题：合并曲线上的峰值、出现时刻与平台期
     #[serde(default)]

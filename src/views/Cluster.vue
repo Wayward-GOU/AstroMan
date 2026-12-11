@@ -6,6 +6,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { ThunderboltOutlined } from '@ant-design/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import LineChart from '@/components/LineChart.vue'
+import RelayAgent from '@/components/cluster/RelayAgent.vue'
+import RelayPool from '@/components/cluster/RelayPool.vue'
 import { useProjectStore } from '@/stores/project'
 import * as api from '@/api'
 import { copyToClipboard } from '@/utils/clipboard'
@@ -80,6 +82,8 @@ const totalConcurrent = ref(20)
 const port = ref(17801)
 const pairTtlMin = ref(5)
 const masterName = ref('')
+/** 主控是否参与施压：关闭后只调度，不占并发也不进报告节点 */
+const masterParticipates = ref(true)
 const creating = ref(false)
 
 /** 计划保存的 settings 快照，字段与 StressTest.vue 的 settings 一致 */
@@ -521,7 +525,7 @@ const slave = ref<ClusterSlaveSnapshot | null>(null)
 const slaveBusy = ref(false)
 const slaveForm = reactive({ masterAddr: '', pairCode: '', nodeName: '' })
 
-const SLAVE_ACTIVE_STATUS = ['connecting', 'preparing', 'ready', 'running']
+const SLAVE_ACTIVE_STATUS = ['connecting', 'preparing', 'ready', 'running', 'reconnecting']
 
 const slaveStatus = computed(() => slave.value?.status ?? 'idle')
 
@@ -536,6 +540,7 @@ const slaveStatusText = computed(
         preparing: '接收配置',
         ready: '已就绪',
         running: '施压中',
+        reconnecting: '重连中',
         done: '已完成',
         lost: '已失联',
         left: '已断开',
@@ -554,6 +559,8 @@ const slaveTone = computed<Tone>(() => {
       return 'ok'
     case 'running':
       return 'live'
+    case 'reconnecting':
+      return 'warn'
     case 'rejected':
     case 'lost':
       return 'bad'
@@ -900,6 +907,7 @@ async function createSession() {
       port: numberOr(port.value, protocol.value?.defaultPort ?? 17801),
       pairCodeTtlSec: pairTtlSeconds.value,
       masterName: masterName.value.trim() || null,
+      masterParticipates: masterParticipates.value,
     })
     applySession(snapshot)
     message.success('任务已创建，把配对码发给从节点')
@@ -1251,6 +1259,7 @@ const NODE_STATUS_TEXT: Record<string, string> = {
   lost: '失联',
   left: '已离开',
   rejected: '拒绝',
+  reconnecting: '重连中',
 }
 
 const NODE_STATUS_TONE: Record<string, Tone> = {
@@ -1265,6 +1274,7 @@ const NODE_STATUS_TONE: Record<string, Tone> = {
   lost: 'bad',
   left: 'idle',
   rejected: 'bad',
+  reconnecting: 'warn' as Tone,
 }
 
 function nodeStatusText(status: string): string {
@@ -1273,6 +1283,13 @@ function nodeStatusText(status: string): string {
 
 function nodeStatusTone(status: string): Tone {
   return NODE_STATUS_TONE[status] ?? 'idle'
+}
+
+/** 公网断线宽限倒计时：只在 reconnecting 状态下展示 */
+function reconnectText(node: ClusterNodeInfo): string {
+  if (!node.reconnectUntil) return '等待设备重连'
+  const seconds = Math.max(0, Math.round((node.reconnectUntil - Date.now()) / 1000))
+  return `剩余 ${seconds} 秒宽限，超时判失联`
 }
 
 const HEALTH_TEXT: Record<string, string> = {
@@ -1483,6 +1500,80 @@ async function copyPairInfo() {
     message.success('配对信息已复制')
   } catch {
     message.warning('复制失败，请手动选择地址与配对码')
+  }
+}
+
+/* ---------- 调度时间线与诊断 ---------- */
+
+const timelineOpen = ref(false)
+const diagBusy = ref(false)
+
+interface TimelineRow {
+  at: number
+  kind: string
+  detail?: string | null
+  node: string
+  role: string
+}
+
+/** 把各节点的调度事件合并成一条按时间排序的时间线 */
+const timelineRows = computed<TimelineRow[]>(() => {
+  const current = session.value
+  if (!current) return []
+  return current.nodes
+    .flatMap((node) =>
+      (node.events ?? []).map((event) => ({
+        at: event.at,
+        kind: event.kind,
+        detail: event.detail ?? null,
+        node: node.name,
+        role: node.role,
+      })),
+    )
+    .sort((a, b) => a.at - b.at)
+})
+
+const EVENT_TEXT: Record<string, string> = {
+  joined: '接入',
+  preparing: '下发配置',
+  preflight: '目标预检',
+  ready: '就绪',
+  running: '开跑',
+  firstSample: '首条采样',
+  done: '结束',
+  lost: '失联',
+  left: '中止',
+  rejected: '拒绝',
+}
+
+function eventText(kind: string): string {
+  return EVENT_TEXT[kind] ?? kind
+}
+
+function eventTone(kind: string): string {
+  if (kind === 'lost' || kind === 'rejected') return 'bad'
+  if (kind === 'left') return 'warn'
+  if (kind === 'running' || kind === 'firstSample' || kind === 'done') return 'ok'
+  return ''
+}
+
+function eventTime(at: number): string {
+  return new Date(at).toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+/** 一键诊断：脱敏 JSON 直接贴给排障人员，不用再翻日志 */
+async function copyDiagnostics() {
+  const current = session.value
+  if (!current) return
+  diagBusy.value = true
+  try {
+    const payload = await api.clusterDiagnostics(current.jobId)
+    await copyToClipboard(JSON.stringify(payload, null, 2))
+    message.success('诊断包已复制，可直接粘贴给排障人员')
+  } catch (error) {
+    message.error(String(error))
+  } finally {
+    diagBusy.value = false
   }
 }
 
@@ -2024,13 +2115,29 @@ onBeforeUnmount(() => {
                     </a-form-item>
                   </a-col>
                 </a-row>
+                <a-row :gutter="12">
+                  <a-col :xs="24" :md="12">
+                    <a-form-item label="本机参与施压">
+                      <div class="master-participate">
+                        <a-switch
+                          v-model:checked="masterParticipates"
+                          checked-children="参与"
+                          un-checked-children="仅调度"
+                        />
+                        <span class="hint">
+                          关闭后主控只负责调度与合并，不占并发、不进报告节点；适合主控访问不到压测目标时。
+                        </span>
+                      </div>
+                    </a-form-item>
+                  </a-col>
+                </a-row>
 
                 <a-button type="primary" :loading="creating" :disabled="!canCreate" @click="createSession">
                   <ThunderboltOutlined />
                   创建任务并生成配对码
                 </a-button>
                 <p class="hint">
-                  总并发按节点权重拆分，主节点同样作为施压节点参与；分布式任务按固定并发执行。
+                  总并发按节点权重拆分；默认主节点也参与施压，可在上方关闭，改为仅调度。
                 </p>
               </a-form>
               </div>
@@ -2092,8 +2199,16 @@ onBeforeUnmount(() => {
                 <h3>{{ session.name }}</h3>
                 <span class="st-pill" :class="masterTone">{{ masterStatusText }}</span>
                 <span v-if="session.incomplete" class="st-pill warn">结果不完整</span>
+                <span v-if="session.relayId" class="st-pill" :title="`经公网 relay 中转：${session.relayId}`">
+                  公网 · {{ session.relayId }}
+                </span>
+                <span v-if="!session.masterParticipates" class="st-pill" title="主控只调度与合并，不参与施压">
+                  仅调度
+                </span>
               </div>
               <a-space size="small" wrap>
+                <a-button size="small" @click="timelineOpen = true">时间线</a-button>
+                <a-button size="small" :loading="diagBusy" @click="copyDiagnostics">复制诊断</a-button>
                 <a-button size="small" :loading="auditLoading" @click="openVarAudit">
                   变量体检
                 </a-button>
@@ -2448,6 +2563,10 @@ onBeforeUnmount(() => {
                   </div>
                 </header>
 
+                <div v-if="record.status === 'reconnecting'" class="node-error nc-reconnect">
+                  {{ reconnectText(record) }}
+                </div>
+
                 <div class="nc-specs">
                   <div class="nc-spec">
                     <span class="k">CPU</span>
@@ -2637,7 +2756,10 @@ onBeforeUnmount(() => {
                     <i class="pill-dot" />
                     {{ nodeStatusText(record.status) }}
                   </span>
-                  <div v-if="record.error" class="node-error">{{ record.error }}</div>
+                  <div v-if="record.status === 'reconnecting'" class="node-error">
+                    {{ reconnectText(record) }}
+                  </div>
+                  <div v-else-if="record.error" class="node-error">{{ record.error }}</div>
                 </template>
                 <template v-else-if="column.key === 'weight'">
                   <a-input-number
@@ -3007,6 +3129,12 @@ onBeforeUnmount(() => {
         </section>
       </a-tab-pane>
 
+      <a-tab-pane key="relay" tab="公网设备池" force-render>
+        <RelayPool />
+      </a-tab-pane>
+      <a-tab-pane key="relay-agent" tab="公网接入" force-render>
+        <RelayAgent />
+      </a-tab-pane>
       <a-tab-pane key="history" tab="历史">
         <section class="fm-card panel">
           <header class="panel-head">
@@ -3190,6 +3318,30 @@ onBeforeUnmount(() => {
           </a-table>
         </template>
       </a-spin>
+    </a-drawer>
+
+    <a-drawer
+      v-model:open="timelineOpen"
+      title="调度时间线"
+      :width="520"
+      :get-container="false"
+    >
+      <p class="hint timeline-hint">
+        记录各节点从接入、下发配置、目标预检到开跑、结束、失联的关键时刻；排障时先看这里，再点「复制诊断」。
+      </p>
+      <div v-if="timelineRows.length" class="timeline-list">
+        <div
+          v-for="(row, index) in timelineRows"
+          :key="`${row.node}-${row.at}-${index}`"
+          class="timeline-row"
+        >
+          <span class="timeline-time mono">{{ eventTime(row.at) }}</span>
+          <span class="st-pill" :class="eventTone(row.kind)">{{ eventText(row.kind) }}</span>
+          <span class="timeline-node">{{ row.node }}</span>
+          <span v-if="row.detail" class="timeline-detail">{{ row.detail }}</span>
+        </div>
+      </div>
+      <a-empty v-else description="暂无调度事件" />
     </a-drawer>
 
     <a-modal
@@ -4551,5 +4703,53 @@ onBeforeUnmount(() => {
 
 .history-alert {
   margin-bottom: 12px;
+}
+
+/* 仅调度开关：说明文字跟开关同一行，窄屏自动换行 */
+.master-participate {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.master-participate .hint {
+  margin: 0;
+}
+
+/* 调度时间线：时间、事件、节点三列对齐，超长说明换行缩进 */
+.timeline-hint {
+  margin: 0 0 12px;
+}.timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timeline-row {
+  display: grid;
+  grid-template-columns: 72px 76px minmax(0, 120px) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 8px;
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-surface-alt);
+  font-size: 12px;
+}
+
+.timeline-time {
+  color: var(--fm-muted);
+  font-size: 11.5px;
+}
+
+.timeline-node {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-detail {
+  color: var(--fm-muted);
+  word-break: break-word;
 }
 </style>

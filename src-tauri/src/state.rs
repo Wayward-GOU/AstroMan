@@ -69,6 +69,33 @@ pub struct AppSettings {
     pub cluster_presence_enabled: bool,
     /// 收到邀请时的处理策略：ask（弹窗确认）/ auto（自动接受）/ off（拒绝邀请）
     pub cluster_invite_policy: String,
+    /// 公网 relay 主控：地址（host:port）
+    pub relay_url: String,
+    /// 公网 relay 主控：证书指纹（大写冒号分隔）
+    pub relay_fingerprint: String,
+    /// 公网 relay 主控：隧道端口
+    pub relay_tunnel_port: u16,
+    /// 公网 relay 主控：是否启用 TLS
+    pub relay_tls: bool,
+    /// 组织密钥密文（AES-256-GCM，空 = 未保存）
+    pub relay_org_key_enc: String,
+    /// 进入公网设备池时自动连接
+    pub relay_auto_connect: bool,
+    /// 从机接入参数与设备令牌密文
+    pub relay_agent_url: String,
+    pub relay_agent_org_id: String,
+    pub relay_agent_tunnel_port: u16,
+    pub relay_agent_fingerprint: String,
+    pub relay_agent_tls: bool,
+    pub relay_agent_token_enc: String,
+    /// 收到公网邀请后自动接受并加入
+    pub relay_agent_auto_accept: bool,
+    /// 从机控制连接断开后自动重连
+    pub relay_agent_auto_reconnect: bool,
+    /// 公网压测目标白名单：默认空 = 拒绝，只有命中的目标才允许创建公网任务
+    pub cluster_target_allowlist: Vec<String>,
+    /// 公网任务断线宽限（秒）：期间节点进入 reconnecting，超时才判失联；局域网固定 0
+    pub cluster_wan_reconnect_grace_sec: i64,
 }
 
 impl Default for AppSettings {
@@ -96,6 +123,23 @@ impl Default for AppSettings {
             cluster_device_name: String::new(),
             cluster_presence_enabled: true,
             cluster_invite_policy: "ask".to_string(),
+            relay_url: String::new(),
+            relay_fingerprint: String::new(),
+            relay_tunnel_port: 8443,
+            relay_tls: true,
+            relay_org_key_enc: String::new(),
+            relay_auto_connect: true,
+            relay_agent_url: String::new(),
+            relay_agent_org_id: String::new(),
+            relay_agent_tunnel_port: 8443,
+            relay_agent_fingerprint: String::new(),
+            relay_agent_tls: true,
+            relay_agent_token_enc: String::new(),
+            // 邀请仍需本机确认；需要无人值守时在「公网接入」页显式打开
+            relay_agent_auto_accept: false,
+            relay_agent_auto_reconnect: true,
+            cluster_target_allowlist: Vec::new(),
+            cluster_wan_reconnect_grace_sec: 15,
         }
     }
 }
@@ -530,6 +574,10 @@ pub struct AppState {
     pub cluster: crate::services::cluster::server::ClusterMaster,
     /// 分布式压测从节点会话（同一进程只允许一个）
     pub cluster_slave: crate::services::cluster::client::ClusterSlave,
+    /// 公网 relay 控制客户端（设备池 / 票据 / 连接状态）
+    pub cluster_relay: crate::services::cluster::relay::RelayClient,
+    /// 公网 relay agent 客户端（被邀请端：登记 / 同意 / 隧道）
+    pub cluster_relay_agent: crate::services::cluster::relay::RelayAgentClient,
     /// 本机施压能力检测（全局单例，与压测互斥）
     pub capacity: crate::commands::capacity::CapacityState,
     /// AI 在途请求的取消标记：requestId → 取消位
@@ -647,6 +695,8 @@ impl AppState {
             stress_jobs: Arc::new(StressJobRegistry::new()),
             cluster: crate::services::cluster::server::ClusterMaster::default(),
             cluster_slave: crate::services::cluster::client::ClusterSlave::default(),
+            cluster_relay: crate::services::cluster::relay::RelayClient::default(),
+            cluster_relay_agent: crate::services::cluster::relay::RelayAgentClient::default(),
             capacity: crate::commands::capacity::CapacityState::default(),
             ai_cancels: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             test_cancels: Arc::new(parking_lot::Mutex::new(HashMap::new())),
@@ -708,6 +758,8 @@ impl AppState {
             stress_jobs: Arc::new(StressJobRegistry::new()),
             cluster: crate::services::cluster::server::ClusterMaster::default(),
             cluster_slave: crate::services::cluster::client::ClusterSlave::default(),
+            cluster_relay: crate::services::cluster::relay::RelayClient::default(),
+            cluster_relay_agent: crate::services::cluster::relay::RelayAgentClient::default(),
             capacity: crate::commands::capacity::CapacityState::default(),
             ai_cancels: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             test_cancels: Arc::new(parking_lot::Mutex::new(HashMap::new())),

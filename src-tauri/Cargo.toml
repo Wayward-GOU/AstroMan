@@ -1,6 +1,6 @@
 [package]
 name = "astroman"
-version = "1.1.9"
+version = "2.0.0"
 description = "AstroMan - 本地 API 调试与压测工具"
 edition = "2021"
 # 新增 astroman-cli 后仍让 `cargo run`（tauri dev 使用）默认启动桌面端
@@ -42,6 +42,9 @@ encoding_rs = "0.8"
 futures-util = "0.3"
 # 实时调试 WebSocket（G-09）：native-tls 复用系统证书链
 tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+# relay 控制面：TLS + NDJSON（复用 native-tls，避免再带一套 TLS 栈）
+native-tls = "0.2"
+tokio-native-tls = "0.3"
 base64 = "0.22"
 aes-gcm = "0.10"
 # v1.1.2 EnvBundle：X25519 协商 + HKDF 派生 AES-256-GCM 会话密钥

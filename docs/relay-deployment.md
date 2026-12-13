@@ -26,18 +26,18 @@ curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bo
 sudo bash deploy/install-relay.sh --domain relay.example.com
 ```
 
-**内网 / 访问不了 GitHub**：从 Release 附件下载最小离线包 `astroman-relay.tar.gz`（内含 `relay/` 与安装所需的 `deploy/`），解压到任意目录后执行 `sudo bash deploy/install.sh` 即可——该入口零参数，自动探测公网 IP、装到 `/app/astroman`、启动并打印连接信息；下载、校验与固定版本用法见 [README 方式 C](../README.md#relay-服务端部署只拉必要文件)。
+**内网 / 访问不了 GitHub**：从 Release 附件下载最小离线包 `astroman-relay.tar.gz`（内含 `relay/` 与安装所需的 `deploy/`），按下面的一行命令解压即装；下载、校验与固定版本用法见 [README 方式 A](../README.md#relay-服务端部署一个压缩包一条命令)。
 
-**一行解压即装（离线包最省事的用法）**：
+**一行解压即装（离线包最省事的用法）**：上传一个压缩包，直接解压到安装目录原地安装，之后所有文件与运维操作都在 `/app/astroman`：
 
 ```bash
 scp astroman-relay.tar.gz relay.example.com:/tmp/
-ssh relay.example.com 'sudo mkdir -p /tmp/astroman-src && \
-  sudo tar xzf /tmp/astroman-relay.tar.gz -C /tmp/astroman-src && \
-  sudo bash /tmp/astroman-src/deploy/install.sh'
+ssh relay.example.com 'sudo mkdir -p /app/astroman && \
+  sudo tar xzf /tmp/astroman-relay.tar.gz -C /app/astroman && \
+  sudo bash /app/astroman/deploy/install.sh'
 ```
 
-`deploy/install.sh` 只是 `install-relay.sh` 的零参数封装：参数照样可透传（`--domain`、`--dir`、`--open-firewall`、`--panel-public`），装完会把 `relay-ctl` 放进 PATH。
+`deploy/install.sh` 只是 `install-relay.sh` 的零参数封装：源码已解压在安装目录时自动跳过复制，参数照样可透传（`--domain`、`--dir`、`--open-firewall`、`--panel-public`），装完会把 `relay-ctl` 放进 PATH。
 
 **日常运维统一入口**（安装、升级、状态、日志、备份、恢复、卸载）：
 

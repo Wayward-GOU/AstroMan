@@ -177,7 +177,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now astroman-relay
 ```
 
-不想把整个仓库拷到服务器时，可直接下载 Release 附件里的最小离线包 `astroman-relay.tar.gz`（含 `relay/` 与安装所需 `deploy/`），解压后同样执行 `sudo bash deploy/install-relay.sh --domain relay.example.com`；下载、校验与固定版本用法见 [README 方式 C](../README.md#relay-服务端部署只拉必要文件)。
+不想把整个仓库拷到服务器时，可直接下载 Release 附件里的最小离线包 `astroman-relay.tar.gz`（含 `relay/` 与安装所需 `deploy/`），上传后解压到 `/app/astroman` 并执行 `sudo bash /app/astroman/deploy/install.sh` 即可（零参数，自动探测公网 IP）；下载、校验与固定版本用法见 [README 方式 A（离线包）](../README.md#relay-服务端部署一个压缩包一条命令)。
 
 ### 3.4 方式 D：Docker（可选）
 
@@ -671,7 +671,7 @@ python3 tools/relay_probe.py agents-list --url relay.example.com --token <MASTER
 
 本节记录本版手册对应的真实执行过程：既包含“怎么做”，也包含“实际输出是什么、踩了哪些坑、如何修复”。生产部署前可照此复验。
 
-> 记录中的 `/root/AstroMan` 是当时容器内的临时源码目录；现行部署把代码装到 `/app/astroman`，临时源码目录可用 `/app/astroman-src` 并在安装后删除。
+> 记录中的 `/root/AstroMan` 是当时容器内的临时源码目录；现行部署把离线包直接解压到安装目录（默认 `/app/astroman`）原地安装，代码、配置、证书、`data/`、`backup/` 与 `deploy/` 都在该目录下。
 
 ### 15.1 验证环境
 

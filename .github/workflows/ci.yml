@@ -255,13 +255,15 @@ jobs:
         run: |
           tmp=$(mktemp -d)
           tar czf "$tmp/astroman-relay.tar.gz" \
-            --exclude='__pycache__' --exclude='*.pyc' \
+            --exclude='__pycache__' --exclude='*.pyc' --exclude='relay/tests' \
             relay deploy/install.sh deploy/uninstall.sh deploy/install-relay.sh deploy/astroman-relay.service \
             deploy/relay-ctl.sh deploy/relay.example.json
           tar xzf "$tmp/astroman-relay.tar.gz" -C "$tmp"
-          for path in relay/__main__.py deploy/install-relay.sh deploy/astroman-relay.service \
-                      deploy/relay-ctl.sh deploy/relay.example.json; do
+          for path in relay/__main__.py deploy/install.sh deploy/uninstall.sh deploy/install-relay.sh \
+                      deploy/astroman-relay.service deploy/relay-ctl.sh deploy/relay.example.json; do
             test -f "$tmp/$path" || { echo "离线包缺少 $path"; exit 1; }
           done
+          bash -n "$tmp/deploy/install.sh"
+          bash -n "$tmp/deploy/uninstall.sh"
           bash -n "$tmp/deploy/install-relay.sh"
           python3 -m compileall -q "$tmp/relay"

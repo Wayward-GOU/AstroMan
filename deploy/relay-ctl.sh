@@ -95,20 +95,35 @@ require_install() {
   [[ -d "${INSTALL_DIR}/relay" ]] || die "找不到 ${INSTALL_DIR}/relay，请先执行 install"
 }
 
+# install-relay.sh 可能和本脚本同级（离线包 deploy/），也可能在安装目录的 deploy/ 下
+resolve_installer() {
+  local candidate
+  for candidate in "${SCRIPT_DIR}/install-relay.sh" "${SCRIPT_DIR}/deploy/install-relay.sh" \
+    "${INSTALL_DIR}/deploy/install-relay.sh"; do
+    if [[ -f "${candidate}" ]]; then
+      echo "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
 cmd_install() {
   need_root
-  [[ -f "${SCRIPT_DIR}/install-relay.sh" ]] || die "找不到 ${SCRIPT_DIR}/install-relay.sh"
+  local installer
+  installer="$(resolve_installer)" || die "找不到 install-relay.sh（找过 ${SCRIPT_DIR} 与 ${INSTALL_DIR}/deploy）"
   if [[ $# -eq 0 ]]; then
     echo "提示：未指定 --domain，将使用 relay.local；生产建议 --domain relay.example.com"
   fi
-  bash "${SCRIPT_DIR}/install-relay.sh" "$@"
+  bash "${installer}" "$@"
 }
 
 cmd_upgrade() {
   need_root
-  [[ -f "${SCRIPT_DIR}/install-relay.sh" ]] || die "找不到 ${SCRIPT_DIR}/install-relay.sh"
+  local installer
+  installer="$(resolve_installer)" || die "找不到 install-relay.sh（找过 ${SCRIPT_DIR} 与 ${INSTALL_DIR}/deploy）"
   echo "==> 升级会保留现有 relay.json 与证书；如需覆盖请额外传 --force"
-  bash "${SCRIPT_DIR}/install-relay.sh" "$@"
+  bash "${installer}" "$@"
 }
 
 cmd_check() {

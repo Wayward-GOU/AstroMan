@@ -31,6 +31,9 @@
   "listen": { "control": "0.0.0.0:443", "tunnel": "0.0.0.0:8443", "admin": "127.0.0.1:9443" },
   "tls": { "enabled": true, "cert": "/app/astroman/relay.crt", "key": "/app/astroman/relay.key", "minVersion": "tls1.2" },
   "adminToken": "change-me-32-bytes",
+  "adminTokenExpiresAt": 1900000000000,
+  "adminTotpSecret": "",
+  "adminSessionTtlHours": 12,
   "dataDir": "/app/astroman/data",
   "limits": {
     "maxOnlineAgentsPerOrg": 200,
@@ -101,6 +104,9 @@ class Config:
 校验规则：
 
 - `adminToken` 至少 16 字符；生产建议 32。
+- `adminTokenExpiresAt`（可选，毫秒时间戳）为长期令牌的绝对过期时间；过期后登录与 `/metrics` 都返回 401 `token_expired`。
+- `adminTotpSecret`（可选，base32 ≥ 16 字符）启用 TOTP 二次因子：登录需 token + 6 位动态码；启用后长期令牌只能用于 `/metrics`，面板 API 必须用会话令牌。可用 `python3 -m relay --gen-2fa` 生成。
+- `adminSessionTtlHours`（可选，默认 12，范围 1..168）：登录后会话令牌有效期；会话只存内存，relay 重启即失效。
 - `tls.enabled=false` 时，control/tunnel/admin 地址必须是 `127.0.0.1` 或 `localhost`，否则报错。
 - 证书/私钥文件必须存在且匹配；`print_fingerprint` 输出 `SHA-256(SPKI)` 十六进制（可用 `ssl.PEM_cert_to_DER_cert` + `cryptography` 不可用，因此 MVP 允许输出证书 DER 的 SHA-256，并在文档中说明口径）。
 
@@ -169,6 +175,7 @@ class Store:
     def list_tickets(self, org_id: str) -> list[dict]
     def consume_ticket(self, ticket_id: str, org_id: str) -> dict   # 抛 ValueError
     def revoke_ticket(self, ticket_id: str, org_id: str) -> None
+    def revoke_ticket_any(self, ticket_id: str) -> str               # 跨组织定位，返回 orgId；不存在抛 ValueError
 
     # 设备
     def upsert_device(self, org_id: str, device_id: str, token_hash: bytes,
@@ -190,6 +197,11 @@ class Store:
     def audit(self, kind: str, org_id: Optional[str] = None, device_id: Optional[str] = None,
               job_id: Optional[str] = None, detail: Optional[dict] = None) -> None
     def list_audit(self, limit: int = 200) -> list[dict]
+    def query_audit(self, limit: int = 200, before_id: Optional[int] = None,
+                    kind: Optional[str] = None, org_id: Optional[str] = None,
+                    device_id: Optional[str] = None, job_id: Optional[str] = None,
+                    since_ms: Optional[int] = None, until_ms: Optional[int] = None,
+                    keyword: Optional[str] = None) -> tuple[list[dict], Optional[int]]
 ```
 
 - SQLite：`check_same_thread=False`，`threading.RLock` 保护；`PRAGMA journal_mode=WAL`。
@@ -292,10 +304,20 @@ class AdminServer:
     def stop(self) -> None
 ```
 
-- `provider` 提供：`overview()`、`orgs()`、`devices()`、`jobs()`、`audit(limit)`、`metrics_snapshot()`、`kill_job(job_id)`、`revoke_org(org_id)`、`offline_device(device_id)`。
-- 路由：`GET /`（admin.html）、`GET /healthz`（免鉴权）、`GET /api/overview|orgs|devices|jobs|audit|metrics`、`POST /api/jobs/{id}/kill`、`/api/orgs/{id}/revoke`、`/api/devices/{id}/offline`。
-- 鉴权：`Authorization: Bearer <token>`，常量时间比较；失败 401。
+- `provider` 提供：`overview()`、`orgs()`、`devices()`、`jobs()`、`audit(limit)`、`audit_search(**filters)`、`metrics_snapshot()`、`metrics_prometheus()`、`history(windowSec, device)`、`invite_stats()`、`tunnel_stats()`、`tickets()`、`masters()`、`kill_job(job_id)`、`revoke_org(org_id)`、`offline_device(device_id)`、`revoke_ticket(ticket_id)`、`revoke_tickets(ticket_ids)`。
+- 路由：`GET /`（admin.html）、`GET /healthz`（免鉴权）、`GET /metrics`（Prometheus 文本）、`POST /api/session`（登录）、`POST /api/logout`（注销）、`GET /api/session`（会话信息）、`GET /api/overview|orgs|devices|jobs|audit|metrics|history|invites|tunnel-stats|tickets|masters`、`POST /api/jobs/{id}/kill`、`/api/orgs/{id}/revoke`、`/api/devices/{id}/offline`、`/api/tickets/{id}/revoke`、`/api/tickets/revoke`。
+- `/api/tickets/revoke` 为批量撤销：请求体 `{"ids": ["tk-1", ...]}`（去重、单次 ≤ 100，非法返回 400 `bad_request`），provider 返回 `{requested, revoked, missing}`，逐张写 `ticket.revoked`（`detail.batch=true`）。
+- `/api/masters` 返回在线主控控制连接：`[{orgId, masterName, connId, remote, role, since}]`，`remote` 为 `host:port` 形式的 TCP 对端；provider 缺少该方法时返回空数组。
+- `/api/audit` 支持服务端检索与游标分页：`limit`（1..1000）、`before`（上一页返回的 `nextBefore`）、`kind`、`org`、`device`、`job`、`q`（事件/组织/设备/任务/明细关键字）、`since`/`until`（毫秒）。provider 有 `audit_search` 时返回 `{items, nextBefore, limit}`；只有 `audit(limit)` 时退化为数组。
+- `/metrics` 输出 Prometheus 文本（`text/plain; version=0.0.4`）：指标名中的 `.` 转为 `_`，同名指标只声明一次 TYPE，非数字值跳过，并附 `relay_uptime_seconds`。抓取端在 `scrape_config` 里用 `authorization.credentials` 带 Bearer token。
+- 鉴权：`Authorization: Bearer <token>`，常量时间比较；失败 401；单 IP 60 秒内失败 10 次返回 429（失败记录最多保留 512 个来源 IP）。
+- 两层凭据：`adminToken` 是长期令牌（可配 `adminTokenExpiresAt`）；`POST /api/session`（`{"token","code"}`）校验 token 与 TOTP 后签发默认 12 小时的会话令牌（`secrets.token_urlsafe(32)`，只存 SHA-256，内存最多 256 个）。`POST /api/logout` 注销当前会话，`GET /api/session` 返回 `{kind, expiresAt, ttlSec, totp, tokenExpiresAt}`。
+- 启用 `adminTotpSecret` 后：`/metrics` 仍接受长期令牌（监控抓取），其余 `/api/*` 只接受会话令牌（401 `session_required`）；TOTP 允许 ±1 个 30 秒窗口，同一时间步的动态码只能用一次（防重放）。
+- 401 错误码：`unauthorized`、`token_expired`、`session_required`、`session_expired`；登录另有 `code_required`、`code_invalid`。面板据此区分「过期」与「需要动态码」。
+- provider 方法允许是 `async def`：面板跑在独立线程，用 `run_coroutine_threadsafe` 调度到 `provider.loop` 上执行并同步等待（10 秒超时）；没有可用事件循环时返回 500 `provider_error`，绝不返回未 await 的协程。
+- 破坏性操作返回 `False` 表示目标不存在或状态已变化 → 404 `not_found`；provider 缺少该方法 → 501 `unsupported`；provider 抛异常 → 500 `provider_error`。
 - 只读页面 + 破坏性操作二次确认（前端）。
+- 线程安全：provider 的只读方法会被面板线程调用，共享状态（如 `DeviceRegistry`）必须自带锁；Store 已有 `RLock`。
 
 ## 10. 指标与审计（Agent B）
 

@@ -8,6 +8,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import LineChart from '@/components/LineChart.vue'
 import RelayAgent from '@/components/cluster/RelayAgent.vue'
 import RelayPool from '@/components/cluster/RelayPool.vue'
+import NodeDetailDrawer from '@/components/cluster/NodeDetailDrawer.vue'
 import { useProjectStore } from '@/stores/project'
 import * as api from '@/api'
 import { copyToClipboard } from '@/utils/clipboard'
@@ -52,6 +53,9 @@ const router = useRouter()
 const projectStore = useProjectStore()
 
 const activeTab = ref('master')
+/** 节点详情抽屉：卡片 / 表格点击同一个节点 */
+const detailOpen = ref(false)
+const detailNode = ref<ClusterNodeInfo | null>(null)
 const protocol = ref<ClusterProtocolInfo | null>(null)
 const addresses = ref<string[]>([])
 /** 1 秒心跳：配对码倒计时与快照轮询共用 */
@@ -570,6 +574,24 @@ const slaveTone = computed<Tone>(() => {
 })
 
 /* ---------- 数据加载 ---------- */
+
+/** 主节点系统 / 架构：从节点页面展示「我连的是谁」 */
+const slaveMasterSystem = computed(() => {
+  const facts = slave.value?.masterFacts
+  if (!facts) return '未上报'
+  return [facts.os, facts.osVersion].filter(Boolean).join(' ') + ` · ${facts.arch || '—'}`
+})
+
+const slaveMasterConfig = computed(() => {
+  const facts = slave.value?.masterFacts
+  if (!facts) return '未上报'
+  return `${facts.cores} 核 · ${Math.round(facts.memGb)} GB · 预算 ${facts.budget}`
+})
+
+function shortMachineId(value: string | null | undefined): string {
+  if (!value) return '未上报'
+  return value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-4)}` : value
+}
 
 function numberOr(value: unknown, fallback: number): number {
   const num = Number(value)
@@ -1369,9 +1391,35 @@ function fmtTime(ms: number | null | undefined): string {
   }
 }
 
+function openNodeDetail(node: ClusterNodeInfo) {
+  detailNode.value = node
+  detailOpen.value = true
+}
+
+/** 节点系统 / 架构 / 版本一行文案：旧节点统一显示「未上报」 */
+function nodeFactsText(node: ClusterNodeInfo): string {
+  const facts = node.facts
+  if (!facts?.os) return '未上报'
+  const system = `${facts.os}${facts.osVersion ? ` ${facts.osVersion}` : ''}`
+  return `${system} · ${facts.arch || '—'} · v${facts.appVersion || '—'}`
+}
+
+/** 节点真实内网 IP：公网节点不再显示 127.0.0.1 */
+function nodeIpText(node: ClusterNodeInfo): string {
+  const ip = node.facts?.ips?.[0]
+  if (ip) return ip
+  return node.transport === 'relay' ? '经 relay 中转' : node.addr || '—'
+}
+
+function nodeTransportText(node: ClusterNodeInfo): string {
+  return node.transport === 'relay' ? '公网' : '局域网'
+}
+
 const nodeColumns = [
   { title: '节点', key: 'name', width: 220 },
   { title: '角色', key: 'role', width: 76 },
+  { title: '系统 / 版本', key: 'system', width: 210 },
+  { title: '链路', key: 'transport', width: 88 },
   { title: '兼容', key: 'compat', width: 88 },
   { title: '状态', key: 'status', width: 110 },
   { title: '权重', key: 'weight', width: 110 },
@@ -1621,6 +1669,8 @@ const historyNodeColumns = [
   { title: '节点', dataIndex: 'nodeName', key: 'nodeName', ellipsis: true },
   { title: '角色', key: 'role', width: 70 },
   { title: '地址', dataIndex: 'addr', key: 'addr', width: 150, ellipsis: true },
+  { title: '系统 / 版本', key: 'system', width: 180, ellipsis: true },
+  { title: '链路', key: 'transport', width: 72 },
   { title: '并发', dataIndex: 'concurrent', key: 'concurrent', width: 70 },
   { title: 'QPS', key: 'qps', width: 90 },
   { title: 'CPU', key: 'cpu', width: 90 },
@@ -1637,6 +1687,14 @@ function historyStatusTone(status: string): Tone {
   if (status === 'running') return 'live'
   if (status === 'preparing' || status === 'pairing' || status === 'ready') return 'info'
   return 'idle'
+}
+
+/** 历史节点系统 / 架构 / 版本；旧任务为「未上报」 */
+function historyFactsText(record: { facts?: { os?: string; osVersion?: string; arch?: string; appVersion?: string } | null }): string {
+  const facts = record.facts
+  if (!facts?.os) return '未上报'
+  const system = `${facts.os}${facts.osVersion ? ` ${facts.osVersion}` : ''}`
+  return `${system} · ${facts.arch || '—'} · v${facts.appVersion || '—'}`
 }
 
 async function loadHistory() {
@@ -2376,6 +2434,13 @@ onBeforeUnmount(() => {
                     {{ item.capacity.cores }} 核 · {{ item.capacity.memGb }} GB · 预算
                     {{ item.capacity.machineLimit }}
                   </div>
+                  <div v-if="item.facts" class="join-meta mono">
+                    {{ item.facts.hostName }} · {{ item.facts.os }} {{ item.facts.osVersion }} ·
+                    {{ item.facts.arch }} · v{{ item.facts.appVersion }}
+                  </div>
+                  <div v-if="item.facts?.ips?.length" class="join-meta mono">
+                    IP {{ item.facts.ips.join('、') }}
+                  </div>
                 </div>
                 <div class="join-actions">
                   <a-button
@@ -2435,8 +2500,8 @@ onBeforeUnmount(() => {
                     </span>
                   </div>
                   <div class="join-meta mono">
-                    {{ peer.addr }} · {{ peer.cores }} 核 · {{ Math.round(peer.memGb) }} GB · 预算
-                    {{ peer.budget }} · v{{ peer.version }}
+                    {{ peer.addr }} · {{ peer.os }}/{{ peer.arch }} · {{ peer.cores }} 核 ·
+                    {{ Math.round(peer.memGb) }} GB · 预算 {{ peer.budget }} · v{{ peer.version }}
                   </div>
                 </div>
                 <div class="join-actions">
@@ -2518,8 +2583,13 @@ onBeforeUnmount(() => {
               <article
                 v-for="record in nodeList"
                 :key="record.id"
-                class="node-card"
+                class="node-card node-clickable"
                 :class="[record.role, `tone-${nodeStatusTone(record.status)}`]"
+                role="button"
+                tabindex="0"
+                title="查看节点详情"
+                @click="openNodeDetail(record)"
+                @keydown.enter="openNodeDetail(record)"
               >
                 <header class="nc-head">
                   <span class="nc-avatar" aria-hidden="true">
@@ -2545,13 +2615,14 @@ onBeforeUnmount(() => {
                   <div class="nc-title">
                     <div class="node-name" :title="record.name">{{ record.name }}</div>
                     <div class="node-addr mono" :title="record.addr || ''">
-                      {{ record.addr || '—' }}
+                      {{ nodeIpText(record) }}
                     </div>
                   </div>
                   <div class="nc-pills">
                     <span class="role-pill" :class="record.role">
                       {{ record.role === 'master' ? '主节点' : '从节点' }}
                     </span>
+                    <span v-if="record.transport === 'relay'" class="st-pill warn">公网</span>
                     <span
                       class="st-pill"
                       :class="nodeStatusTone(record.status)"
@@ -2728,12 +2799,22 @@ onBeforeUnmount(() => {
               row-key="id"
               size="small"
               :pagination="false"
-              :scroll="{ x: 1250 }"
+              :scroll="{ x: 1550 }"
             >
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'name'">
-                  <div class="node-name">{{ record.name }}</div>
-                  <div class="node-addr mono">{{ record.addr || '—' }}</div>
+                  <div class="node-name node-link" title="查看节点详情" @click="openNodeDetail(record)">
+                    {{ record.name }}
+                  </div>
+                  <div class="node-addr mono" :title="nodeIpText(record)">{{ nodeIpText(record) }}</div>
+                </template>
+                <template v-else-if="column.key === 'system'">
+                  <div class="mono node-facts" :title="nodeFactsText(record)">{{ nodeFactsText(record) }}</div>
+                </template>
+                <template v-else-if="column.key === 'transport'">
+                  <span class="st-pill" :class="record.transport === 'relay' ? 'warn' : 'ok'">
+                    {{ nodeTransportText(record) }}
+                  </span>
                 </template>
                 <template v-else-if="column.key === 'role'">
                   <span class="role-pill" :class="record.role">
@@ -3002,6 +3083,35 @@ onBeforeUnmount(() => {
               </header>
               <div class="panel-body">
                 <template v-if="slave">
+                  <div v-if="slave.masterName || slave.masterFacts" class="slave-master">
+                    <div class="sub-title">主节点信息</div>
+                    <div class="kv-grid">
+                      <div class="kv">
+                        <span>名称</span>
+                        <b>{{ slave.masterName || '—' }}</b>
+                      </div>
+                      <div class="kv">
+                        <span>系统 / 架构</span>
+                        <b>{{ slaveMasterSystem }}</b>
+                      </div>
+                      <div class="kv">
+                        <span>内网 IP</span>
+                        <b class="mono">{{ (slave.masterFacts?.ips || []).join('、') || '未上报' }}</b>
+                      </div>
+                      <div class="kv">
+                        <span>软件版本</span>
+                        <b class="mono">{{ slave.masterFacts?.appVersion || '未上报' }}</b>
+                      </div>
+                      <div class="kv">
+                        <span>配置</span>
+                        <b class="mono">{{ slaveMasterConfig }}</b>
+                      </div>
+                      <div class="kv">
+                        <span>设备号</span>
+                        <b class="mono">{{ shortMachineId(slave.masterFacts?.machineId) }}</b>
+                      </div>
+                    </div>
+                  </div>
                   <div class="kv-grid">
                     <div class="kv">
                       <span>节点名称</span>
@@ -3243,6 +3353,8 @@ onBeforeUnmount(() => {
       </a-tab-pane>
     </a-tabs>
 
+    <NodeDetailDrawer v-model:open="detailOpen" :node="detailNode" />
+
     <a-drawer
       v-model:open="historyDetailOpen"
       :title="historyDetail ? `任务 #${historyDetail.job.id}` : '任务详情'"
@@ -3303,6 +3415,12 @@ onBeforeUnmount(() => {
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'role'">
                 {{ record.role === 'master' ? '主' : '从' }}
+              </template>
+              <template v-else-if="column.key === 'system'">
+                <span class="mono">{{ historyFactsText(record) }}</span>
+              </template>
+              <template v-else-if="column.key === 'transport'">
+                {{ record.transport === 'relay' ? '公网' : '局域网' }}
               </template>
               <template v-else-if="column.key === 'qps'">{{ fmt(record.qps) }}</template>
               <template v-else-if="column.key === 'cpu'">
@@ -4751,5 +4869,46 @@ onBeforeUnmount(() => {
 .timeline-detail {
   color: var(--fm-muted);
   word-break: break-word;
+}
+
+/* 节点详情入口：卡片整卡可点，表格节点名可点 */
+.node-clickable {
+  cursor: pointer;
+}
+
+.node-clickable:focus-visible {
+  outline: 2px solid var(--fm-primary);
+  outline-offset: 2px;
+}
+
+.node-link {
+  cursor: pointer;
+}
+
+.node-link:hover {
+  color: var(--fm-primary);
+}
+
+.node-facts {
+  font-size: 12px;
+  color: var(--fm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slave-master {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-card);
+  background: var(--fm-surface-2);
+}
+
+.slave-master .sub-title {
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fm-muted);
 }
 </style>

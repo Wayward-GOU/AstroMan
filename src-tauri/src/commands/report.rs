@@ -355,6 +355,10 @@ fn build_load_generators(
             .and_then(|value| value.as_str())
             .unwrap_or("—")
             .to_string(),
+        device_id: None,
+        facts: None,
+        transport: "lan".to_string(),
+        relay_id: None,
         weight: 1.0,
         concurrent: report.concurrency.max(0) as u32,
         status: report.status.clone(),

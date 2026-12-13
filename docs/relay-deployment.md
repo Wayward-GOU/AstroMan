@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bo
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bootstrap-relay.sh \
-  | sudo bash -s -- --domain relay.example.com --ref develop-master-v2.0.0
+  | sudo bash -s -- --domain relay.example.com --ref develop-master-v2.0.1
 ```
 
 **代码已经在服务器上**：
@@ -78,7 +78,7 @@ sudo bash deploy/relay-ctl.sh backup
 
 > 私有仓库无法用上面的 raw / codeload 地址，请先把代码上传到服务器，再执行 `sudo bash deploy/install-relay.sh`。生产环境建议固定 `--ref` 到标签并配合 `--sha256`。
 >
-> 当前 relay 代码在 `develop-master-v2.0.0` 分支；如果该分支尚未推送到远端，上面的 `--ref` 会 404。此时可以先把仓库打包上传，再用 bootstrap 的本地包模式：
+> 当前 relay 代码在 `develop-master-v2.0.1` 分支；如果该分支尚未推送到远端，上面的 `--ref` 会 404。此时可以先把仓库打包上传，再用 bootstrap 的本地包模式：
 >
 > ```bash
 > curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --domain relay.example.com --archive /root/astroman.tar.gz
@@ -644,7 +644,21 @@ sudo systemctl start astroman-relay
 
 ### 15.1 指标
 
-面板 `GET /api/metrics`（JSON 计数器快照，需 Bearer token；当前未实现 Prometheus 文本）：
+面板 `GET /api/metrics` 返回 JSON 计数器快照；`GET /metrics` 返回 Prometheus 文本（`text/plain; version=0.0.4`）。两者都需要 Bearer token，抓取端在 `scrape_config` 里带上即可：
+
+```yaml
+scrape_configs:
+  - job_name: astroman-relay
+    scheme: http                 # 面板启用 HTTPS 时改 https 并配置 tls_config
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["127.0.0.1:9443"]
+    authorization:
+      type: Bearer
+      credentials: "<relay.json 里的 adminToken>"
+```
+
+指标名中的 `.` 会转成 `_`（`tunnel.bytes{direction=in}` → `tunnel_bytes{direction="in"}`），同名指标只声明一次 `TYPE`，非数字值跳过。主要指标：
 
 | 指标 | 含义 | 建议告警 |
 | --- | --- | --- |
@@ -658,6 +672,9 @@ sudo systemctl start astroman-relay
 | `cluster_nodes{state}` | 主控节点状态（主控侧） | `lost`/`reconnecting` 增多 |
 | `cluster_samples_dropped_total` | 丢弃采样 | 持续增长 |
 | `cluster_resume_total` | 重连次数 | 突增 |
+| `relay_uptime_seconds` | relay 运行时长 | 数值突降说明刚重启 |
+
+> 面板概览同时给出主机自监控与告警：CPU / 内存 ≥ 90%、`dataDir` 所在分区磁盘 ≥ 85% 时首屏提示，磁盘 ≥ 95% 标红；磁盘直接对应 SQLite / WAL 增长，写满会导致审计与票据落库失败。
 
 ### 15.2 日志
 
@@ -808,8 +825,12 @@ relay 自带运维面板（`relay/admin.html`），默认监听 `127.0.0.1:9443`
 
 - 默认回环 + HTTP：用 `ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com` 后打开 `http://127.0.0.1:9443/`；
 - 安装时加 `--panel-public`：监听 `0.0.0.0:9443` 并自动启用 HTTPS（自签证书），只建议在管理网使用；
-- 令牌用 `relay-ctl info` 查看（默认掩码）或 `relay-ctl handoff` 获取完整交付块；页面提供概览趋势、设备资源与详情、任务邀请/隧道流量、组织、审计筛选导出、指标页，自动刷新可选 5/15/30 秒。
-- 面板是只读 + 熔断：吊销组织、中止任务、强制下线需要输入目标 ID 二次确认。
+- 令牌用 `relay-ctl info` 查看（默认掩码）或 `relay-ctl handoff` 获取完整交付块；页面提供概览趋势与主机资源（CPU / 内存 / 网卡 / 数据目录磁盘）、设备资源与详情、任务邀请/隧道流量、组织、票据（可撤销）、审计筛选导出、指标页，自动刷新可选 5/15/30 秒。
+- 面板登录用 `adminToken`（`adminTokenExpiresAt` 可设绝对过期时间），成功后换成默认 12 小时的会话令牌（`adminSessionTtlHours` 可调），到期或 relay 重启需重新登录；顶栏显示会话剩余时间。配置 `adminTotpSecret` 后登录还需认证器 App 的 6 位动态码（`sudo bash deploy/relay-ctl.sh 2fa` 生成密钥与 otpauth 链接），此时 `/api/*` 只接受会话令牌，`/metrics` 仍接受长期令牌供 Prometheus 抓取。
+- 设备页与票据页支持「导出 CSV」（导出当前筛选结果，带 UTF-8 BOM，Excel 直接打开不乱码）；票据页支持勾选后批量撤销（单次最多 100 张，`POST /api/tickets/revoke`）；组织页底部展示在线主控连接的组织、主控名称、来源 IP、连接 ID 与在线时长（`GET /api/masters`）。
+- 来源 IP 为 relay 看到的 TCP 对端地址；relay 在反向代理 / NAT 之后时是代理地址，异常登录请结合审计 `org.auth_failed` 的 peer 字段。
+- 概览首屏带主机告警条：CPU 或内存 ≥ 90%、数据目录磁盘 ≥ 85% 时提示（磁盘 ≥ 95% 标红）；接口失败会在状态栏列出失败路径，避免把 500 误判成空数据。
+- 面板是只读 + 熔断：吊销组织、中止任务、强制下线、撤销票据需要输入目标 ID 二次确认；动作经 relay 事件循环执行，目标不存在返回 404，成功后写 `org.revoked` / `job.killed` / `device.offline` / `ticket.revoked` 审计。
 - 安全加固：CSP / `X-Frame-Options: DENY` / `no-referrer` / `nosniff` / `no-store`；单 IP 60 秒内认证失败 10 次返回 429（仅记 IP，不记令牌）；拒绝超过 64 KB 的 POST 请求体。详见 [relay 安全基线](relay-security.md)。
 
 ### 19.6 常见问题

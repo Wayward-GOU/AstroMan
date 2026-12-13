@@ -74,13 +74,15 @@ npm.cmd run dev
 
 ## 测试与质量门禁
 
-`.github/workflows/ci.yml` 在每次 push / PR 上跑四道门禁，本地提交前跑同一组命令可以少一轮往返。
+`.github/workflows/ci.yml` 在每次 push / PR 上跑门禁，本地提交前跑同一组命令可以少一轮往返。
 
 ### 前端
 
 ```powershell
-npm.cmd run test        # vitest run：39 个 spec / 391 条
+npm.cmd run test        # vitest run：46 个 spec / 484 条
+npm.cmd run ui:check    # 硬编码样式门禁 + 24 套主题对比度
 npm.cmd run build       # vue-tsc --noEmit + vite build（类型错误在这里拦）
+npm.cmd run security:check  # release 包 devtools / CSP 断言
 ```
 
 > 受限环境（临时目录不可写）下 vitest 可能报 `EPERM ... \Temp\...`，文件数与用例数会抖动，那不是用例失败；加 `--pool=forks --poolOptions.forks.singleFork` 串行执行即可稳定。
@@ -91,10 +93,23 @@ npm.cmd run build       # vue-tsc --noEmit + vite build（类型错误在这里�
 cd src-tauri
 cargo fmt --check --all                            # 格式门禁
 cargo clippy --lib --all-targets -- -D warnings    # 静态检查，注意 -- 只能在 --all-targets 之后
-cargo test --lib                                   # 475 条用例（8 ignored）
+cargo test --lib                                   # 575 条用例（12 ignored）
 ```
 
 > `cargo test` 会在临时目录建库。环境不允许写 SQLite（受限沙箱、只读盘）时会集中报 `attempt to write a readonly database`，属于环境问题，单独重跑或换可写目录即可。
+
+### relay 服务端
+
+relay 只用 Python 标准库，CI 单独一个 `relay` job（Ubuntu + Python 3.11）：
+
+```bash
+python3 -m compileall -q relay tools                 # npm run relay:check
+python3 -m unittest discover -s relay/tests -v       # npm run relay:test：186 条
+bash -n deploy/install-relay.sh deploy/relay-ctl.sh deploy/bootstrap-relay.sh deploy/local-sim.sh
+python3 tools/relay_probe.py --help                  # 协议探针可执行
+```
+
+> 改 relay 或 `deploy/` 时，除单测外还要按 `skill/astroman-relay-ops` 的「部署相关变更流程」同步四篇 relay 文档与 CHANGELOG。
 
 ### 覆盖率（cargo-tarpaulin）
 

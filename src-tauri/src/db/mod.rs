@@ -31,7 +31,8 @@ mod seed;
 /// 24 = 按接口的每秒 QPS 曲线（report_interface_samples）
 /// 25 = 错误明细记录施压节点（report_errors.node）
 /// 26 = 公网调度审计、信任 relay 与任务 journal（cluster_audit / cluster_trusted_relays / cluster_job_journal）
-pub const DB_VERSION: i64 = 26;
+/// 27 = 集群节点身份与配置（cluster_workers.device_id / facts_json / transport / relay_id）
+pub const DB_VERSION: i64 = 27;
 
 /// 每条连接都要应用的 SQLite 参数（P-06）。
 ///
@@ -344,6 +345,15 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("test_reports", "peak_qps", "REAL DEFAULT 0"),
     // v25：集群报告的错误明细需要标明来自哪个施压节点
     ("report_errors", "node", "TEXT"),
+    // v27：集群节点身份与配置（系统 / 架构 / 版本 / IP / 设备指纹 / 链路）
+    ("cluster_workers", "device_id", "TEXT"),
+    ("cluster_workers", "facts_json", "TEXT"),
+    (
+        "cluster_workers",
+        "transport",
+        "TEXT NOT NULL DEFAULT 'lan'",
+    ),
+    ("cluster_workers", "relay_id", "TEXT"),
 ];
 
 fn column_exists(conn: &rusqlite::Connection, table: &str, column: &str) -> Result<bool, String> {

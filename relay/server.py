@@ -40,6 +40,12 @@ MAX_AUTO_RESUME = 3
 # 面板趋势：采样间隔与保留窗口（内存环形缓冲，不落库）
 HISTORY_SAMPLE_INTERVAL_MS = 5_000
 HISTORY_WINDOW_MS = 15 * 60 * 1000
+# 概览告警阈值：超过即在面板首屏给出告警条
+HOST_CPU_ALERT_PCT = 90.0
+HOST_MEM_ALERT_PCT = 90.0
+HOST_DISK_ALERT_PCT = 85.0
+# 面板票据页单次最多返回的票据数（按签发时间倒序）
+MAX_ADMIN_TICKETS = 500
 
 
 def _text(value: Any, default: str = "") -> str:
@@ -84,6 +90,8 @@ class _ControlConn:
         self.limiter = protocol.RateLimiter(per_sec)
         self.closed = False
         self.last_persist_ms = 0
+        # 连接建立时间：面板组织页展示主控连接来源与在线时长
+        self.since_ms = now_ms()
         # org.rotate 后要求重新 org.register，避免旧连接继续保留 master 权限
         self.requires_reregister = False
 
@@ -154,8 +162,10 @@ class RelayServer:
         self._history = []  # type: List[dict]
         self._last_sample_at = 0
         self._started_at = now_ms()
-        # 面板概览的主机自监控：CPU / 内存 / 网卡速率（非 Linux 返回空值）
-        self._host_stats = HostStats()
+        # 面板概览的主机自监控：CPU / 内存 / 网卡速率 / 数据目录磁盘（非 Linux 返回空值）
+        self._host_stats = HostStats(disk_path=config.data_dir)
+        # 事件循环引用：管理面板在独立线程里把破坏性操作调度回来执行
+        self._loop = None  # type: Optional[asyncio.AbstractEventLoop]
         self._handlers = {
             "hello": self._cmd_hello,
             "org.register": self._cmd_org_register,
@@ -184,6 +194,7 @@ class RelayServer:
     async def start(self) -> None:
         """校验配置并启动控制面/隧道面（以及注入的面板）。"""
         self.config.validate()
+        self._loop = asyncio.get_running_loop()
         # relay 重启后旧连接与隧道已全部丢失，遗留 open 任务无法继续，直接关闭释放配额
         for job in self.store.expire_open_jobs(now_ms() + 1):
             await self.invites.cancel_job(job["jobId"])
@@ -262,6 +273,8 @@ class RelayServer:
         if self.admin_server is not None:
             with contextlib.suppress(Exception):
                 self.admin_server.stop()
+        # 面板已停，异步动作不再有调度入口
+        self._loop = None
         drain = getattr(self.tunnel_manager, "drain", None)
         if drain is not None:
             with contextlib.suppress(Exception):
@@ -273,6 +286,12 @@ class RelayServer:
         self._tunnel_states.clear()
         self._resume_counts.clear()
         self._master_offline_at.clear()
+
+    @property
+    def loop(self) -> Optional[asyncio.AbstractEventLoop]:
+        """管理面板线程用它把 provider 的 ``async def`` 动作调度回事件循环。"""
+        loop = self._loop
+        return loop if loop is not None and loop.is_running() else None
 
     def bound_ports(self) -> dict:
         """返回实际监听端口，便于测试用 127.0.0.1:0 取真实端口。"""
@@ -1567,6 +1586,7 @@ class RelayServer:
 
     def overview(self) -> dict:
         orgs = self.store.list_orgs()
+        host = self._host_stats.snapshot()
         return {
             "relayId": self.config.relay_id,
             "orgs": len(orgs),
@@ -1576,9 +1596,33 @@ class RelayServer:
             "serverTime": now_ms(),
             "startedAt": self._started_at,
             "uptimeSec": max(0, (now_ms() - self._started_at) // 1000),
-            "host": self._host_stats.snapshot(),
+            "host": host,
             "limits": self.config.limits.to_dict(),
+            "alerts": self._host_alerts(host),
         }
+
+    def _host_alerts(self, host: dict) -> List[dict]:
+        """概览首屏告警：relay 自身吃紧时先提示，避免把问题归到网络或客户端。"""
+        alerts = []  # type: List[dict]
+
+        def add(level: str, key: str, message: str) -> None:
+            alerts.append({"level": level, "key": key, "message": message})
+
+        cpu = host.get("cpuPct")
+        if cpu is not None and cpu >= HOST_CPU_ALERT_PCT:
+            add("warn", "host.cpu", "主机 CPU %.0f%%，握手与转发可能变慢" % cpu)
+        total_mb = host.get("memTotalMb") or 0
+        used_mb = host.get("memUsedMb") or 0
+        if total_mb and used_mb * 100.0 / total_mb >= HOST_MEM_ALERT_PCT:
+            add("warn", "host.mem", "主机内存已用 %.0f%%，接近上限" % (used_mb * 100.0 / total_mb))
+        disk_pct = host.get("diskUsedPct")
+        if disk_pct is not None and disk_pct >= HOST_DISK_ALERT_PCT:
+            add(
+                "error" if disk_pct >= 95.0 else "warn",
+                "host.disk",
+                "数据目录磁盘已用 %.0f%%，SQLite/WAL 可能写失败" % disk_pct,
+            )
+        return alerts
 
     def metrics_snapshot(self) -> dict:
         """面板 /api/metrics：注入 metrics 时返回计数器快照。"""
@@ -1589,6 +1633,17 @@ class RelayServer:
             return getter()
         except Exception:  # 指标失败不影响面板
             return {}
+
+    def metrics_prometheus(self) -> str:
+        """GET /metrics：Prometheus 文本格式；未注入 metrics 时返回空串。"""
+        renderer = getattr(self.metrics, "render_prometheus", None)
+        if renderer is None:
+            return ""
+        try:
+            return renderer()
+        except Exception:  # 指标渲染失败不影响抓取端其它实例
+            logger.exception("渲染 Prometheus 指标失败")
+            return ""
 
     def orgs(self) -> List[dict]:
         result = []
@@ -1604,6 +1659,29 @@ class RelayServer:
                     "online": self.registry.count_org(org["orgId"]),
                 }
             )
+        return result
+
+    def masters(self) -> List[dict]:
+        """面板组织页：当前在线主控控制连接、来源 IP 与连接建立时间。
+
+        面板跑在独立线程，这里只读 ``_masters`` 的快照（字典写操作由事件循环单线程完成，
+        这里用 list() 复制，避免遍历时被修改）。
+        """
+        names = {org["orgId"]: org["masterName"] for org in self.store.list_orgs()}
+        result = []  # type: List[dict]
+        for org_id, group in list(self._masters.items()):
+            for conn in list(group.values()):
+                result.append(
+                    {
+                        "orgId": org_id,
+                        "masterName": names.get(org_id, ""),
+                        "connId": conn.conn_id,
+                        "remote": conn.peer,
+                        "role": conn.role,
+                        "since": conn.since_ms,
+                    }
+                )
+        result.sort(key=lambda item: (item["orgId"], item["since"]))
         return result
 
     def devices(self) -> List[dict]:
@@ -1664,6 +1742,31 @@ class RelayServer:
         """按任务聚合邀请结果，面板任务页展示成功率与待处理数。"""
         return self.store.invite_counts()
 
+    def tickets(self) -> List[dict]:
+        """面板票据页：跨组织列出登记票据（不含明文与哈希），并给出可用状态。
+
+        票据只增不删，按签发时间倒序只返回最近 ``MAX_ADMIN_TICKETS`` 张，
+        避免长期运行后一次拉全量把面板拖慢。
+        """
+        at = now_ms()
+        result = []  # type: List[dict]
+        for org in self.store.list_orgs():
+            for ticket in self.store.list_tickets(org["orgId"]):
+                item = dict(ticket)
+                item["masterName"] = org["masterName"]
+                if item["revoked"]:
+                    status = "revoked"
+                elif item["used"] >= item["maxUses"]:
+                    status = "exhausted"
+                elif item["expiresAt"] <= at:
+                    status = "expired"
+                else:
+                    status = "active"
+                item["status"] = status
+                result.append(item)
+        result.sort(key=lambda item: item.get("createdAt") or 0, reverse=True)
+        return result[:MAX_ADMIN_TICKETS]
+
     def tunnel_stats(self) -> List[dict]:
         """按任务聚合当前活跃隧道的双向字节数。"""
         getter = getattr(self.tunnel_manager, "stats", None)
@@ -1689,6 +1792,36 @@ class RelayServer:
 
     def audit(self, limit: int = 200) -> List[dict]:
         return self.store.list_audit(limit)
+
+    def audit_search(
+        self,
+        limit: int = 200,
+        before: Optional[int] = None,
+        kind: str = "",
+        org: str = "",
+        device: str = "",
+        job: str = "",
+        q: str = "",
+        since: Optional[int] = None,
+        until: Optional[int] = None,
+    ) -> dict:
+        """面板审计页：服务端检索 + 游标分页，返回 {items, nextBefore, limit}。"""
+        items, next_before = self.store.query_audit(
+            limit=limit,
+            before_id=before,
+            kind=(kind or "").strip() or None,
+            org_id=(org or "").strip() or None,
+            device_id=(device or "").strip() or None,
+            job_id=(job or "").strip() or None,
+            since_ms=since,
+            until_ms=until,
+            keyword=(q or "").strip() or None,
+        )
+        return {
+            "items": items,
+            "nextBefore": next_before,
+            "limit": max(1, min(1000, int(limit))),
+        }
 
     async def kill_job(self, job_id: str) -> bool:
         job = self.store.get_job(job_id)
@@ -1732,6 +1865,37 @@ class RelayServer:
             with contextlib.suppress(Exception):
                 conn.writer.close()
         return True
+
+    async def revoke_ticket(self, ticket_id: str) -> bool:
+        """面板吊销登记票据：跨组织定位后置为 revoked，票据立即不可再登记。"""
+        try:
+            org_id = self.store.revoke_ticket_any(ticket_id)
+        except ValueError:
+            return False
+        self._write_audit(
+            "ticket.revoked",
+            org_id=org_id,
+            detail={"source": "admin", "ticketId": ticket_id},
+        )
+        return True
+
+    async def revoke_tickets(self, ticket_ids: List[str]) -> dict:
+        """面板批量吊销票据：逐个跨组织定位，返回成功与不存在的票据 ID。"""
+        revoked = []  # type: List[str]
+        missing = []  # type: List[str]
+        for ticket_id in ticket_ids:
+            try:
+                org_id = self.store.revoke_ticket_any(ticket_id)
+            except ValueError:
+                missing.append(ticket_id)
+                continue
+            revoked.append(ticket_id)
+            self._write_audit(
+                "ticket.revoked",
+                org_id=org_id,
+                detail={"source": "admin", "ticketId": ticket_id, "batch": True},
+            )
+        return {"requested": len(ticket_ids), "revoked": revoked, "missing": missing}
 
     async def offline_device(self, device_id: str) -> bool:
         found = False

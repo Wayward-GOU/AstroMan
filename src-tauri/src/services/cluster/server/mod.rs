@@ -34,12 +34,13 @@ use super::pool_refresh::{DbRefreshSource, LocalPoolRefreshRelay, PoolRefreshCor
 use super::protocol::{
     AbortPayload, ClusterMasterSnapshot, ClusterMessage, ClusterNodeInfo, ClusterSampleFrame,
     DonePayload, EngineStats, ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload,
-    HelloRejectedPayload, NodeCapacity, NodeEvent, NodeSampleLite, PendingNodeInfo, PingPayload,
-    PongPayload, PoolItem, PoolRefreshRequestPayload, PoolRefreshResultPayload, PoolSizeEstimate,
-    PoolSlice, PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload, StartPayload,
-    TimeAckPayload, TimeProbePayload, CLOCK_SAMPLE_ROUNDS, DEFAULT_PORT, HEARTBEAT_MISSES,
-    HEARTBEAT_SEC, MAX_MESSAGE_BYTES, MAX_NODES, MAX_PAIR_CODE_TTL_SEC, MAX_POOL_SLICE_BYTES,
-    MIN_PAIR_CODE_TTL_SEC, PAIR_CODE_DIGITS, PAIR_CODE_TTL_SEC, PROTOCOL_VERSION,
+    HelloRejectedPayload, NodeCapacity, NodeEvent, NodeFacts, NodeSampleLite, PendingNodeInfo,
+    PingPayload, PongPayload, PoolItem, PoolRefreshRequestPayload, PoolRefreshResultPayload,
+    PoolSizeEstimate, PoolSlice, PreflightPayload, PrepareAckPayload, PreparePayload,
+    SamplePayload, StartPayload, TimeAckPayload, TimeProbePayload, CLOCK_SAMPLE_ROUNDS,
+    DEFAULT_PORT, HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_MESSAGE_BYTES, MAX_NODES,
+    MAX_PAIR_CODE_TTL_SEC, MAX_POOL_SLICE_BYTES, MIN_PAIR_CODE_TTL_SEC, PAIR_CODE_DIGITS,
+    PAIR_CODE_TTL_SEC, PROTOCOL_VERSION,
 };
 use crate::commands::stress::{
     prepare_stress_with_relay, run_engine, save_report, EngineOptions, EngineOutcome,
@@ -222,6 +223,12 @@ struct NodeState {
     done: Option<DonePayload>,
     /// 节点能力：核数/内存/本机预算
     capacity: Option<NodeCapacity>,
+    /// 节点身份与配置：系统 / 架构 / 版本 / IP / 设备指纹
+    facts: Option<NodeFacts>,
+    /// 链路类型：lan / relay
+    transport: String,
+    /// 经公网 relay 中转时的任务标识
+    relay_id: Option<String>,
     /// 本次分配并发上限（预算与 min/max 共同决定）
     quota: u32,
     /// 全局 VU 区间
@@ -279,7 +286,23 @@ fn bump_peak(slot: &mut Option<f64>, value: f64) {
 }
 
 impl NodeState {
-    fn master(name: String, addr: String, joined_at: i64) -> Self {
+    fn master(
+        name: String,
+        addr: String,
+        joined_at: i64,
+        facts: Option<NodeFacts>,
+        machine_limit: u32,
+    ) -> Self {
+        // 主节点自身也参与施压：能力按本机预算回填，卡片不再显示「未上报」
+        let capacity = facts.as_ref().map(|item| NodeCapacity {
+            cores: item.cores,
+            mem_gb: item.mem_gb,
+            machine_limit: if item.budget > 0 {
+                item.budget
+            } else {
+                machine_limit
+            },
+        });
         Self {
             id: "master".to_string(),
             name,
@@ -315,7 +338,10 @@ impl NodeState {
             samples: Vec::new(),
             last_persist_at: 0,
             done: None,
-            capacity: None,
+            capacity,
+            facts,
+            transport: "lan".to_string(),
+            relay_id: None,
             quota: 0,
             vu_start: 0,
             vu_count: 0,
@@ -386,7 +412,11 @@ impl NodeState {
             last_seen_at: self.last_seen_at,
             error: self.error.clone(),
             capacity: self.capacity.clone(),
+            facts: self.facts.clone(),
+            transport: self.transport.clone(),
+            relay_id: self.relay_id.clone(),
             quota: self.quota,
+            device_id: self.device_id.clone(),
             health: self.health(start_at_ms, now),
             peak_qps: self.peak_qps,
             peak_concurrent: self.peak_concurrent,
@@ -563,6 +593,10 @@ struct MasterSession {
     pair_code_ttl_sec: i64,
     created_at: i64,
     local_addresses: Vec<String>,
+    /// 主节点展示名：随 HelloAck 下发给从节点
+    master_name: String,
+    /// 主节点身份与配置：随 HelloAck 下发给从节点，并写进报告
+    master_facts: Option<NodeFacts>,
     db: DbPool,
     app: Arc<dyn ClusterApp>,
     shutdown: Arc<AtomicBool>,
@@ -697,7 +731,15 @@ impl ClusterMaster {
             .filter(|text| !text.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| local_node_name("master"));
-        let master_addr = local_addresses.first().cloned().unwrap_or_default();
+        // 主节点自身身份与配置：用于节点详情、从节点握手与报告追溯
+        let master_facts = app
+            .try_state()
+            .map(|state| super::presence::local_facts(Some(state.inner())));
+        let master_host = local_addresses
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let master_addr = format!("{master_host}:{port}");
         let job_config = serde_json::json!({
             "config": config.clone(),
             "envName": payload.env_name.clone(),
@@ -715,7 +757,13 @@ impl ClusterMaster {
             pair_code.expires_at,
             total_concurrent,
         )?;
-        let master_node = NodeState::master(master_name, master_addr, created_at);
+        let master_node = NodeState::master(
+            master_name.clone(),
+            master_addr,
+            created_at,
+            master_facts.clone(),
+            budget,
+        );
         upsert_worker(&pool, job_id, &master_node)?;
         let pool_estimate = estimate_pool_bytes(&pool, &payload.config.pool_bindings);
         // 刷新用的环境变量：与主节点本地引擎同源，供刷新地址/请求体渲染
@@ -739,6 +787,8 @@ impl ClusterMaster {
             pair_code_ttl_sec: pair_code_ttl,
             created_at,
             local_addresses,
+            master_name,
+            master_facts,
             db: pool,
             app,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -801,6 +851,24 @@ impl ClusterMaster {
     /// 登记该任务经公网 relay 中转：快照与最终报告都会带上 relayId
     pub fn set_relay_transport(&self, job_id: i64, relay_id: Option<String>) -> Result<(), String> {
         let session = self.session(job_id)?;
+        let relay = relay_id.clone();
+        {
+            // 已加入的节点同步链路标识：公网任务里节点不再显示为纯局域网
+            let mut state = session.state.lock();
+            for node in state.nodes.iter_mut() {
+                if node.role != "slave" {
+                    continue;
+                }
+                node.transport = if relay.is_some() {
+                    "relay".to_string()
+                } else {
+                    "lan".to_string()
+                };
+                if relay.is_some() {
+                    node.relay_id = relay.clone();
+                }
+            }
+        }
         *session.relay_id.lock() = relay_id;
         session.emit_snapshot();
         Ok(())
@@ -1042,6 +1110,7 @@ impl MasterSession {
                         addr: node.addr.clone(),
                         device_id: node.device_id.clone(),
                         capacity: node.capacity.clone(),
+                        facts: node.facts.clone(),
                         requested_at: node.joined_at,
                     })
                 })
@@ -1099,6 +1168,13 @@ impl MasterSession {
                     name: node.name.clone(),
                     addr: node.addr.clone(),
                     role: node.role.clone(),
+                    device_id: node.device_id.clone(),
+                    facts_json: node
+                        .facts
+                        .as_ref()
+                        .and_then(|facts| serde_json::to_string(facts).ok()),
+                    transport: node.transport.clone(),
+                    relay_id: node.relay_id.clone(),
                     weight: node.weight,
                     concurrent: node.concurrent,
                     status: node.status.clone(),
@@ -1235,6 +1311,13 @@ impl MasterSession {
             None => None,
         };
         let capacity = hello.node_capacity.clone();
+        let transport = if self.relay_id.lock().is_some() {
+            "relay"
+        } else {
+            "lan"
+        }
+        .to_string();
+        let relay_id = self.relay_id.lock().clone();
         let (node_id, token, probes, pair_expires) = {
             let mut state = self.state.lock();
             if state.status != "pairing" {
@@ -1340,6 +1423,9 @@ impl MasterSession {
                 last_persist_at: 0,
                 done: None,
                 capacity,
+                facts: hello.facts.clone(),
+                transport,
+                relay_id,
                 quota: 0,
                 vu_start: 0,
                 vu_count: 0,
@@ -1405,6 +1491,8 @@ impl MasterSession {
             pool_columns: true,
             resume_token: (!resume_token.is_empty()).then_some(resume_token),
             from_elapsed_sec: 0,
+            master_name: Some(self.master_name.clone()),
+            master_facts: self.master_facts.clone(),
         });
         if tx.send(ack).is_err() {
             return Err("连接已断开".to_string());
@@ -1461,6 +1549,16 @@ impl MasterSession {
             node.epoch = node.epoch.saturating_add(1);
             node.tx = Some(tx);
             node.addr = peer.to_string();
+            if let Some(facts) = hello.facts.clone() {
+                node.facts = Some(facts);
+            }
+            if let Some(device_id) = hello
+                .device_id
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+            {
+                node.device_id = Some(device_id);
+            }
             node.last_seen_at = Some(now);
             node.reconnect_until = None;
             node.error = None;
@@ -1499,6 +1597,8 @@ impl MasterSession {
             pool_columns: true,
             resume_token: Some(resume_token),
             from_elapsed_sec: from_elapsed,
+            master_name: Some(self.master_name.clone()),
+            master_facts: self.master_facts.clone(),
         });
         if ack_tx.send(ack).is_err() {
             return Err("连接已断开".to_string());
@@ -1591,6 +1691,13 @@ impl MasterSession {
             None => None,
         };
         let capacity = hello.node_capacity.clone();
+        let transport = if self.relay_id.lock().is_some() {
+            "relay"
+        } else {
+            "lan"
+        }
+        .to_string();
+        let relay_id = self.relay_id.lock().clone();
         let name = hello.node_name.trim();
         if name.is_empty() {
             return Err("节点名不能为空".to_string());
@@ -1679,6 +1786,9 @@ impl MasterSession {
                 last_persist_at: 0,
                 done: None,
                 capacity,
+                facts: hello.facts.clone(),
+                transport,
+                relay_id,
                 quota: 0,
                 vu_start: 0,
                 vu_count: 0,
@@ -1782,6 +1892,8 @@ impl MasterSession {
             pool_columns: true,
             resume_token: (!resume_token.is_empty()).then_some(resume_token),
             from_elapsed_sec: 0,
+            master_name: Some(self.master_name.clone()),
+            master_facts: self.master_facts.clone(),
         });
         if !self.send(node_id, ack) {
             return Err("节点连接已断开".to_string());
@@ -3657,6 +3769,10 @@ impl MasterSession {
                     name: node.name.clone(),
                     role: node.role.clone(),
                     addr: node.addr.clone(),
+                    device_id: node.device_id.clone(),
+                    facts: node.facts.clone(),
+                    transport: node.transport.clone(),
+                    relay_id: node.relay_id.clone(),
                     weight: node.weight,
                     concurrent: node.concurrent,
                     status: node.status.clone(),

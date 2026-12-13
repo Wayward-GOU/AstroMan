@@ -57,6 +57,7 @@
     color: var(--text);
     font: inherit;
   }
+  header input#code-input { width: 170px; letter-spacing: 1px; }
   select {
     padding: 6px 10px;
     border: 1px solid var(--border);
@@ -76,6 +77,7 @@
     white-space: nowrap;
   }
   button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   button.primary { background: #1f6feb; border-color: #1f6feb; }
   button.danger { color: var(--danger); border-color: #6e2c28; }
   button.ghost { background: transparent; }
@@ -145,6 +147,18 @@
   .muted { color: var(--muted); }
   .truncate { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .empty { padding: 24px; text-align: center; color: var(--muted); }
+  .banner {
+    border: 1px solid #9e6a03;
+    background: rgba(210, 153, 34, .10);
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 14px;
+  }
+  .banner.error { border-color: #6e2c28; background: rgba(248, 81, 73, .10); }
+  .banner h4 { margin: 0 0 6px; font-size: 13px; color: var(--warn); }
+  .banner.error h4 { color: var(--danger); }
+  .banner ul { margin: 0; padding-left: 18px; font-size: 13px; }
+  .banner li { margin: 2px 0; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
   .dot.ok { background: var(--ok); box-shadow: 0 0 6px rgba(63,185,80,.6); }
   .dot.busy { background: var(--accent); box-shadow: 0 0 6px rgba(88,166,255,.6); }
@@ -199,6 +213,7 @@
   <h1>AstroMan Relay</h1>
   <span class="badge" id="relay-badge">运维面板</span>
   <span class="badge" id="uptime-badge" hidden></span>
+  <span class="badge" id="session-badge" hidden></span>
   <span class="spacer"></span>
   <select id="refresh-select" title="自动刷新间隔">
     <option value="0">不自动刷新</option>
@@ -206,8 +221,10 @@
     <option value="15000" selected>15 秒</option>
     <option value="30000">30 秒</option>
   </select>
-  <input id="token-input" type="password" placeholder="admin token（Bearer）" autocomplete="off">
-  <button id="token-save" class="primary">保存令牌</button>
+  <input id="token-input" type="password" placeholder="admin token" autocomplete="off">
+  <input id="code-input" placeholder="动态码（启用 2FA 时填）" autocomplete="one-time-code" inputmode="numeric" maxlength="8">
+  <button id="token-save" class="primary">登录</button>
+  <button id="logout" class="ghost">退出</button>
   <button id="refresh">刷新</button>
   <span id="status"></span>
 </header>
@@ -217,6 +234,7 @@
   <button data-view="devices">设备</button>
   <button data-view="jobs">任务 / 隧道</button>
   <button data-view="orgs">组织</button>
+  <button data-view="tickets">票据</button>
   <button data-view="audit">审计</button>
   <button data-view="metrics">指标</button>
 </nav>
@@ -240,17 +258,25 @@
 
   var state = {
     token: sessionStorage.getItem(TOKEN_KEY) || "",
+    // 登录后由 /api/session 填充：到期时间与是否启用二次因子
+    session: null,
     view: "overview",
     timer: null,
     refreshMs: Number(localStorage.getItem(REFRESH_KEY) || 15000),
     data: {
       overview: null, orgs: [], devices: [], jobs: [], audit: [],
-      metrics: null, history: null, invites: [], tunnels: []
+      metrics: null, history: null, invites: [], tunnels: [], tickets: [], masters: []
     },
     filters: {
       deviceState: "", deviceQuery: "", deviceSort: "lastSeen",
       auditKind: "", auditQuery: "", auditLimit: 200
     },
+    // 审计页独立维护服务端分页结果，避免自动刷新把「加载更多」翻过的页冲掉
+    audit: { rows: [], next: null, loading: false },
+    auditSeq: 0,
+    auditTimer: null,
+    // 票据批量撤销：按 ticketId 记录勾选，自动刷新重绘后仍保留
+    selectedTickets: {},
     drawer: null
   };
 
@@ -290,15 +316,60 @@
     node.className = kind || "";
   }
 
+  /* ---------------- CSV 导出 ---------------- */
+
+  // 单元格统一加引号并转义；以 = + - @ 开头时补前导单引号，避免 Excel 当公式执行
+  function csvCell(value) {
+    var text = value == null ? "" : String(value);
+    if (/^[=+\-@]/.test(text)) { text = "'" + text; }
+    return '"' + text.replace(/"/g, '""') + '"';
+  }
+
+  function downloadCsv(filename, headers, rows) {
+    var lines = [headers.map(csvCell).join(",")].concat(rows.map(function (row) {
+      return row.map(csvCell).join(",");
+    }));
+    // 带 UTF-8 BOM，Excel 直接打开中文不乱码
+    var blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    var link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(link.href);
+  }
+
+  // 重绘整块内容时保留搜索框焦点与光标，否则每输入一个字符就会失焦
+  function renderPreservingFocus(html) {
+    var active = document.activeElement;
+    var focusId = active && active.id ? active.id : "";
+    var start = active && active.selectionStart != null ? active.selectionStart : null;
+    var end = active && active.selectionEnd != null ? active.selectionEnd : null;
+    $("content").innerHTML = html;
+    if (!focusId) { return; }
+    var next = $(focusId);
+    if (!next) { return; }
+    next.focus();
+    if (start != null && next.setSelectionRange) {
+      try { next.setSelectionRange(start, end); } catch (error) { /* number 输入框不支持选区 */ }
+    }
+  }
+
+  function httpError(response) {
+    // 服务端错误体带 error/message：保留码值，前端据此区分 token_expired / code_required
+    return response.json().catch(function () { return {}; }).then(function (payload) {
+      var error = new Error(payload.message || ("HTTP " + response.status));
+      error.status = response.status;
+      error.code = payload.error || "";
+      throw error;
+    });
+  }
+
   function api(path) {
     return fetch(path, { headers: state.token ? { Authorization: "Bearer " + state.token } : {} })
       .then(function (response) {
-        if (response.status === 401) {
-          var error = new Error("unauthorized");
-          error.status = 401;
-          throw error;
-        }
-        if (!response.ok) { throw new Error("HTTP " + response.status); }
+        if (!response.ok) { return httpError(response); }
         return response.json();
       });
   }
@@ -389,12 +460,108 @@
     return (Number(mb) / 1024).toFixed(1) + " GB";
   }
 
+  /* ---------------- 登录与会话 ---------------- */
+
+  function fmtRemain(ms) {
+    var diff = Number(ms) - Date.now();
+    if (!isFinite(diff)) { return ""; }
+    if (diff <= 0) { return "已过期"; }
+    var minutes = Math.floor(diff / 60000);
+    if (minutes < 1) { return "不足 1 分钟"; }
+    if (minutes < 60) { return minutes + " 分钟"; }
+    return Math.floor(minutes / 60) + " 小时 " + (minutes % 60) + " 分";
+  }
+
+  // 顶栏会话徽标：长期令牌与短期会话都显示剩余时间，过期后由 401 触发重新登录
+  function updateSessionBadge() {
+    var node = $("session-badge");
+    var session = state.session;
+    if (!session || !session.authenticated) { node.hidden = true; return; }
+    node.hidden = false;
+    if (session.expiresAt) {
+      node.textContent = (session.totp ? "2FA · 会话 " : "会话 ") + fmtRemain(session.expiresAt);
+      node.title = "会话到期：" + fmtTime(session.expiresAt);
+    } else {
+      node.textContent = session.totp ? "2FA · 长期令牌" : "长期令牌";
+      node.title = "当前使用长期 admin token（未换会话令牌）";
+    }
+  }
+
+  function applySession(payload) { state.session = payload || null; updateSessionBadge(); }
+
+  function setSessionToken(token) {
+    state.token = token || "";
+    if (state.token) { sessionStorage.setItem(TOKEN_KEY, state.token); }
+    else { sessionStorage.removeItem(TOKEN_KEY); }
+  }
+
+  function clearSession() {
+    setSessionToken("");
+    state.session = null;
+    updateSessionBadge();
+  }
+
+  function loginWithToken(token, code, quiet) {
+    return postJson("/api/session", { token: token, code: code || "" })
+      .then(function (payload) {
+        setSessionToken(payload.token);
+        applySession({
+          authenticated: true, kind: "session", expiresAt: payload.expiresAt,
+          ttlSec: payload.ttlSec, totp: payload.totp, tokenExpiresAt: payload.tokenExpiresAt
+        });
+        setStatus(payload.totp ? "登录成功（已通过二次因子）" : "登录成功", "ok");
+        refreshAll();
+        return payload;
+      })
+      .catch(function (error) {
+        if (!quiet) { setStatus("登录失败：" + error.message, "error"); }
+        throw error;
+      });
+  }
+
+  function login() {
+    var token = $("token-input").value.trim();
+    var code = ($("code-input").value || "").trim();
+    if (!token) { setStatus("请输入 admin token", "error"); return; }
+    loginWithToken(token, code, false).catch(function () { /* 状态栏已提示 */ });
+  }
+
+  function logout() {
+    var request = state.token
+      ? fetch("/api/logout", { method: "POST", headers: { Authorization: "Bearer " + state.token } })
+      : Promise.resolve();
+    request.catch(function () { /* 网络失败也要清本地会话 */ }).then(function () {
+      clearSession();
+      renderAuth("已退出登录。");
+      setStatus("已退出", "");
+    });
+  }
+
+  // 页面启动：校验已保存的令牌；旧版存的是长期令牌，静默换成短期会话
+  function bootSession() {
+    api("/api/session").then(function (payload) {
+      if (payload.kind === "static") {
+        return loginWithToken(state.token, "", true);
+      }
+      applySession(payload);
+      refreshAll();
+    }).catch(function (error) {
+      clearSession();
+      if (error.code === "session_required") {
+        renderAuth("已启用二次因子：请输入 admin token 与认证器 App 的 6 位动态码登录。");
+      } else {
+        renderAuth("会话已过期，请重新登录。");
+      }
+      setStatus(error.message || "未登录", "error");
+    });
+  }
+
   function renderAuth(message) {
     $("content").innerHTML =
-      '<div class="centered"><h2>需要 admin token</h2>' +
-      '<p>' + esc(message || "请在右上角输入 admin token 后点击「保存令牌」。") + "</p>" +
-      '<p>面板 API 使用 <code>Authorization: Bearer &lt;token&gt;</code> 鉴权；令牌在服务器 relay.json 的 adminToken 字段，' +
-      "可用 <code>relay-ctl info</code> 查看。</p></div>";
+      '<div class="centered"><h2>登录运维面板</h2>' +
+      '<p>' + esc(message || "请输入 relay.json 里的 admin token；启用二次因子时再填认证器 App 的 6 位动态码。") + "</p>" +
+      '<p>登录后用短期会话令牌访问接口（默认 12 小时到期，relay 重启后需重新登录）；' +
+      "Prometheus 抓取仍用长期令牌 <code>Authorization: Bearer &lt;adminToken&gt;</code>。</p></div>";
   }
 
   function renderOverview() {
@@ -433,12 +600,28 @@
     cards.push(["主机 CPU", hostCpu, "relay 所在机器"]);
     cards.push(["主机内存", hostMem, "已用 / 总量"]);
     cards.push(["主机网卡", hostNet, "接收 / 发送"]);
+    var diskPct = host.diskUsedPct == null ? null : Number(host.diskUsedPct);
+    var diskText = host.diskTotalMb == null
+      ? "—"
+      : (Number(host.diskUsedMb || 0) / 1024).toFixed(1) + " / " +
+        (Number(host.diskTotalMb) / 1024).toFixed(1) + " GB（" +
+        (diskPct == null ? "—" : diskPct.toFixed(0) + "%") + "）";
+    cards.push(["主机磁盘", diskText, "数据目录所在分区"]);
+    // 服务端按阈值给出告警：CPU/内存 ≥90%、磁盘 ≥85%，磁盘 ≥95% 升为 error
+    var alerts = overview.alerts || [];
+    var hasError = alerts.some(function (item) { return item.level === "error"; });
+    var banner = alerts.length
+      ? '<div class="banner' + (hasError ? " error" : "") + '"><h4>主机告警（' + alerts.length + '）</h4><ul>' +
+        alerts.map(function (item) { return "<li>" + esc(item.message) + "</li>"; }).join("") +
+        "</ul></div>"
+      : "";
     var limits = overview.limits || {};
     var limitRows = Object.keys(limits).map(function (key) {
       return "<tr><td class=\"mono\">" + esc(key) + "</td><td>" + esc(limits[key]) + "</td></tr>";
     }).join("");
 
     $("content").innerHTML =
+      banner +
       '<div class="cards">' + cards.map(function (item) {
         return '<div class="card"><div class="label">' + esc(item[0]) + '</div><div class="value">' +
           esc(item[1]) + '</div><div class="sub">' + esc(item[2]) + "</div></div>";
@@ -483,6 +666,37 @@
     return list;
   }
 
+  // 导出当前筛选后的设备列表（含实时资源），便于交接与排障存档
+  function exportDevices(list) {
+    var headers = ["状态", "设备名称", "设备ID", "组织", "系统", "架构", "核数", "内存GB",
+      "并发预算", "CPU%", "已用内存MB", "RTT(ms)", "版本", "允许邀请", "当前任务", "最近心跳"];
+    var rows = list.map(function (item) {
+      var host = item.host || {};
+      var online = item.online;
+      var state = !online ? "离线" : (item.state === "busy" || item.state === "running" ? "压测中" : "空闲");
+      return [
+        state,
+        item.name || item.deviceId,
+        item.deviceId,
+        item.orgId,
+        item.os || "",
+        item.arch || "",
+        item.cores || 0,
+        item.memGb ? Number(item.memGb).toFixed(1) : "",
+        item.budget || 0,
+        host.cpuPct == null ? "" : Number(host.cpuPct).toFixed(1),
+        host.memUsedMb == null ? "" : Math.round(Number(host.memUsedMb)),
+        item.rttMs == null ? "" : item.rttMs,
+        item.version || "",
+        item.allowInvite ? "是" : "否",
+        item.currentJobId || "",
+        fmtTime(item.lastSeen)
+      ];
+    });
+    downloadCsv("astroman-relay-devices-" + Date.now() + ".csv", headers, rows);
+    setStatus("已导出 " + rows.length + " 台设备", "ok");
+  }
+
   function renderDevices() {
     var list = filteredDevices();
     var options = [
@@ -513,19 +727,21 @@
         (item.online ? ' <button class="small danger" data-action="offline">强制下线</button>' : "") + "</td></tr>";
     }).join("");
 
-    $("content").innerHTML =
+    var html =
       '<div class="toolbar"><select id="device-state">' + options + "</select>" +
       '<input id="device-query" placeholder="搜索名称 / ID / 标签 / 系统" value="' + esc(state.filters.deviceQuery) + '" ' +
       'style="width:260px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit">' +
       '<select id="device-sort">' + sorts + "</select>" +
       '<span class="hint">共 ' + list.length + " 台（在线 " +
       list.filter(function (item) { return item.online; }).length + "）</span>" +
-      '<span class="spacer"></span><span class="hint">点击行查看详情与 15 分钟资源曲线</span></div>' +
+      '<span class="spacer"></span><button id="device-export">导出 CSV</button>' +
+      '<span class="hint">导出当前筛选结果；点击行查看详情与 15 分钟资源曲线</span></div>' +
       (list.length
         ? "<table><thead><tr><th>状态</th><th>设备</th><th>组织</th><th>系统</th><th>核 / 内存</th><th>并发预算</th>" +
           "<th>CPU</th><th>已用内存</th><th>RTT</th><th>版本</th><th>当前任务</th><th>最近心跳</th><th>操作</th></tr></thead><tbody>" +
           rows + "</tbody></table>"
         : '<p class="empty">没有匹配的设备；施压机接入后会出现在这里</p>');
+    renderPreservingFocus(html);
 
     $("device-state").addEventListener("change", function (event) {
       state.filters.deviceState = event.target.value; renderDevices();
@@ -535,6 +751,9 @@
     });
     $("device-sort").addEventListener("change", function (event) {
       state.filters.deviceSort = event.target.value; renderDevices();
+    });
+    $("device-export").addEventListener("click", function () {
+      exportDevices(list);
     });
     Array.prototype.forEach.call($("content").querySelectorAll("tbody tr"), function (row) {
       row.addEventListener("click", function (event) {
@@ -603,12 +822,28 @@
         '<td class="mono">' + fmtTime(org.createdAt) + "</td>" +
         "<td>" + (org.status === "active" ? '<button class="small danger" data-action="revoke">吊销</button>' : "") + "</td></tr>";
     }).join("");
+    var masters = state.data.masters || [];
+    var masterRows = masters.map(function (item) {
+      return "<tr>" +
+        '<td class="mono truncate">' + esc(item.orgId) + "</td>" +
+        "<td>" + esc(item.masterName || "—") + "</td>" +
+        '<td class="mono">' + esc(item.remote || "—") + "</td>" +
+        '<td class="mono truncate">' + esc(item.connId) + "</td>" +
+        "<td>" + ago(item.since) + ' <span class="muted">（' + fmtTime(item.since) + " 起）</span></td></tr>";
+    }).join("");
     $("content").innerHTML =
       '<div class="toolbar"><span class="hint">吊销组织会立即断开其全部设备与隧道，需要二次确认。</span></div>' +
       (orgs.length
         ? "<table><thead><tr><th>组织</th><th>主控名称</th><th>状态</th><th>在线 / 设备</th><th>创建时间</th><th>操作</th></tr></thead><tbody>" +
           rows + "</tbody></table>"
-        : '<p class="empty">暂无组织；主控连接后自动注册</p>');
+        : '<p class="empty">暂无组织；主控连接后自动注册</p>') +
+      '<div class="panel" style="margin-top:16px"><h3>在线主控连接（' + masters.length + "）</h3>" +
+      (masters.length
+        ? "<table><thead><tr><th>组织</th><th>主控名称</th><th>来源 IP</th><th>连接 ID</th><th>在线时长</th></tr></thead><tbody>" +
+          masterRows + "</tbody></table>"
+        : '<p class="empty">当前没有主控在线</p>') +
+      '<p class="hint" style="margin-top:8px">来源 IP 为 relay 看到的 TCP 对端地址；若 relay 部署在反向代理或 NAT 之后，' +
+      "这里显示的是代理地址，可结合审计中 <code>org.auth_failed</code> 的 peer 字段排查异常登录。</p></div>";
     Array.prototype.forEach.call($("content").querySelectorAll("tbody tr"), function (row) {
       row.addEventListener("click", function (event) {
         var button = event.target.closest("button");
@@ -619,29 +854,215 @@
     });
   }
 
-  function renderAudit() {
-    var kinds = {};
-    (state.data.audit || []).forEach(function (row) { kinds[row.kind] = true; });
-    var options = ['<option value="">全部事件</option>'].concat(Object.keys(kinds).sort().map(function (kind) {
-      return '<option value="' + esc(kind) + '"' + (state.filters.auditKind === kind ? " selected" : "") + ">" + esc(kind) + "</option>";
-    })).join("");
+  function ticketTag(status) {
+    if (status === "active") { return '<span class="tag ok">可用</span>'; }
+    if (status === "revoked") { return '<span class="tag bad">已撤销</span>'; }
+    if (status === "expired") { return '<span class="tag warn">已过期</span>'; }
+    if (status === "exhausted") { return '<span class="tag">已用尽</span>'; }
+    return '<span class="tag">' + esc(status || "—") + "</span>";
+  }
+
+  function updateTicketBatchButton() {
+    var count = Object.keys(state.selectedTickets).length;
+    var button = $("ticket-revoke-batch");
+    if (button) {
+      button.disabled = count === 0;
+      button.textContent = count ? "批量撤销（" + count + "）" : "批量撤销";
+    }
+    var boxes = $("content").querySelectorAll("input[data-ticket-pick]:not(:disabled)");
+    var checked = $("content").querySelectorAll("input[data-ticket-pick]:checked");
+    var all = $("ticket-all");
+    if (all) {
+      all.checked = boxes.length > 0 && checked.length === boxes.length;
+      all.indeterminate = checked.length > 0 && checked.length < boxes.length;
+    }
+  }
+
+  function revokeTickets() {
+    var ids = Object.keys(state.selectedTickets);
+    if (!ids.length) { return; }
+    var answer = window.prompt(
+      "批量撤销后这些票据立即不可用于登记新设备。\n共 " + ids.length + ' 张，请输入「确认」继续：', ""
+    );
+    if (answer !== "确认") { return; }
+    postJson("/api/tickets/revoke", { ids: ids }).then(function (payload) {
+      var result = (payload && payload.result) || {};
+      var revoked = (result.revoked || []).length;
+      var missing = (result.missing || []).length;
+      state.selectedTickets = {};
+      setStatus("已撤销 " + revoked + " 张票据" + (missing ? "，" + missing + " 张不存在或已删除" : ""), "ok");
+      refreshAll();
+    }).catch(function (error) {
+      setStatus("批量撤销失败：" + error.message, "error");
+    });
+  }
+
+  function exportTickets(tickets) {
+    var headers = ["签发时间", "组织ID", "主控名称", "票据ID", "状态", "已用", "上限", "过期时间"];
+    var rows = tickets.map(function (item) {
+      return [
+        fmtTime(item.createdAt),
+        item.orgId,
+        item.masterName || "",
+        item.ticketId,
+        item.status,
+        item.used,
+        item.maxUses,
+        fmtTime(item.expiresAt)
+      ];
+    });
+    downloadCsv("astroman-relay-tickets-" + Date.now() + ".csv", headers, rows);
+    setStatus("已导出 " + rows.length + " 张票据", "ok");
+  }
+
+  function renderTickets() {
+    var tickets = state.data.tickets || [];
+    // 自动刷新会重绘表格：勾选按 ID 保留，并剔除已不在列表里的票据
+    var present = {};
+    tickets.forEach(function (item) { present[item.ticketId] = true; });
+    Object.keys(state.selectedTickets).forEach(function (ticketId) {
+      if (!present[ticketId]) { delete state.selectedTickets[ticketId]; }
+    });
+    var active = tickets.filter(function (item) { return item.status === "active"; }).length;
+    var rows = tickets.map(function (item) {
+      var checked = state.selectedTickets[item.ticketId] ? " checked" : "";
+      var disabled = item.status === "revoked" ? " disabled" : "";
+      return "<tr data-ticket=\"" + esc(item.ticketId) + "\">" +
+        '<td><input type="checkbox" data-ticket-pick="' + esc(item.ticketId) + '"' + checked + disabled + "></td>" +
+        '<td class="mono">' + fmtTime(item.createdAt) + "</td>" +
+        '<td class="truncate" title="' + esc(item.orgId) + '">' + esc(item.masterName || item.orgId) + "</td>" +
+        '<td class="mono">' + esc(item.ticketId) + "</td>" +
+        "<td>" + ticketTag(item.status) + "</td>" +
+        "<td>" + esc(item.used) + " / " + esc(item.maxUses) + "</td>" +
+        '<td class="mono" title="' + fmtTime(item.expiresAt) + '">' + fmtTime(item.expiresAt) + "</td>" +
+        '<td><button class="small danger" data-action="revoke-ticket"' +
+          (item.status === "revoked" ? " disabled" : "") + ">撤销</button></td></tr>";
+    }).join("");
+    $("content").innerHTML =
+      '<div class="toolbar">' +
+      '<label class="hint"><input type="checkbox" id="ticket-all"> 全选可用票据</label>' +
+      '<button id="ticket-revoke-batch" class="danger" disabled>批量撤销</button>' +
+      '<button id="ticket-export">导出 CSV</button>' +
+      '<span class="hint">登记票据用于把施压机接入 relay；票据明文只在签发时出现一次，泄露后在此撤销。' +
+      '共 ' + tickets.length + " 张，可用 " + active + " 张（最多展示最近 500 张）。</span></div>" +
+      (tickets.length
+        ? "<table><thead><tr><th></th><th>签发时间</th><th>组织</th><th>票据 ID</th><th>状态</th><th>已用 / 上限</th>" +
+          "<th>过期时间</th><th>操作</th></tr></thead><tbody>" + rows + "</tbody></table>"
+        : '<p class="empty">暂无登记票据；用 <code>relay-ctl join</code> 或 <code>relay-ctl handoff</code> 签发</p>');
+    Array.prototype.forEach.call($("content").querySelectorAll("tbody tr"), function (row) {
+      row.addEventListener("click", function (event) {
+        var button = event.target.closest("button");
+        if (button && button.getAttribute("data-action") === "revoke-ticket") {
+          event.stopPropagation();
+          revokeTicket(row.getAttribute("data-ticket"));
+        }
+      });
+    });
+    Array.prototype.forEach.call($("content").querySelectorAll("input[data-ticket-pick]"), function (box) {
+      box.addEventListener("change", function () {
+        var ticketId = box.getAttribute("data-ticket-pick");
+        if (box.checked) { state.selectedTickets[ticketId] = true; }
+        else { delete state.selectedTickets[ticketId]; }
+        updateTicketBatchButton();
+      });
+    });
+    $("ticket-all").addEventListener("change", function (event) {
+      var check = event.target.checked;
+      state.selectedTickets = {};
+      Array.prototype.forEach.call(
+        $("content").querySelectorAll("input[data-ticket-pick]:not(:disabled)"),
+        function (box) {
+          box.checked = check;
+          if (check) { state.selectedTickets[box.getAttribute("data-ticket-pick")] = true; }
+        }
+      );
+      updateTicketBatchButton();
+    });
+    $("ticket-revoke-batch").addEventListener("click", revokeTickets);
+    $("ticket-export").addEventListener("click", function () { exportTickets(tickets); });
+    updateTicketBatchButton();
+  }
+
+  /* ---------------- 审计：服务端检索 + 游标分页 ---------------- */
+
+  function auditPath(before) {
+    var params = ["limit=" + state.filters.auditLimit];
+    if (state.filters.auditKind) {
+      params.push("kind=" + encodeURIComponent(state.filters.auditKind));
+    }
+    var query = state.filters.auditQuery.trim();
+    if (query) { params.push("q=" + encodeURIComponent(query)); }
+    if (before) { params.push("before=" + encodeURIComponent(before)); }
+    return "/api/audit?" + params.join("&");
+  }
+
+  function loadAudit(reset) {
+    if (reset) {
+      // 新检索：作废仍在飞的旧请求，避免旧结果覆盖新筛选
+      state.auditSeq = (state.auditSeq || 0) + 1;
+      state.audit = { rows: [], next: null, loading: false };
+    } else if (state.audit.loading) {
+      return;
+    }
+    var seq = state.auditSeq || 0;
+    state.audit.loading = true;
+    if (!state.audit.rows.length) { setStatus("审计加载中…"); }
+    api(auditPath(state.audit.next)).then(function (payload) {
+      if (seq !== (state.auditSeq || 0)) { return; }
+      var items = Array.isArray(payload) ? payload : (payload && payload.items) || [];
+      state.audit.rows = state.audit.rows.concat(items);
+      state.audit.next = Array.isArray(payload) ? null : (payload && payload.nextBefore) || null;
+      state.audit.loading = false;
+      renderAudit();
+      setStatus("审计已加载 " + state.audit.rows.length + " 条", "ok");
+    }).catch(function (error) {
+      if (seq !== (state.auditSeq || 0)) { return; }
+      state.audit.loading = false;
+      setStatus("审计加载失败：" + error.message, "error");
+    });
+  }
+
+  function scheduleAuditSearch() {
+    if (state.auditTimer) { window.clearTimeout(state.auditTimer); }
+    state.auditTimer = window.setTimeout(function () {
+      state.auditTimer = null;
+      loadAudit(true);
+    }, 400);
+  }
+
+  function filteredAudit() {
+    var kind = state.filters.auditKind;
     var query = state.filters.auditQuery.trim().toLowerCase();
-    var rows = (state.data.audit || []).filter(function (row) {
-      if (state.filters.auditKind && row.kind !== state.filters.auditKind) { return false; }
+    return (state.audit.rows || []).filter(function (row) {
+      if (kind && row.kind !== kind) { return false; }
       if (!query) { return true; }
       return [row.kind, row.orgId, row.deviceId, row.jobId, JSON.stringify(row.detail || {})]
         .join(" ").toLowerCase().indexOf(query) >= 0;
     });
-    $("content").innerHTML =
+  }
+
+  function renderAudit() {
+    var kinds = {};
+    (state.audit.rows || []).forEach(function (row) { kinds[row.kind] = true; });
+    if (state.filters.auditKind) { kinds[state.filters.auditKind] = true; }
+    var options = ['<option value="">全部事件</option>'].concat(Object.keys(kinds).sort().map(function (kind) {
+      return '<option value="' + esc(kind) + '"' + (state.filters.auditKind === kind ? " selected" : "") + ">" + esc(kind) + "</option>";
+    })).join("");
+    var rows = filteredAudit();
+    var more = state.audit.next
+      ? '<button id="audit-more">加载更多（更早）</button>'
+      : '<span class="hint">已到最早一条</span>';
+    var html =
       '<div class="toolbar"><select id="audit-kind">' + options + "</select>" +
-      '<input id="audit-query" placeholder="搜索组织 / 设备 / 任务 / 明细" value="' + esc(state.filters.auditQuery) + '" ' +
-      'style="width:280px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit">' +
+      '<input id="audit-query" placeholder="按事件 / 组织 / 设备 / 任务 / 明细检索" value="' + esc(state.filters.auditQuery) + '" ' +
+      'style="width:300px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit">' +
       '<select id="audit-limit">' +
       [200, 500, 1000].map(function (limit) {
-        return '<option value="' + limit + '"' + (state.filters.auditLimit === limit ? " selected" : "") + ">最近 " + limit + " 条</option>";
+        return '<option value="' + limit + '"' + (state.filters.auditLimit === limit ? " selected" : "") + ">每页 " + limit + " 条</option>";
       }).join("") + "</select>" +
-      '<span class="hint">共 ' + rows.length + " 条</span>" +
-      '<span class="spacer"></span><button id="audit-export">导出 JSONL</button></div>' +
+      '<button id="audit-search" class="primary">检索</button>' +
+      '<span class="hint">已加载 ' + (state.audit.rows || []).length + " 条，当前匹配 " + rows.length + " 条</span>" +
+      '<span class="spacer"></span>' + more + '<button id="audit-export">导出 JSONL</button></div>' +
       (rows.length
         ? "<table><thead><tr><th>时间</th><th>事件</th><th>组织</th><th>设备</th><th>任务</th><th>明细</th></tr></thead><tbody>" +
           rows.map(function (row) {
@@ -652,17 +1073,33 @@
               "</td><td class=\"mono truncate\" title=\"" + esc(JSON.stringify(row.detail || {})) + "\">" +
               esc(JSON.stringify(row.detail || {})) + "</td></tr>";
           }).join("") + "</tbody></table>"
-        : '<p class="empty">没有匹配的审计记录</p>');
+        : '<p class="empty">没有匹配的审计记录；下拉到更早的记录或放宽关键字</p>');
+    renderPreservingFocus(html);
 
     $("audit-kind").addEventListener("change", function (event) {
-      state.filters.auditKind = event.target.value; renderAudit();
+      state.filters.auditKind = event.target.value;
+      loadAudit(true);
     });
     $("audit-query").addEventListener("input", function (event) {
-      state.filters.auditQuery = event.target.value; renderAudit();
+      state.filters.auditQuery = event.target.value;
+      renderAudit();
+      scheduleAuditSearch();
     });
+    $("audit-query").addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        if (state.auditTimer) { window.clearTimeout(state.auditTimer); state.auditTimer = null; }
+        loadAudit(true);
+      }
+    });
+    $("audit-search").addEventListener("click", function () { loadAudit(true); });
     $("audit-limit").addEventListener("change", function (event) {
-      state.filters.auditLimit = Number(event.target.value); refreshAll();
+      state.filters.auditLimit = Number(event.target.value);
+      loadAudit(true);
     });
+    var moreButton = $("audit-more");
+    if (moreButton) {
+      moreButton.addEventListener("click", function () { loadAudit(false); });
+    }
     $("audit-export").addEventListener("click", function () {
       var lines = rows.map(function (row) { return JSON.stringify(row); }).join("\n");
       var blob = new Blob([lines], { type: "application/x-ndjson" });
@@ -671,7 +1108,7 @@
       link.download = "astroman-relay-audit-" + Date.now() + ".jsonl";
       link.click();
       URL.revokeObjectURL(link.href);
-      setStatus("已导出 " + rows.length + " 条审计", "ok");
+      setStatus("已导出当前匹配的 " + rows.length + " 条审计", "ok");
     });
   }
 
@@ -770,6 +1207,20 @@
     });
   }
 
+  function postJson(path, payload) {
+    return fetch(path, {
+      method: "POST",
+      headers: Object.assign(
+        { "Content-Type": "application/json" },
+        state.token ? { Authorization: "Bearer " + state.token } : {}
+      ),
+      body: JSON.stringify(payload)
+    }).then(function (response) {
+      if (!response.ok) { return httpError(response); }
+      return response.json();
+    });
+  }
+
   function forceOffline(deviceId) {
     var answer = window.prompt("强制下线会断开该设备当前连接，但设备可重新接入。\n请输入设备 ID 确认：", "");
     if (answer !== deviceId) { return; }
@@ -794,32 +1245,56 @@
       .catch(function (error) { setStatus("操作失败：" + error.message, "error"); });
   }
 
+  function revokeTicket(ticketId) {
+    var answer = window.prompt("撤销后该票据立即不可用于登记新设备。\n请输入票据 ID 确认：", "");
+    if (answer !== ticketId) { return; }
+    post("/api/tickets/" + encodeURIComponent(ticketId) + "/revoke")
+      .then(function () { setStatus("已撤销票据 " + ticketId, "ok"); refreshAll(); })
+      .catch(function (error) { setStatus("操作失败：" + error.message, "error"); });
+  }
+
   /* ---------------- 数据加载 ---------------- */
 
   function refreshAll() {
     if (!state.token) { renderAuth(); return; }
     setStatus("加载中…");
-    var tasks = [
-      safeApi("/api/overview"),
-      safeApi("/api/orgs"),
-      safeApi("/api/devices"),
-      safeApi("/api/jobs"),
-      safeApi("/api/audit?limit=" + state.filters.auditLimit),
-      safeApi("/api/metrics"),
-      safeApi("/api/history?window=900"),
-      safeApi("/api/invites"),
-      safeApi("/api/tunnel-stats")
+    // 单个接口失败不影响其它视图，但要在状态栏说清楚，避免把 500 当成「没有数据」
+    var failed = [];
+    function load(path) {
+      return api(path).catch(function (error) {
+        if (error.status === 401) { throw error; }
+        failed.push(path.replace(/\?.*$/, ""));
+        return null;
+      });
+    }
+    var paths = [
+      "/api/overview",
+      "/api/orgs",
+      "/api/devices",
+      "/api/jobs",
+      "/api/audit?limit=" + state.filters.auditLimit,
+      "/api/metrics",
+      "/api/history?window=900",
+      "/api/invites",
+      "/api/tunnel-stats",
+      "/api/tickets",
+      "/api/masters"
     ];
-    Promise.all(tasks).then(function (results) {
+    Promise.all(paths.map(load)).then(function (results) {
       state.data.overview = results[0] || {};
       state.data.orgs = results[1] || [];
       state.data.devices = results[2] || [];
       state.data.jobs = results[3] || [];
-      state.data.audit = results[4] || [];
+      var auditPayload = results[4];
+      state.data.audit = Array.isArray(auditPayload)
+        ? auditPayload
+        : (auditPayload && auditPayload.items) || [];
       state.data.metrics = results[5] || {};
       state.data.history = results[6] || { samples: [] };
       state.data.invites = results[7] || [];
       state.data.tunnels = results[8] || [];
+      state.data.tickets = results[9] || [];
+      state.data.masters = results[10] || [];
       var overview = state.data.overview;
       if (overview.relayId) {
         $("relay-badge").textContent = overview.relayId;
@@ -832,10 +1307,25 @@
         $("uptime-badge").textContent = "运行 " + hours + " 小时 " + minutes + " 分";
       }
       render();
-      setStatus("已刷新 " + fmtTime(Date.now()), "ok");
+      updateSessionBadge();
+      // 审计页停在第一页时跟随刷新；已经「加载更多」翻过页就不打断用户
+      if (state.view === "audit" && state.audit.rows.length <= state.filters.auditLimit) {
+        loadAudit(true);
+      }
+      if (failed.length) {
+        setStatus("已刷新，但 " + failed.length + " 个接口失败：" + failed.join("、"), "error");
+      } else {
+        setStatus("已刷新 " + fmtTime(Date.now()), "ok");
+      }
     }).catch(function (error) {
       if (error.status === 401) {
-        renderAuth("令牌无效或已变更，请重新输入 admin token。");
+        // 会话到期 / 令牌过期 / 启用 2FA 后仍用长期令牌：统一回到登录页
+        clearSession();
+        if (error.code === "session_required") {
+          renderAuth("已启用二次因子：请输入 admin token 与 6 位动态码登录。");
+        } else {
+          renderAuth("会话已过期，请重新登录。");
+        }
         setStatus("未授权", "error");
         return;
       }
@@ -848,6 +1338,7 @@
     else if (state.view === "devices") { renderDevices(); }
     else if (state.view === "jobs") { renderJobs(); }
     else if (state.view === "orgs") { renderOrgs(); }
+    else if (state.view === "tickets") { renderTickets(); }
     else if (state.view === "audit") { renderAudit(); }
     else if (state.view === "metrics") { renderMetrics(); }
   }
@@ -863,18 +1354,13 @@
 
   $("refresh-select").value = String(state.refreshMs);
   $("token-input").value = state.token;
-  $("token-save").addEventListener("click", function () {
-    state.token = $("token-input").value.trim();
-    if (state.token) {
-      sessionStorage.setItem(TOKEN_KEY, state.token);
-    } else {
-      sessionStorage.removeItem(TOKEN_KEY);
-    }
-    setStatus(state.token ? "令牌已保存" : "令牌已清除", state.token ? "ok" : "");
-    refreshAll();
-  });
+  $("token-save").addEventListener("click", login);
+  $("logout").addEventListener("click", logout);
   $("token-input").addEventListener("keydown", function (event) {
-    if (event.key === "Enter") { $("token-save").click(); }
+    if (event.key === "Enter") { login(); }
+  });
+  $("code-input").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") { login(); }
   });
   $("refresh").addEventListener("click", refreshAll);
   $("refresh-select").addEventListener("change", function (event) {
@@ -891,6 +1377,9 @@
       button.classList.add("active");
       state.view = button.getAttribute("data-view");
       render();
+      if (state.view === "audit" && !state.audit.rows.length && !state.audit.loading) {
+        loadAudit(true);
+      }
     });
   });
   $("drawer-close").addEventListener("click", closeDrawer);
@@ -903,7 +1392,7 @@
   if (!state.token) {
     renderAuth();
   } else {
-    refreshAll();
+    bootSession();
   }
 })();
 </script>

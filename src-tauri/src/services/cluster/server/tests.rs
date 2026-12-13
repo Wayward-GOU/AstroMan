@@ -3,6 +3,29 @@
 use super::*;
 
 #[test]
+fn master_node_reports_capacity_and_facts() {
+    let facts = crate::services::cluster::protocol::NodeFacts {
+        cores: 8,
+        mem_gb: 16.0,
+        budget: 4_000,
+        ..Default::default()
+    };
+    let node = NodeState::master(
+        "m".to_string(),
+        "127.0.0.1:17801".to_string(),
+        1,
+        Some(facts),
+        1_000,
+    );
+    let capacity = node.capacity.as_ref().expect("主节点能力必须回填");
+    assert_eq!(capacity.cores, 8);
+    assert!((capacity.mem_gb - 16.0).abs() < f64::EPSILON);
+    // facts 自带预算时以 facts 为准，不再显示「未上报」
+    assert_eq!(capacity.machine_limit, 4_000);
+    assert!(node.facts.is_some());
+}
+
+#[test]
 fn pool_slice_size_limit_rejects_oversized() {
     assert!(ensure_pool_slice_bytes(MAX_POOL_SLICE_BYTES, "从机A").is_ok());
     let message = ensure_pool_slice_bytes(MAX_POOL_SLICE_BYTES + 1, "从机A").unwrap_err();
@@ -423,7 +446,13 @@ fn nodes_settled_requires_master_done() {
         incomplete: false,
         message: None,
         pair_code: None,
-        nodes: vec![NodeState::master("m".to_string(), String::new(), 1)],
+        nodes: vec![NodeState::master(
+            "m".to_string(),
+            String::new(),
+            1,
+            None,
+            0,
+        )],
         next_node: 1,
         join_requests: HashMap::new(),
         pair_failures: HashMap::new(),
@@ -433,9 +462,13 @@ fn nodes_settled_requires_master_done() {
     assert!(!nodes_settled(&state));
     state.nodes[0].status = "done".to_string();
     assert!(nodes_settled(&state));
-    state
-        .nodes
-        .push(NodeState::master("s".to_string(), String::new(), 1));
+    state.nodes.push(NodeState::master(
+        "s".to_string(),
+        String::new(),
+        1,
+        None,
+        0,
+    ));
     state.nodes[1].status = "lost".to_string();
     assert!(nodes_settled(&state));
 }
@@ -449,7 +482,13 @@ fn master_only_scheduling_settles_without_master_done() {
         incomplete: false,
         message: None,
         pair_code: None,
-        nodes: vec![NodeState::master("m".to_string(), String::new(), 1)],
+        nodes: vec![NodeState::master(
+            "m".to_string(),
+            String::new(),
+            1,
+            None,
+            0,
+        )],
         next_node: 1,
         join_requests: HashMap::new(),
         pair_failures: HashMap::new(),
@@ -534,7 +573,7 @@ fn resolve_weights_uses_default_and_rejects_unknown() {
 
 #[test]
 fn clock_recheck_records_drift_without_touching_offset() {
-    let mut node = NodeState::master("s".to_string(), String::new(), 1);
+    let mut node = NodeState::master("s".to_string(), String::new(), 1, None, 0);
     node.clock_offset_ms = Some(120.0);
     // 60 秒后再测，偏移变成 180ms：漂移 60ms，但配对偏移必须保持不动
     apply_clock_recheck(&mut node, 180.0, 1_700_000_060_000);
@@ -545,7 +584,7 @@ fn clock_recheck_records_drift_without_touching_offset() {
 
 #[test]
 fn clock_recheck_without_baseline_keeps_zero_drift() {
-    let mut node = NodeState::master("s".to_string(), String::new(), 1);
+    let mut node = NodeState::master("s".to_string(), String::new(), 1, None, 0);
     apply_clock_recheck(&mut node, 50.0, 1_700_000_000_000);
     assert_eq!(node.clock_drift_ms, 0.0, "没配对过就没有基准，不能当成漂移");
     assert!(node.clock_recheck_at.is_some());
@@ -553,7 +592,7 @@ fn clock_recheck_without_baseline_keeps_zero_drift() {
 
 #[test]
 fn node_events_dedupe_repeat_and_keep_recent_window() {
-    let mut node = NodeState::master("s".to_string(), String::new(), 1);
+    let mut node = NodeState::master("s".to_string(), String::new(), 1, None, 0);
     node.push_event("running", None, 1_000);
     // 同一状态重复触发（例如重复脉冲）不重复写入
     node.push_event("running", None, 1_500);
@@ -673,7 +712,7 @@ fn resource_peak_only_goes_up() {
 #[test]
 fn health_uses_received_count_and_stops_growing_after_done() {
     let start = 1_000_000;
-    let mut node = NodeState::master("m".to_string(), "127.0.0.1".to_string(), start);
+    let mut node = NodeState::master("m".to_string(), "127.0.0.1".to_string(), start, None, 0);
     node.status = "done".to_string();
     // 运行 1 小时：累计计数是 3600，但结束后的快照只保留最近 300 条
     node.received_samples = 3_600;
@@ -691,7 +730,7 @@ fn health_uses_received_count_and_stops_growing_after_done() {
 
 #[test]
 fn var_node_state_only_marks_reported_missing_names() {
-    let mut node = NodeState::master("s".to_string(), String::new(), 1);
+    let mut node = NodeState::master("s".to_string(), String::new(), 1, None, 0);
     node.prepare_ok = Some(false);
     node.error = Some("目标不可达".to_string());
     node.missing_vars.clear();

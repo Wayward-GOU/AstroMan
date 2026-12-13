@@ -203,6 +203,12 @@ pub struct HelloPayload {
     /// 本机节点能力（核数/内存/预算），供主节点做能力感知分配
     #[serde(default)]
     pub node_capacity: Option<NodeCapacity>,
+    /// 本机身份与配置：系统、架构、软件版本、IP、设备指纹等
+    #[serde(default)]
+    pub facts: Option<NodeFacts>,
+    /// 是否支持上报完整节点信息；旧节点缺省 false
+    #[serde(default)]
+    pub node_facts: bool,
     /// X25519 临时公钥（base64），用于 EnvBundle 会话密钥协商
     #[serde(default)]
     pub public_key: Option<String>,
@@ -249,6 +255,12 @@ pub struct HelloAckPayload {
     /// 重连场景：主节点已收到的最大采样秒，从节点从这里继续补发
     #[serde(default)]
     pub from_elapsed_sec: u64,
+    /// 主节点展示名：从节点页面展示「我连的是谁」
+    #[serde(default)]
+    pub master_name: Option<String>,
+    /// 主节点身份与配置；旧主节点缺省 None
+    #[serde(default)]
+    pub master_facts: Option<NodeFacts>,
 }
 
 /// 节点能力：用于分配阶段按算力加权
@@ -259,6 +271,37 @@ pub struct NodeCapacity {
     pub mem_gb: f64,
     /// 该节点本机并发预算
     pub machine_limit: u32,
+}
+
+/// 节点身份与配置：加入时上报一次，供节点详情、历史与报告追溯
+///
+/// 所有字段都带 `serde(default)`：旧节点缺省为空，界面显示「未上报」，
+/// 不做推断，也不影响新旧版本混跑。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NodeFacts {
+    /// 真实计算机名（与可自定义的节点展示名分开）
+    pub host_name: String,
+    /// 操作系统：macos / windows / linux
+    pub os: String,
+    /// 操作系统版本
+    pub os_version: String,
+    /// CPU 架构：aarch64 / x86_64
+    pub arch: String,
+    /// AstroMan 软件版本
+    pub app_version: String,
+    /// 逻辑核数
+    pub cores: u32,
+    /// 总内存（GB）
+    pub mem_gb: f64,
+    /// 本机非回环 IP（含内网地址，公网 relay 任务据此定位真实来源）
+    pub ips: Vec<String>,
+    /// 稳定设备指纹：与发现/邀请的设备号一致
+    pub machine_id: String,
+    /// 文件句柄上限（Unix）
+    pub fd_limit: Option<u64>,
+    /// 本机并发预算
+    pub budget: u32,
 }
 
 /// 加入申请已登记：从节点等待主节点用户接受
@@ -291,6 +334,8 @@ pub struct PendingNodeInfo {
     pub addr: String,
     pub device_id: Option<String>,
     pub capacity: Option<NodeCapacity>,
+    #[serde(default)]
+    pub facts: Option<NodeFacts>,
     pub requested_at: i64,
 }
 
@@ -350,6 +395,11 @@ pub struct PreparePayload {
 /// 变量策略缺省值：主节点优先
 fn default_var_policy() -> String {
     "master_wins".to_string()
+}
+
+/// 链路类型缺省值：局域网
+fn default_transport() -> String {
+    "lan".to_string()
 }
 
 /// 加密后的环境变量包
@@ -744,8 +794,20 @@ pub struct ClusterNodeInfo {
     pub error: Option<String>,
     /// 节点能力（核数/内存/预算）
     pub capacity: Option<NodeCapacity>,
+    /// 该节点身份与配置：系统 / 架构 / 版本 / IP / 设备指纹；旧节点缺省 None
+    #[serde(default)]
+    pub facts: Option<NodeFacts>,
+    /// 链路类型：lan / relay
+    #[serde(default = "default_transport")]
+    pub transport: String,
+    /// 经公网 relay 中转时的任务标识
+    #[serde(default)]
+    pub relay_id: Option<String>,
     /// 该节点被分配的并发上限（min/max 与预算共同决定）
     pub quota: u32,
+    /// 设备指纹：审批通过后仍保留，供节点详情核对
+    #[serde(default)]
+    pub device_id: Option<String>,
     /// 采集健康度
     pub health: SampleHealth,
     /// 本任务运行期该节点峰值
@@ -973,6 +1035,12 @@ pub struct ClusterSlaveSnapshot {
     /// idle / connecting / preparing / ready / running / done / lost / left / rejected
     pub status: String,
     pub master_addr: String,
+    /// 主节点展示名；旧主节点 / 未握手时为 None
+    #[serde(default)]
+    pub master_name: Option<String>,
+    /// 主节点身份与配置；旧主节点缺省 None
+    #[serde(default)]
+    pub master_facts: Option<NodeFacts>,
     pub node_name: String,
     pub node_id: Option<String>,
     pub plan_name: Option<String>,
@@ -1096,6 +1164,18 @@ pub struct ClusterReportNode {
     pub name: String,
     pub role: String,
     pub addr: String,
+    /// 设备指纹：旧报告为 None
+    #[serde(default)]
+    pub device_id: Option<String>,
+    /// 节点身份与配置：旧报告 / 旧节点为 None
+    #[serde(default)]
+    pub facts: Option<NodeFacts>,
+    /// 链路类型：lan / relay；旧报告缺省 lan
+    #[serde(default = "default_transport")]
+    pub transport: String,
+    /// 经公网 relay 中转时的任务标识
+    #[serde(default)]
+    pub relay_id: Option<String>,
     pub weight: f64,
     pub concurrent: u32,
     pub status: String,
@@ -1172,6 +1252,22 @@ mod tests {
         let back: ClusterMessage = serde_json::from_str(&text).unwrap();
         match back {
             ClusterMessage::Start(payload) => assert_eq!(payload.at_ms, 1_700_000_000_000),
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hello_without_facts_keeps_old_nodes_compatible() {
+        // 旧节点 Hello 不带 facts / nodeFacts，新主节点必须能正常解析并显示「未上报」
+        let text =
+            r#"{"type":"hello","version":1,"pairCode":"","nodeName":"old-node","joinMode":"code"}"#;
+        let message: ClusterMessage = serde_json::from_str(text).unwrap();
+        match message {
+            ClusterMessage::Hello(payload) => {
+                assert!(payload.facts.is_none());
+                assert!(!payload.node_facts);
+                assert_eq!(payload.node_name, "old-node");
+            }
             other => panic!("unexpected message: {other:?}"),
         }
     }

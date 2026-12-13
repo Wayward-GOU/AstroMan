@@ -2,8 +2,13 @@
 
 这里只保存"在线连接"这一层状态；设备静态信息（名称/核数等）在 Store 里，
 agents.list 时由 server 合并两者，避免注册表依赖数据库。
+
+注册表会被事件循环线程与运维面板线程同时读取（面板在独立线程里快照），
+因此内部所有字典操作都在同一把 RLock 下完成；``send_event`` 只在校验阶段加锁，
+真正写 socket 时不持锁，避免阻塞事件循环。
 """
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -64,83 +69,97 @@ class DeviceConn:
 
 
 class DeviceRegistry:
-    """在线设备连接注册表（单事件循环内使用，不加锁）。"""
+    """在线设备连接注册表（事件循环线程与面板线程共享，内部加锁）。"""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._by_conn = {}  # type: Dict[str, DeviceConn]
         self._by_device = {}  # type: Dict[Tuple[str, str], str]
 
     def register(self, conn: DeviceConn) -> None:
         """注册连接；同 (org, device) 的旧连接映射被顶替（不主动关闭）。"""
-        previous = self._by_device.get((conn.org_id, conn.device_id))
-        if previous and previous != conn.conn_id:
-            self._by_conn.pop(previous, None)
-        if conn.last_seen <= 0:
-            conn.last_seen = now_ms()
-        self._by_conn[conn.conn_id] = conn
-        self._by_device[(conn.org_id, conn.device_id)] = conn.conn_id
+        with self._lock:
+            previous = self._by_device.get((conn.org_id, conn.device_id))
+            if previous and previous != conn.conn_id:
+                self._by_conn.pop(previous, None)
+            if conn.last_seen <= 0:
+                conn.last_seen = now_ms()
+            self._by_conn[conn.conn_id] = conn
+            self._by_device[(conn.org_id, conn.device_id)] = conn.conn_id
 
     def unregister(self, conn_id: str) -> Optional[DeviceConn]:
         """注销连接，返回被移除的连接。"""
-        conn = self._by_conn.pop(conn_id, None)
-        if conn is None:
-            return None
-        key = (conn.org_id, conn.device_id)
-        if self._by_device.get(key) == conn_id:
-            self._by_device.pop(key, None)
-        return conn
+        with self._lock:
+            conn = self._by_conn.pop(conn_id, None)
+            if conn is None:
+                return None
+            key = (conn.org_id, conn.device_id)
+            if self._by_device.get(key) == conn_id:
+                self._by_device.pop(key, None)
+            return conn
 
     def heartbeat(self, device_id: str, payload: dict) -> None:
         """按 device_id 刷新心跳字段。"""
-        conn = self.by_device(device_id)
-        if conn is None:
-            return
         payload = payload or {}
-        # 在线判定以服务端时钟为准：客户端时钟漂移/伪造不能延长或缩短在线状态
-        conn.last_seen = now_ms()
-        state = _text(payload.get("state"))[:32]
-        if state:
-            conn.state = state
-        if "allowInvite" in payload:
-            conn.allow_invite = bool(payload.get("allowInvite"))
-        if "currentJobId" in payload:
-            job_id = payload.get("currentJobId")
-            conn.current_job_id = _text(job_id)[:128] or None
-        if "host" in payload and isinstance(payload.get("host"), dict):
-            conn.host = dict(payload["host"])
-        if "rttMs" in payload:
-            conn.rtt_ms = _int(payload.get("rttMs"))
-        if "version" in payload:
-            conn.version = _text(payload.get("version"))[:64]
-        caps = payload.get("caps")
-        if isinstance(caps, list):
-            conn.caps = [str(item) for item in caps]
+        with self._lock:
+            conn = None
+            for item in self._by_conn.values():
+                if item.device_id == device_id:
+                    conn = item
+                    break
+            if conn is None:
+                return
+            # 在线判定以服务端时钟为准：客户端时钟漂移/伪造不能延长或缩短在线状态
+            conn.last_seen = now_ms()
+            state = _text(payload.get("state"))[:32]
+            if state:
+                conn.state = state
+            if "allowInvite" in payload:
+                conn.allow_invite = bool(payload.get("allowInvite"))
+            if "currentJobId" in payload:
+                job_id = payload.get("currentJobId")
+                conn.current_job_id = _text(job_id)[:128] or None
+            if "host" in payload and isinstance(payload.get("host"), dict):
+                conn.host = dict(payload["host"])
+            if "rttMs" in payload:
+                conn.rtt_ms = _int(payload.get("rttMs"))
+            if "version" in payload:
+                conn.version = _text(payload.get("version"))[:64]
+            caps = payload.get("caps")
+            if isinstance(caps, list):
+                conn.caps = [str(item) for item in caps]
 
     def snapshot(self, org_id: str) -> List[dict]:
         """某组织的在线连接运行时快照。"""
-        return [conn.info() for conn in self._by_conn.values() if conn.org_id == org_id]
+        with self._lock:
+            return [conn.info() for conn in self._by_conn.values() if conn.org_id == org_id]
 
     def get(self, org_id: str, device_id: str) -> Optional[DeviceConn]:
-        conn_id = self._by_device.get((org_id, device_id))
-        return self._by_conn.get(conn_id) if conn_id else None
+        with self._lock:
+            conn_id = self._by_device.get((org_id, device_id))
+            return self._by_conn.get(conn_id) if conn_id else None
 
     def by_device(self, device_id: str) -> Optional[DeviceConn]:
         """按 device_id 找连接（忽略组织，用于心跳）。"""
-        for conn in self._by_conn.values():
-            if conn.device_id == device_id:
-                return conn
-        return None
+        with self._lock:
+            for conn in self._by_conn.values():
+                if conn.device_id == device_id:
+                    return conn
+            return None
 
     def all(self) -> List[DeviceConn]:
-        return list(self._by_conn.values())
+        with self._lock:
+            return list(self._by_conn.values())
 
     def by_org(self, org_id: str) -> List[DeviceConn]:
-        return [conn for conn in self._by_conn.values() if conn.org_id == org_id]
+        with self._lock:
+            return [conn for conn in self._by_conn.values() if conn.org_id == org_id]
 
     def stale(self, ttl_ms: int = 10000, at_ms: Optional[int] = None) -> List[DeviceConn]:
         """返回心跳超时的连接（不修改注册表）。"""
         at = int(at_ms if at_ms is not None else now_ms())
-        return [conn for conn in self._by_conn.values() if at - conn.last_seen > int(ttl_ms)]
+        with self._lock:
+            return [conn for conn in self._by_conn.values() if at - conn.last_seen > int(ttl_ms)]
 
     def mark_offline(self, ttl_ms: int = 10000) -> List[str]:
         """移除心跳超时连接，返回被移除的 conn_id 列表。"""
@@ -151,10 +170,12 @@ class DeviceRegistry:
         return removed
 
     def count(self) -> int:
-        return len(self._by_conn)
+        with self._lock:
+            return len(self._by_conn)
 
     def count_org(self, org_id: str) -> int:
-        return sum(1 for conn in self._by_conn.values() if conn.org_id == org_id)
+        with self._lock:
+            return sum(1 for conn in self._by_conn.values() if conn.org_id == org_id)
 
     async def send_event(self, org_id: str, device_id: str, event: dict) -> bool:
         """向指定设备推送一条消息；失败返回 False。"""

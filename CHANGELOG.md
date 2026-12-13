@@ -4,6 +4,7 @@
 
 | 版本 | 日期 | 发布说明 |
 |---|---|---|
+| 2.0.1 | 2026-12-13 | [v2.0.1 发布说明](docs/release-v2.0.1.md) |
 | 2.0.0 | 2026-12-11 | [v2.0.0 发布说明](docs/release-v2.0.0.md) |
 | 1.1.9 | 2026-12-11 | [v1.1.9 发布说明](docs/release-v1.1.9.md) |
 | 1.1.8 | 2026-12-10 | [v1.1.8 发布说明](docs/release-v1.1.8.md) |
@@ -17,6 +18,41 @@
 | 1.0.8 | 2026-11-02 | [v1.0.8 发布说明](docs/release-v1.0.8.md) |
 
 > 1.1.1 / 1.1.0 / 1.0.7 未单独出发布说明，变更见对应小节。
+
+## 2.0.1 — 2026-12-13
+
+发布说明：[v2.0.1 发布说明](docs/release-v2.0.1.md)
+
+本版不改变压测协议与运行方式，重点是两件事：把公网 relay 运维面板补到企业可用（Prometheus 指标、审计服务端检索、票据批量撤销与 CSV、在线主控来源、磁盘告警、面板会话 + TOTP 二次因子），以及给分布式压测补上节点身份与追溯（从节点上报系统 / 版本 / 内网 IP / 设备指纹，节点详情抽屉与报告导出同口径，数据库升到 v27）。同时修正面板异步动作失效、注册表并发读取、样式令牌与 CI 门禁。
+
+### 分布式压测节点身份与追溯
+
+- 从节点加入时上报节点身份与配置 `NodeFacts`：主机名、操作系统与版本、CPU 架构、AstroMan 版本、非回环 IP、设备指纹、文件句柄上限与并发预算；旧节点缺省不报，界面显示「未上报」，不做推断，新旧节点仍可混跑。
+- 集群页新增「节点详情」抽屉：卡片整卡与表格节点名都可点开，集中展示身份信息、算力与分配、运行资源、链路与时钟、采集健康与调度时间线；设备指纹 / 内网 IP 点击可复制。
+- 节点卡片与表格新增「系统 / 版本」「链路」：公网节点不再显示 `127.0.0.1`，改显真实内网 IP，并标记「公网 · relayId」。
+- 从节点页面新增「主节点信息」：名称、系统 / 架构、内网 IP、软件版本、配置与设备号，解决「我连的是谁」。
+- 历史任务节点表、报告页、HTML / Excel 导出与一键诊断包都补上「系统 / 版本」「链路」；HTML 集群区块补「传输方式」「时钟质量」，公网任务在报告头标注 relay 与 relayId，旧报告统一显示「未上报」。
+- 数据库升到 v27：`cluster_workers` 新增 `device_id` / `facts_json` / `transport` / `relay_id` 四列，启动自动补列，旧任务、旧报告与旧节点保持可读。
+- 修正节点详情抽屉与集群页新增样式里的未定义 CSS 变量（`--text-*` / `--brand` / `--fm-accent`）与字面色值，改用设计令牌，保证浅色主题下文字对比度与全站一致。
+- 航仔的集群节点摘要同步「系统 / 版本 / 内网 IP / 设备指纹 / 链路」，可直接回答节点系统与公网中转问题；`docs/load-testing.md` 补集群排障对照表，`docs/development.md` 补 relay 门禁命令。
+
+### 公网 relay 运维面板
+
+- 新增 Prometheus 文本指标 `GET /metrics`（`text/plain; version=0.0.4`，与面板共用 Bearer token）：指标名里的 `.` 转 `_`、同名只声明一次 `TYPE`、非数字值跳过，并附 `relay_uptime_seconds`；`scrape_config` 示例见部署文档 §15.1。
+- 审计改为服务端检索 + 游标分页：`GET /api/audit?limit&before&kind&org&device&job&q&since&until` 返回 `{items, nextBefore}`，面板新增事件筛选、「加载更多（更早）」与「检索」按钮，搜索覆盖全量历史而不是已加载的一页；旧 provider 仍按数组返回，前端自动兼容。
+- 修复设备 / 审计搜索框每输入一个字符就失焦：重绘后恢复焦点与光标位置。
+- 修复面板破坏性操作无效：吊销组织 / 中止任务 / 强制下线此前是同步调用 `async def`，协程从未执行却返回 200；现通过 `run_coroutine_threadsafe` 调度回 relay 事件循环，成功后写审计，目标不存在返回 404。
+- 面板新增「票据」页：列出各组织的登记票据（已用 / 上限、过期时间、可用 / 已用尽 / 已过期 / 已撤销），可按 ticketId 撤销泄露票据；对应 `GET /api/tickets`、`POST /api/tickets/{id}/revoke`。
+- 概览新增数据目录磁盘监控与主机告警条：CPU / 内存 ≥ 90%、磁盘 ≥ 85% 首屏提示（≥ 95% 标红）；`/api/overview` 新增 `alerts` 与 `host.diskUsedMb|diskTotalMb|diskUsedPct`，便于提前发现 SQLite / WAL 写满。
+- 面板任一接口失败会在状态栏列出失败路径，不再把 500 当成「没有数据」。
+- `DeviceRegistry` 的字典操作统一加锁：面板线程读快照与事件循环线程注册 / 注销并发时不再偶发 `RuntimeError`。
+- 认证失败限速记录增加来源 IP 上限（512 个），避免被随机 IP 撑大内存；面板支持 HEAD 请求，`/healthz` 可直接用于探针。
+- 面板设备页 / 票据页新增「导出 CSV」：导出当前筛选结果，带 UTF-8 BOM（Excel 直接打开中文不乱码），单元格统一转义并防公式注入。
+- 票据支持批量撤销：勾选（含全选）后二次确认，走 `POST /api/tickets/revoke`（`{"ids": [...]}`，去重、单次 ≤ 100），逐张写 `ticket.revoked` 审计，返回 `{requested, revoked, missing}`。
+- 组织页新增「在线主控连接」表：列出组织、主控名称、来源 IP、连接 ID 与在线时长，对应 `GET /api/masters`；来源 IP 为 relay 看到的 TCP 对端地址，反向代理 / NAT 后为代理地址。
+- 面板登录改为短期会话 + 可选二次因子：`POST /api/session` 用 `adminToken`（启用 `adminTotpSecret` 时还需 6 位 TOTP 动态码）换取默认 12 小时的会话令牌（`adminSessionTtlHours` 可调，只存内存与 SHA-256，relay 重启即失效），`POST /api/logout` 注销；面板顶栏显示会话剩余时间，401 区分 `session_expired` / `session_required` / `token_expired` 并自动回到登录页。
+- 新增 TOTP 实现 `relay/totp.py`（RFC 6238，±1 个 30 秒窗口、同一步动态码防重放）与 `python3 -m relay --gen-2fa` / `relay-ctl 2fa` 生成密钥与 otpauth 链接；启用后 `/api/*` 只接受会话令牌，长期令牌仅保留 `/metrics` 抓取用途。
+- `adminTokenExpiresAt` 支持长期令牌绝对过期；`relay-ctl info` 显示令牌有效期与二次因子状态，`handoff` 标注是否启用 2FA。
 
 ## 2.0.0 — 2026-12-11
 

@@ -18,7 +18,7 @@ use serde_json::json;
 
 use super::protocol::{
     take_error_samples, ClusterReportMeta, ClusterReportNode, DonePayload, EngineStats, HostSample,
-    NodeSeries, PeakMetric, ReportPeaks, SampleHealth, SamplePayload, SeriesPoint,
+    NodeFacts, NodeSeries, PeakMetric, ReportPeaks, SampleHealth, SamplePayload, SeriesPoint,
     CLOCK_DROP_UNCERTAINTY_MS, PROTOCOL_VERSION,
 };
 use crate::commands::stress::EngineOutcome;
@@ -37,6 +37,13 @@ pub(crate) struct MergeNode {
     pub name: String,
     pub role: String,
     pub addr: String,
+    /// 设备指纹与节点配置：旧节点为 None
+    pub device_id: Option<String>,
+    pub facts: Option<NodeFacts>,
+    /// 链路类型：lan / relay
+    pub transport: String,
+    /// 公网 relay 任务标识
+    pub relay_id: Option<String>,
     pub weight: f64,
     pub concurrent: u32,
     pub status: String,
@@ -385,6 +392,10 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             name: node.name.clone(),
             role: node.role.clone(),
             addr: node.addr.clone(),
+            device_id: node.device_id.clone(),
+            facts: node.facts.clone(),
+            transport: node.transport.clone(),
+            relay_id: node.relay_id.clone(),
             weight: node.weight,
             concurrent: node.concurrent,
             status: node.status.clone(),
@@ -1513,6 +1524,10 @@ mod tests {
             name: id.to_string(),
             role: "slave".to_string(),
             addr: "127.0.0.1:1".to_string(),
+            device_id: None,
+            facts: None,
+            transport: "lan".to_string(),
+            relay_id: None,
             weight: 1.0,
             concurrent: 8,
             status: if done.is_some() { "done" } else { "lost" }.to_string(),
@@ -2269,6 +2284,10 @@ mod perf_tests {
                     "slave".into()
                 },
                 addr: format!("192.168.1.{}:17801", index + 10),
+                device_id: None,
+                facts: None,
+                transport: "lan".to_string(),
+                relay_id: None,
                 weight: 1.0,
                 concurrent: 100,
                 status: "done".into(),

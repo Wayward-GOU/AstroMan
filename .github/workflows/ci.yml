@@ -206,9 +206,23 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-tarpaulin
-      # 阈值写在 tarpaulin.toml，改门槛只改一处；低于阈值 tarpaulin 以非零退出码结束
+      # 阈值写在 tarpaulin.toml，改门槛只改一处；低于阈值 tarpaulin 以非零退出码结束。
+      # 插桩后用例串行执行，整套约 4~5 分钟；tarpaulin 默认「60 秒无响应即超时」，
+      # 偶发把正常用例判成卡死，导致覆盖率 job 间歇性失败，这里显式放宽到 300 秒。
+      # 输出同时写入 job summary，失败时不用登录也能看到覆盖率数值与失败用例。
       - name: 覆盖率（低于 fail-under 即失败）
-        run: cargo tarpaulin --config tarpaulin.toml
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo tarpaulin --config tarpaulin.toml --timeout 300 2>&1 | tee tarpaulin.log
+          code=${PIPESTATUS[0]}
+          {
+            echo '### 覆盖率'
+            echo '```'
+            grep -E 'Coverage|Test failed|panicked|error\[|^error' tarpaulin.log | tail -30 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
         working-directory: src-tauri
       - name: 上传覆盖率报告
         if: always()

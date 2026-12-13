@@ -357,7 +357,7 @@ jobs:
           versioned="astroman-relay-${version}.tar.gz"
           COPYFILE_DISABLE=1 tar czf "$versioned" \
             --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
-            relay deploy/install.sh deploy/install-relay.sh deploy/astroman-relay.service \
+            relay deploy/install.sh deploy/uninstall.sh deploy/install-relay.sh deploy/astroman-relay.service \
             deploy/relay-ctl.sh deploy/relay.example.json
           cp "$versioned" astroman-relay.tar.gz
           shasum -a 256 "$versioned" > "$versioned.sha256"

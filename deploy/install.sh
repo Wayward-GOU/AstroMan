@@ -54,3 +54,5 @@ if [[ -f "${SCRIPT_DIR}/relay-ctl.sh" && -d "${INSTALL_DIR}" ]]; then
     fi
   fi
 fi
+
+echo "==> 卸载：sudo ${INSTALL_DIR}/relay-ctl.sh uninstall --purge --yes（保留数据就去掉 --purge）"

@@ -8,7 +8,7 @@ import os
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import auth
 
@@ -351,6 +351,23 @@ class Store:
             self._conn.commit()
             if cursor.rowcount == 0:
                 raise ValueError("ticket_not_found")
+
+    def revoke_ticket_any(self, ticket_id: str) -> str:
+        """按 ticketId 吊销票据（跨组织查找），返回所属 orgId。
+
+        面板只有 ticketId 没有组织上下文，这里一次查询即可定位；不存在抛 ValueError。
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT org_id FROM enroll_tickets WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("ticket_not_found")
+            self._conn.execute(
+                "UPDATE enroll_tickets SET revoked = 1 WHERE ticket_id = ?", (ticket_id,)
+            )
+            self._conn.commit()
+            return str(row["org_id"])
 
     # ---- 设备 ----
 
@@ -699,3 +716,65 @@ class Store:
                 "SELECT * FROM audit ORDER BY id DESC LIMIT ?", (int(limit),)
             ).fetchall()
         return [self._audit_row(row) for row in rows]
+
+    def query_audit(
+        self,
+        limit: int = 200,
+        before_id: Optional[int] = None,
+        kind: Optional[str] = None,
+        org_id: Optional[str] = None,
+        device_id: Optional[str] = None,
+        job_id: Optional[str] = None,
+        since_ms: Optional[int] = None,
+        until_ms: Optional[int] = None,
+        keyword: Optional[str] = None,
+    ) -> Tuple[List[dict], Optional[int]]:
+        """游标分页检索审计，返回 (最新在前的一页, 下一页游标)。
+
+        分页用 ``id < before_id`` 而不是 OFFSET：审计只追加，游标翻页不会因为
+        新事件写入而重复或漏行。多取一条用来判断是否还有更早的记录。
+        """
+        limit = max(1, min(1000, int(limit)))
+        clauses = []  # type: List[str]
+        args = []  # type: List[Any]
+        if before_id is not None:
+            clauses.append("id < ?")
+            args.append(int(before_id))
+        if kind:
+            clauses.append("kind = ?")
+            args.append(kind)
+        if org_id:
+            clauses.append("org_id = ?")
+            args.append(org_id)
+        if device_id:
+            clauses.append("device_id = ?")
+            args.append(device_id)
+        if job_id:
+            clauses.append("job_id = ?")
+            args.append(job_id)
+        if since_ms is not None:
+            clauses.append("at >= ?")
+            args.append(int(since_ms))
+        if until_ms is not None:
+            clauses.append("at <= ?")
+            args.append(int(until_ms))
+        if keyword:
+            escaped = (
+                keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            like = "%" + escaped + "%"
+            clauses.append(
+                "(kind LIKE ? ESCAPE '\\' OR org_id LIKE ? ESCAPE '\\'"
+                " OR device_id LIKE ? ESCAPE '\\' OR job_id LIKE ? ESCAPE '\\'"
+                " OR detail_json LIKE ? ESCAPE '\\')"
+            )
+            args.extend([like] * 5)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM audit%s ORDER BY id DESC LIMIT ?" % where,
+                tuple(args) + (limit + 1,),
+            ).fetchall()
+        items = [self._audit_row(row) for row in rows[:limit]]
+        next_before = items[-1]["id"] if len(rows) > limit and items else None
+        return items, next_before

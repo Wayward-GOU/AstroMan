@@ -286,6 +286,41 @@ fn default_device_name() -> String {
         .unwrap_or_else(|| "AstroMan 节点".to_string())
 }
 
+/// 本机身份与配置：加入集群、主节点握手与报告追溯共用
+///
+/// 只采集「用于识别机器与容量」的静态信息，不含任何环境变量、令牌或明文数据。
+pub fn local_facts(state: Option<&AppState>) -> super::protocol::NodeFacts {
+    let budget = state.map(|item| item.budget());
+    let sources = budget.as_ref().map(|item| &item.sources);
+    super::protocol::NodeFacts {
+        host_name: default_device_name(),
+        os: sysinfo::System::name().unwrap_or_else(|| std::env::consts::OS.to_string()),
+        os_version: sysinfo::System::long_os_version()
+            .or_else(sysinfo::System::os_version)
+            .or_else(sysinfo::System::kernel_version)
+            .unwrap_or_default(),
+        arch: std::env::consts::ARCH.to_string(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        cores: sources.map(|item| item.cores).unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|value| value.get() as u32)
+                .unwrap_or(4)
+        }),
+        mem_gb: sources.map(|item| item.mem_gb).unwrap_or_else(|| {
+            sysinfo::System::new().total_memory() as f64 / (1024.0 * 1024.0 * 1024.0)
+        }),
+        ips: super::local_addresses()
+            .into_iter()
+            .filter(|ip| ip != "127.0.0.1")
+            .collect(),
+        machine_id: state
+            .map(|item| device_id_for(&item.data_dir))
+            .unwrap_or_default(),
+        fd_limit: sources.map(|item| item.fd_limit).filter(|value| *value > 0),
+        budget: budget.map(|item| item.machine_limit).unwrap_or(0),
+    }
+}
+
 /// 归一化邀请策略：ask（默认）/ auto / off
 pub fn normalize_policy(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {

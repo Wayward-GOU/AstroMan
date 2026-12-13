@@ -161,6 +161,7 @@ import type {
   ClusterNodeInfo,
   ClusterSlaveHistoryItem,
   ClusterWorkerRow,
+  NodeFacts,
   ReportPeaks,
   SampleHealth,
 } from '@/types/cluster'
@@ -1938,12 +1939,35 @@ function healthDigest(health?: SampleHealth | null): string {
 }
 
 /** 单个节点摘要：AI 读取集群状态/诊断共用 */
+/** 节点身份摘要：航仔回答「节点是什么系统 / 版本 / 哪条链路」 */
+function nodeFactsDigest(node: {
+  facts?: NodeFacts | null
+  transport?: string | null
+  relayId?: string | null
+  deviceId?: string | null
+}) {
+  const facts = node.facts
+  const system = facts
+    ? `${facts.os}${facts.osVersion ? ` ${facts.osVersion}` : ''} · ${facts.arch || '—'}`
+    : '未上报'
+  return {
+    系统: system,
+    软件版本: facts?.appVersion || '未上报',
+    内网IP: facts?.ips?.length ? facts.ips.join('、') : '未上报',
+    设备指纹: facts?.machineId || node.deviceId || '未上报',
+    链路: node.transport === 'relay'
+      ? `公网 relay${node.relayId ? ` #${node.relayId}` : ''}`
+      : '局域网',
+  }
+}
+
 function clusterNodeDigest(node: ClusterNodeInfo) {
   return {
     节点: node.name,
     角色: node.role === 'master' ? '主节点' : '从节点',
     状态: cnLabel(NODE_STATUS_LABELS, node.status, node.status),
     地址: node.addr,
+    ...nodeFactsDigest(node),
     实时QPS: Number(node.qps.toFixed(1)),
     '峰值QPS': Number(node.peakQps.toFixed(1)),
     并发: node.concurrent,
@@ -2025,6 +2049,7 @@ function clusterWorkerDigest(node: ClusterWorkerRow) {
     节点: node.nodeName || '未命名节点',
     地址: node.addr,
     角色: node.role === 'master' ? '主节点' : '从节点',
+    ...nodeFactsDigest(node),
     状态: cnLabel(NODE_STATUS_LABELS, node.status, node.status),
     分配并发: node.concurrent,
     权重: node.weight,

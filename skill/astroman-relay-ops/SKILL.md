@@ -1,6 +1,6 @@
 ---
 name: astroman-relay-ops
-description: AstroMan 公网 relay 的部署与运维：Linux 一键安装到 /app/astroman、systemd 单元与运行用户、面板/组织密钥/加入串交付、relay-ctl 日常操作、OrbStack 本机模拟、以及部署改动必须同步的文档与验证。需要部署/升级/排障 relay，或改动 deploy 脚本与部署文档时使用。触发词：部署 relay、公网中转、relay 运维、/app/astroman、bootstrap-relay、install-relay、relay-ctl、local-sim、OrbStack、systemd、443、8443、9443、加入串、证书指纹、组织密钥。
+description: AstroMan 公网 relay 的部署与运维：Linux 一键安装到 /app/astroman、systemd 单元与运行用户、面板/组织密钥/加入串交付、面板会话与 TOTP 二次因子、票据撤销与 CSV 导出、Prometheus 指标、relay-ctl 日常操作、OrbStack 本机模拟、以及部署改动必须同步的文档与验证。需要部署/升级/排障 relay，或改动 deploy 脚本与部署文档时使用。触发词：部署 relay、公网中转、relay 运维、/app/astroman、bootstrap-relay、install-relay、relay-ctl、local-sim、OrbStack、systemd、443、8443、9443、加入串、证书指纹、组织密钥、面板登录、TOTP、2FA、/metrics、审计检索。
 ---
 
 # relay 部署与运维
@@ -61,6 +61,34 @@ bash deploy/local-sim.sh handoff|info|join|shell|clean
 | `relay-ctl org-key --rotate` | 新组织密钥 | 旧组织保留，主控需重连 |
 
 主控填「中转地址 + 组织密钥（或指纹）」，施压机粘贴 `astroman://` 加入串；施压机不需要组织密钥。
+
+## 面板（9443）登录与会话
+
+| 项 | 口径 |
+|---|---|
+| 登录 | `POST /api/session`：`adminToken`（配置 `adminTotpSecret` 时再加 6 位 TOTP 动态码）换会话令牌，默认 12 小时（`adminSessionTtlHours` 1..168） |
+| 会话存储 | 只在内存、只存 SHA-256，relay 重启即失效；`POST /api/logout` 主动注销 |
+| 二次因子 | `sudo bash deploy/relay-ctl.sh 2fa` 生成密钥与 `otpauth://` 链接 → 写入 `relay.json` 的 `adminTotpSecret` → restart；启用后 `/api/*` 只接受会话令牌 |
+| 长期令牌 | `adminTokenExpiresAt`（毫秒时间戳）可设绝对过期；启用 2FA 后长期令牌只保留 `/metrics` 抓取用途 |
+| 401 语义 | `unauthorized` / `token_expired` / `session_required` / `session_expired`，前端据此回登录页 |
+| 防爆破 | 单 IP 60 秒 10 次认证失败即 429；失败记录最多保留 512 个 IP |
+
+`relay-ctl info` 显示令牌有效期与 2FA 状态（令牌默认掩码），完整交付用 `relay-ctl handoff`。
+
+## 面板功能与运维入口
+
+| 页面 / 接口 | 能做什么 |
+|---|---|
+| 概览 `GET /api/overview` | 在线设备 / 隧道趋势、配额与错误计数、relay 主机 CPU / 内存 / 网卡、数据目录磁盘占用与 ≥90% / ≥85% 告警 |
+| 设备 / 任务 | 设备 CPU / 内存 / RTT / 版本 / 允许邀请与详情曲线；任务按邀请结果与隧道双向字节聚合；可强制下线、中止任务 |
+| 组织 `GET /api/orgs`、`GET /api/masters` | 组织配额与状态；在线主控连接及来源 IP（反向代理 / NAT 后为代理地址）；吊销组织 |
+| 票据 `GET /api/tickets` | 登记票据已用 / 上限、过期时间与状态；逐张 `POST /api/tickets/{id}/revoke` 或批量 `POST /api/tickets/revoke`（去重、≤100 张）；设备 / 票据可导出 CSV（UTF-8 BOM、防公式注入） |
+| 审计 `GET /api/audit` | 服务端检索 `limit/before/kind/org/device/job/q/since/until`，返回 `{items,nextBefore}`；支持 JSONL 导出 |
+| 指标 `GET /api/metrics` / `GET /metrics` | JSON 计数器快照 / Prometheus 文本（`text/plain; version=0.0.4`），均需 Bearer token |
+
+- 面板默认只监听 `127.0.0.1:9443`，远程用 SSH 隧道；`--panel-public` 才监听 `0.0.0.0`（容器映射必须用它）。
+- 任一接口失败会在状态栏列出失败路径，不再把 500 当成「没有数据」。
+- 破坏性操作由面板线程通过 `run_coroutine_threadsafe` 投递回 relay 事件循环执行，成功后写审计，目标不存在返回 404。
 
 ## 日常运维
 

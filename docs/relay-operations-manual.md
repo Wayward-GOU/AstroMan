@@ -1,11 +1,11 @@
 # AstroMan 公网 relay 部署与完整操作手册
 
-> 版本：v2.1
-> 日期：2026-12-11
+> 版本：v2.5
+> 日期：2026-12-13
 > 适用对象：压测负责人、服务器运维、安全管理员、施压机提供方
 > 关联文档：[relay-online-operation-guide.md](./relay-online-operation-guide.md)（联网流程）、[relay-deployment.md](./relay-deployment.md)（服务端细节）、[relay-security.md](./relay-security.md)（安全基线与检查表）、[relay-protocol.md](./relay-protocol.md)（协议）
 >
-> 变更：v2.2 安全默认（防火墙显式放行、info 掩码、面板加固、证书 365 天）与 handoff 交付块；v2.1 新增 §15 实机验证与修复记录、附录 A 端到端联调脚本；v2.0 首版。
+> 变更：v2.5 面板登录改为短期会话（默认 12 小时）+ 可选 TOTP 二次因子，长期令牌可配绝对过期时间；v2.4 设备 / 票据支持导出 CSV、票据批量撤销、组织页展示在线主控连接来源 IP；v2.3 面板新增票据页与主机磁盘/告警条、修复破坏性操作未执行、接口失败可见；v2.2 安全默认（防火墙显式放行、info 掩码、面板加固、证书 365 天）与 handoff 交付块；v2.1 新增 §15 实机验证与修复记录、附录 A 端到端联调脚本；v2.0 首版。
 
 本手册覆盖从零部署 relay、主控与施压机接入、公网任务邀请/同意/隧道、日常运维、备份恢复、升级回滚、故障排查和安全合规。
 
@@ -391,17 +391,66 @@ ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com
 # 浏览器打开 http://127.0.0.1:9443/，粘贴 relay-ctl info 里的令牌
 ```
 
-安装时加 `--panel-public` 会监听 `0.0.0.0:9443` 并自动启用 HTTPS（自签证书）。页面提供：
+安装时加 `--panel-public` 会监听 `0.0.0.0:9443` 并自动启用 HTTPS（自签证书）。
 
-- **概览**：在线设备 / 压测中设备 / 活跃隧道 / 开放任务 / 错误计数，15 分钟在线与隧道趋势，配额上限，最近审计；
-- **设备**：CPU、已用内存、RTT、版本、并发预算、允许邀请、能力位；按状态 / 关键字筛选，按心跳 / CPU / 内存排序；点行查看详情与单机 15 分钟资源曲线，可强制下线；
+**登录与会话**：页面登录需要 `relay.json` 的 `adminToken`；配置 `adminTotpSecret` 后还要输入认证器 App 的 6 位动态码。登录成功后浏览器只保存短期会话令牌（默认 12 小时，`adminSessionTtlHours` 可调），到期或 relay 重启后重新登录；顶栏徽标显示会话剩余时间，配置了二次因子时带 `2FA` 标记。`/metrics` 仍接受长期令牌，方便 Prometheus 抓取。
+
+**启用二次因子**：
+
+```bash
+sudo bash deploy/relay-ctl.sh 2fa        # 生成密钥与 otpauth:// 链接
+# 把密钥写入 relay.json 的 adminTotpSecret 字段，然后：
+sudo bash deploy/relay-ctl.sh restart
+```
+
+**限制令牌有效期**（可选）：在 `relay.json` 写入绝对毫秒时间戳，到期后登录与 `/metrics` 都拒绝：
+
+```json
+"adminTokenExpiresAt": 1900000000000
+```
+
+> 密钥丢失时删除 `adminTotpSecret` 并重启即可回到单因子；会话令牌只存内存，重启后自动失效。
+
+页面提供：
+- **概览**：在线设备 / 压测中设备 / 活跃隧道 / 开放任务 / 错误计数；主机自监控（CPU、内存、网卡收发、数据目录磁盘）；15 分钟在线与隧道趋势、配额上限、最近审计；
+- **主机告警条**：CPU 或内存 ≥ 90%、数据目录磁盘 ≥ 85% 时首屏直接给出提示（磁盘 ≥ 95% 标红），不用等日志才发现写满；
+- **设备**：CPU、已用内存、RTT、版本、并发预算、允许邀请、能力位；按状态 / 关键字筛选，按心跳 / CPU / 内存排序；点行查看详情与单机 15 分钟资源曲线，可强制下线；「导出 CSV」导出当前筛选结果（带 UTF-8 BOM，Excel 直接打开）；
 - **任务 / 隧道**：按任务聚合邀请结果（接受 / 总数 / 待处理）、活跃隧道数与主→从 / 从→主字节；
-- **组织**：在线 / 设备数、状态，可吊销；
-- **审计**：事件与关键字筛选、200/500/1000 条切换、导出 JSONL；
-- **指标**：计数器与瞬时值全量查看；
-- 右上角可切换 5 / 15 / 30 秒自动刷新。
+- **组织**：在线 / 设备数、状态，可吊销；页面底部列出当前在线主控连接（组织、主控名称、来源 IP、连接 ID、在线时长），用于排查异常登录；
+- **票据**：登记票据的签发时间、所属组织、已用 / 上限、过期时间与状态（可用 / 已用尽 / 已过期 / 已撤销），可逐张撤销或勾选后批量撤销（单次最多 100 张），也可导出 CSV；
+- **审计**：服务端检索（事件类型 / 关键字 / 时间范围）、游标分页「加载更多（更早）」、导出当前匹配结果 JSONL；
+- **指标**：计数器与瞬时值全量查看；`/metrics` 同时提供 Prometheus 文本；
+- 右上角可切换 5 / 15 / 30 秒自动刷新；任一接口失败会在状态栏列出失败路径（不再把 500 当成"没有数据"）。
 
-面板令牌在 `relay.json` 的 `adminToken`，`relay-ctl info` 会直接打印；吊销组织、中止任务、强制下线都需要输入目标 ID 二次确认。
+面板令牌在 `relay.json` 的 `adminToken`，`relay-ctl info` 会直接打印；吊销组织、中止任务、强制下线、撤销票据都需要输入目标 ID 二次确认（批量撤销输入「确认」）。
+
+> 组织页的「来源 IP」是 relay 看到的 TCP 对端地址：relay 部署在反向代理或 NAT 之后时显示的是代理地址，不能当作真实客户端 IP；异常登录可结合审计里 `org.auth_failed` 的 peer 字段一起看。
+
+面板 API（除 `/healthz` 与登录接口外都需要 `Authorization: Bearer <token>`；启用二次因子后 `/api/*` 只接受会话令牌，`/metrics` 两种都接受）：
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| POST | `/api/session` | 登录：`{"token": "...", "code": "123456"}`（启用 2FA 时 code 必填），返回会话令牌与到期时间 |
+| GET | `/api/session` | 当前会话：类型（static/session）、到期时间、是否启用二次因子 |
+| POST | `/api/logout` | 注销当前会话令牌 |
+| GET | `/api/overview` | 概览：连接数、隧道数、主机资源、配额、告警 |
+| GET | `/api/orgs`、`/api/devices`、`/api/jobs` | 组织 / 设备 / 任务列表 |
+| GET | `/api/audit?limit=200&before=&kind=&org=&device=&job=&q=&since=&until=` | 审计服务端检索 + 游标分页，返回 `{items, nextBefore}` |
+| GET | `/api/metrics` | 计数器与瞬时值 JSON 快照 |
+| GET | `/metrics` | Prometheus 文本指标（`text/plain; version=0.0.4`） |
+| GET | `/api/history?window=900[&device=orgId/deviceId]` | 全局或单机 15 分钟趋势 |
+| GET | `/api/invites`、`/api/tunnel-stats` | 按任务聚合的邀请结果与隧道字节 |
+| GET | `/api/tickets` | 登记票据列表（不含明文） |
+| GET | `/api/masters` | 在线主控连接：组织、主控名称、来源 IP、连接 ID、建立时间 |
+| POST | `/api/jobs/{id}/kill` | 中止任务：取消待处理邀请、关闭隧道 |
+| POST | `/api/orgs/{id}/revoke` | 熔断组织：断开全部连接并禁止新连接 |
+| POST | `/api/devices/{id}/offline` | 强制下线：断开该设备控制连接，设备可重连 |
+| POST | `/api/tickets/{id}/revoke` | 撤销登记票据：立即不可再用于接入 |
+| POST | `/api/tickets/revoke` | 批量撤销票据：请求体 `{"ids": ["tk-1", ...]}`，单次 ≤ 100，返回 `{requested, revoked, missing}` |
+
+> 破坏性操作走 relay 事件循环执行；目标不存在返回 404（`not_found`），provider 异常返回 500（`provider_error`），动作成功后立即写审计（`org.revoked`、`job.killed`、`device.offline`、`ticket.revoked`）。
+>
+> 指标抽查：`curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9443/metrics`；Prometheus 抓取配置见 [relay-deployment.md](./relay-deployment.md) §15.1。
 
 ### 8.1 日志
 

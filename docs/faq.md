@@ -147,5 +147,9 @@ Android 默认不信任用户证书、部分 App 只信系统证书，先确认�
 
 不会。默认只安装服务并打印放行命令，只有显式加 `--open-firewall` 才会调用 ufw / firewalld 放行 443/8443；云厂商安全组始终需要人工在控制台确认。建议按 [relay 安全基线](relay-security.md) 的检查表执行：只开 443/8443、9443 仅管理网、固定 `--ref` 并带 `--sha256`、备份包含 `org.key` 并加密保管。
 
+**27. 面板登录为什么过一段时间就要重登？怎么做二次因子？**
+
+登录成功后浏览器只保存短期会话令牌（默认 12 小时，`adminSessionTtlHours` 可调 1..168），到期或 relay 重启都需要重新登录，顶栏会显示会话剩余时间。需要二次因子时执行 `sudo bash deploy/relay-ctl.sh 2fa` 生成密钥与 `otpauth://` 链接，写入 `relay.json` 的 `adminTotpSecret` 后重启；之后登录要再输入认证器 App 的 6 位动态码，且面板 API 只接受会话令牌，长期 `adminToken` 仅保留 `/metrics` 抓取用途。想限制长期令牌寿命可设 `adminTokenExpiresAt`（毫秒时间戳），到期后登录与 `/metrics` 都会拒绝；忘记动态码时删掉 `adminTotpSecret` 重启即可回到单因子。
+
 ---
 

@@ -101,6 +101,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--org-key-file", default=None, dest="org_key_file", help="--issue-join 从文件读取组织密钥"
     )
+    parser.add_argument(
+        "--gen-2fa",
+        action="store_true",
+        dest="gen_2fa",
+        help="生成面板二次因子密钥并打印 otpauth:// 链接（写入 relay.json 的 adminTotpSecret）",
+    )
+    parser.add_argument(
+        "--account",
+        default="",
+        help="--gen-2fa 的账号名（默认取 relayId）",
+    )
     parser.add_argument("--log-level", default="INFO", help="日志级别（DEBUG/INFO/WARNING/ERROR）")
     return parser
 
@@ -112,6 +123,31 @@ def load_config(path: str) -> Config:
     except (FileNotFoundError, ValueError) as exc:
         print("错误: %s" % exc, file=sys.stderr)
         raise SystemExit(2)
+
+
+def run_gen_2fa(args) -> int:
+    """生成面板二次因子密钥，打印密钥与 otpauth 链接（不自动改配置）。"""
+    from . import totp
+
+    account = str(getattr(args, "account", "") or "").strip()
+    if not account:
+        try:
+            account = Config.load(args.config).relay_id
+        except Exception:  # noqa: BLE001 - 配置不存在时仍允许生成密钥
+            account = "admin"
+    secret = totp.generate_secret()
+    print("")
+    print("== 面板二次因子（TOTP）==")
+    print("  密钥     ：%s" % secret)
+    print("  otpauth  ：%s" % totp.provisioning_uri(secret, account))
+    print("")
+    print("下一步：")
+    print("  1. 把密钥写入 %s 的 adminTotpSecret 字段；" % args.config)
+    print("  2. 重启 relay（sudo bash deploy/relay-ctl.sh restart）；")
+    print("  3. 面板登录时输入认证器 App 的 6 位动态码。")
+    print("  提示：密钥等同第二把钥匙，请与 adminToken 分开保管；丢失时删除该字段并重启即可恢复单因子。")
+    print("")
+    return 0
 
 
 def _optional_module(name: str):
@@ -180,7 +216,13 @@ def build_components(config: Config):
     if admin_mod is not None and hasattr(admin_mod, "AdminServer"):
         # 面板 provider 就是 RelayServer（只读接口 + 熔断接口）
         server.admin_server = admin_mod.AdminServer(
-            config.admin_addr, config.admin_token, server, _admin_tls(config)
+            config.admin_addr,
+            config.admin_token,
+            server,
+            _admin_tls(config),
+            token_expires_at=config.admin_token_expires_at,
+            totp_secret=config.admin_totp_secret,
+            session_ttl_sec=config.admin_session_ttl_sec,
         )
     return store, server
 
@@ -220,6 +262,9 @@ def main(argv=None) -> int:
         from .init import cli_main
 
         return cli_main(args)
+
+    if args.gen_2fa:
+        return run_gen_2fa(args)
 
     if args.info or args.issue_join or args.handoff:
         from . import ops

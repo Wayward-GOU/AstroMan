@@ -2,6 +2,7 @@
 
 import shutil
 import tempfile
+import threading
 import unittest
 
 from relay import auth, protocol
@@ -126,6 +127,42 @@ class DeviceRegistryTest(unittest.IsolatedAsyncioTestCase):
         conn = DeviceConn(conn_id="c-1", org_id="org-1", device_id="dev-1", writer=BrokenWriter())
         self.registry.register(conn)
         self.assertFalse(await self.registry.send_event("org-1", "dev-1", {"type": "x"}))
+
+
+class DeviceRegistryThreadSafetyTest(unittest.TestCase):
+    """面板线程读取快照时事件循环线程仍在注册/注销，不允许抛 RuntimeError。"""
+
+    def test_snapshot_during_churn(self):
+        registry = DeviceRegistry()
+        stop = threading.Event()
+        errors = []
+
+        def churn():
+            index = 0
+            try:
+                while not stop.is_set():
+                    conn = make_conn(
+                        "c-%d" % index, device_id="dev-%d" % index, last_seen=now_ms()
+                    )
+                    registry.register(conn)
+                    registry.heartbeat(conn.device_id, {"state": "idle"})
+                    registry.mark_offline(ttl_ms=10_000)
+                    registry.unregister(conn.conn_id)
+                    index += 1
+            except Exception as exc:  # noqa: BLE001 - 把线程里的异常带回主线程断言
+                errors.append(exc)
+
+        thread = threading.Thread(target=churn)
+        thread.start()
+        try:
+            for _ in range(1000):
+                registry.snapshot("org-1")
+                registry.all()
+                registry.count()
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+        self.assertEqual(errors, [])
 
 
 class ManagersTestCase(unittest.IsolatedAsyncioTestCase):

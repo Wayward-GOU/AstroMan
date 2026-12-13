@@ -1,6 +1,6 @@
 # AstroMan 公网分布式压测联网操作说明书
 
-> 版本：v2.0.0
+> 版本：v2.0.1
 > 日期：2026-12-11
 > 适用对象：压测负责人、施压机提供方、运维与安全管理员
 > 关联文档：[relay-operations-manual.md](./relay-operations-manual.md)（部署脚本与完整运维手册）、[relay-deployment.md](./relay-deployment.md)（服务端部署与运维）、[relay-security.md](./relay-security.md)（安全基线与检查表）、[relay-protocol.md](./relay-protocol.md)（协议）、[distributed-relay-enterprise-plan.md](./distributed-relay-enterprise-plan.md)（设计）
@@ -184,7 +184,17 @@ ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com
 # 浏览器打开 http://127.0.0.1:9443/，粘贴 relay-ctl info 里的令牌
 ```
 
-安装时加 `--panel-public` 会监听 `0.0.0.0:9443` 并启用 HTTPS（自签证书），只建议在管理网使用。面板可看概览趋势、设备 CPU/内存/RTT 与详情曲线、任务邀请与隧道流量、组织、审计（支持筛选与 JSONL 导出）、指标；自动刷新可选 5/15/30 秒，吊销 / 中止 / 强制下线需要输入目标 ID 二次确认。
+安装时加 `--panel-public` 会监听 `0.0.0.0:9443` 并启用 HTTPS（自签证书），只建议在管理网使用。登录用 `relay-ctl info` 里的 `adminToken`；如需二次因子，先执行 `sudo bash deploy/relay-ctl.sh 2fa` 生成密钥，写入 `relay.json` 的 `adminTotpSecret` 并重启，之后登录还要输入认证器 App 的 6 位动态码。登录后浏览器保存默认 12 小时的会话令牌，到期或 relay 重启需重新登录。面板可看：
+
+- **概览**：在线设备 / 隧道 15 分钟趋势、配额、错误计数，以及 relay 主机 CPU / 内存 / 网卡 / 数据目录磁盘；
+- **主机告警条**：CPU、内存 ≥ 90% 或磁盘 ≥ 85% 时首屏直接提示（磁盘 ≥ 95% 标红）；
+- **设备**：CPU / 内存 / RTT / 版本与详情曲线，可导出当前筛选结果为 CSV；**任务**：邀请结果与隧道双向流量；**组织**：在线数与吊销，底部列出在线主控连接的组织、主控名称、来源 IP 与在线时长；
+- **票据**：登记票据的已用次数、过期时间与状态，泄露时可逐张撤销或勾选批量撤销（单次最多 100 张），也可导出 CSV；
+- **审计**：服务端检索（事件 / 关键字）与「加载更多（更早）」游标分页、JSONL 导出；**指标**：计数器与瞬时值，另提供 Prometheus 文本 `/metrics`（与面板同一 Bearer token，可直接接 Prometheus / VictoriaMetrics 抓取）。
+
+自动刷新可选 5 / 15 / 30 秒；吊销、中止、强制下线、撤销票据都要输入目标 ID 二次确认（批量撤销输入「确认」）。某个接口失败时状态栏会列出失败路径，遇到 404 说明目标已不存在（例如任务已关、设备已离线、票据已删）。
+
+> 组织页的来源 IP 是 relay 看到的 TCP 对端地址：部署在反向代理或 NAT 之后时是代理地址，不能当成真实客户端 IP；排查异常登录时结合审计 `org.auth_failed` 的 peer 字段。
 
 ---
 
@@ -443,6 +453,15 @@ astroman://relay?url=relay.example.com%3A443&org=<orgId>&ticket=<ticket>&tunnel=
 3. 维护窗口内替换证书并重启 relay；
 4. 用一台设备做接入冒烟，确认无指纹错误。
 
+### 10.5 升级与回滚 relay
+
+1. 先结束或关闭全部公网任务，确认面板「设备 / 隧道」没有活跃连接；
+2. 备份：`sudo relay-ctl backup`（含 `relay.db`、`relay.json`、证书与 `org.key`）；
+3. 升级：用新离线包执行 `sudo relay-ctl upgrade`（保留配置、证书与数据），或替换 `relay/` 目录后 `sudo systemctl restart astroman-relay`；
+4. 升级后自检：`sudo relay-ctl check`、`sudo relay-ctl status`、`curl -sS http://127.0.0.1:9443/healthz`，再用一台施压机做一次接入冒烟；
+5. 回滚：停服后用 `sudo relay-ctl restore <备份包> --yes` 还原数据，再换回旧版 `relay/` 代码并启动，确认证书指纹、组织密钥与面板令牌未变；
+6. relay 数据目录的升级由启动迁移自动完成，不要手工改表；桌面端与 relay 按发布说明配套升级，主从协议为 v3。
+
 ---
 
 ## 11. 故障排查
@@ -575,15 +594,15 @@ sudo bash /app/astroman/deploy/install.sh --domain relay.example.com
 sudo bash /app/astroman/deploy/uninstall.sh --yes
 
 # 上手信息 / 加入串 / 面板 / 组织密钥
-sudo bash deploy/relay-ctl.sh handoff
-sudo bash deploy/relay-ctl.sh info
-sudo bash deploy/relay-ctl.sh join --count 3
-sudo bash deploy/relay-ctl.sh panel
-sudo bash deploy/relay-ctl.sh org-key --rotate
+sudo bash /app/astroman/deploy/relay-ctl.sh handoff
+sudo bash /app/astroman/deploy/relay-ctl.sh info
+sudo bash /app/astroman/deploy/relay-ctl.sh join --count 3
+sudo bash /app/astroman/deploy/relay-ctl.sh panel
+sudo bash /app/astroman/deploy/relay-ctl.sh org-key --rotate
 
-# 自检 / 指纹 / 启动
-python3 -m relay --check --config /app/astroman/relay.json
-sudo -u astroman python3 -m relay --config /app/astroman/relay.json --print-fingerprint
+# 自检 / 指纹 / 启动（脚本会切到安装目录、按服务运行用户执行）
+sudo bash /app/astroman/deploy/relay-ctl.sh check
+sudo bash /app/astroman/deploy/relay-ctl.sh fingerprint
 sudo systemctl restart astroman-relay
 sudo journalctl -u astroman-relay -f
 

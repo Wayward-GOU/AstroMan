@@ -58,6 +58,18 @@ class HostStatsTest(unittest.TestCase):
         self.assertIsNone(snap["memUsedMb"])
         self.assertIsNone(snap["netRxKbps"])
 
+    def test_disk_usage_from_data_dir(self):
+        stats = HostStats(self.root, clock=lambda: 0.0, disk_path=self.root)
+        snap = stats.snapshot()
+        self.assertGreater(snap["diskTotalMb"], 0)
+        self.assertGreaterEqual(snap["diskUsedPct"], 0)
+        self.assertLessEqual(snap["diskUsedPct"], 100)
+
+    def test_disk_usage_missing_path(self):
+        stats = HostStats(self.root, clock=lambda: 0.0, disk_path=os.path.join(self.root, "nope"))
+        snap = stats.snapshot()
+        self.assertIsNone(snap["diskUsedPct"])
+
 
 if __name__ == "__main__":
     unittest.main()

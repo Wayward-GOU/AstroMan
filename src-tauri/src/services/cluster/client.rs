@@ -26,10 +26,10 @@ use super::protocol::take_error_samples;
 use super::protocol::{
     AbortPayload, ClusterMessage, ClusterSlaveSnapshot, DonePayload, EngineStats, EnvBundle,
     ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload, HelloRejectedPayload,
-    HostSample, PingPayload, PongPayload, PoolRefreshRequestPayload, PoolRefreshResultPayload,
-    PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload, SlaveRequestInfo,
-    StartPayload, TimeAckPayload, TimeProbePayload, DEFAULT_PORT, ENV_BUNDLE_VERSION,
-    HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
+    HostSample, NodeFacts, PingPayload, PongPayload, PoolRefreshRequestPayload,
+    PoolRefreshResultPayload, PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload,
+    SlaveRequestInfo, StartPayload, TimeAckPayload, TimeProbePayload, DEFAULT_PORT,
+    ENV_BUNDLE_VERSION, HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
 };
 use super::server::local_node_name;
 use crate::commands::stress::{
@@ -172,7 +172,15 @@ fn parse_port(text: &str) -> Result<u16, String> {
 struct SlaveState {
     status: String,
     master_addr: String,
+    /// 主节点展示名：进入会话后由 HelloAck 下发
+    master_name: Option<String>,
+    /// 主节点身份与配置：进入会话后由 HelloAck 下发
+    master_facts: Option<NodeFacts>,
     node_name: String,
+    /// 真实设备指纹：与发现 / 邀请使用的设备号一致
+    device_id: String,
+    /// 本机身份与配置：加入时上报给主节点
+    facts: Option<NodeFacts>,
     node_id: Option<String>,
     plan_name: Option<String>,
     target: Option<String>,
@@ -234,7 +242,11 @@ impl SlaveState {
         Self {
             status: "connecting".to_string(),
             master_addr,
+            master_name: None,
+            master_facts: None,
             node_name,
+            device_id: String::new(),
+            facts: None,
             node_id: None,
             plan_name: None,
             target: None,
@@ -310,6 +322,8 @@ impl SlaveState {
         ClusterSlaveSnapshot {
             status: self.status.clone(),
             master_addr: self.master_addr.clone(),
+            master_name: self.master_name.clone(),
+            master_facts: self.master_facts.clone(),
             node_name: self.node_name.clone(),
             node_id: self.node_id.clone(),
             plan_name: self.plan_name.clone(),
@@ -538,6 +552,20 @@ impl ClusterSlave {
             master.addr.clone(),
             node_name.clone(),
         )));
+        // 本机身份与配置：设备号必须与发现 / 邀请使用的设备号一致，
+        // 否则主节点校验邀请令牌时会判为「设备不匹配」。
+        {
+            let facts = app
+                .try_state()
+                .map(|state| super::presence::local_facts(Some(state.inner())));
+            let mut guard = state.lock();
+            guard.device_id = facts
+                .as_ref()
+                .map(|item| item.machine_id.clone())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| node_name.clone());
+            guard.facts = facts;
+        }
         let abort = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(Notify::new());
         let snapshot = state.lock().snapshot();
@@ -752,15 +780,21 @@ async fn run_slave(
             }),
         }
     };
+    let (device_id, node_facts) = {
+        let guard = state.lock();
+        (guard.device_id.clone(), guard.facts.clone())
+    };
     let _ = tx.try_send(ClusterMessage::Hello(HelloPayload {
         version: PROTOCOL_VERSION,
         pair_code,
         node_name: node_name.clone(),
         join_mode: Some(join_mode.clone()),
         invite_token: (!invite_token.is_empty()).then_some(invite_token),
-        device_id: Some(node_name.clone()),
+        device_id: (!device_id.trim().is_empty()).then_some(device_id),
         capacity_concurrent: capacity,
         node_capacity,
+        facts: node_facts,
+        node_facts: true,
         public_key: Some(slave_public),
         pool_columns: true,
         pool_crypto: true,
@@ -874,6 +908,8 @@ async fn run_slave(
                         public_key,
                         pool_refresh_relay,
                         resume_token: ack_token,
+                        master_name,
+                        master_facts,
                         ..
                     }) => {
                         if version != PROTOCOL_VERSION {
@@ -905,6 +941,8 @@ async fn run_slave(
                             guard.node_id = Some(node_id);
                             guard.master_job_id = Some(job_id);
                             guard.joined_at = Some(now_ms());
+                            guard.master_name = master_name;
+                            guard.master_facts = master_facts;
                         }
                         emit_state(app.as_ref(), &state);
                     }
@@ -2015,15 +2053,21 @@ async fn try_resume_once(
         }
         let _ = sink.close().await;
     });
+    let (device_id, node_facts) = {
+        let guard = state.lock();
+        (guard.device_id.clone(), guard.facts.clone())
+    };
     let _ = tx.try_send(ClusterMessage::Hello(HelloPayload {
         version: PROTOCOL_VERSION,
         pair_code: String::new(),
         node_name: node_name.to_string(),
         join_mode: Some("request".to_string()),
         invite_token: None,
-        device_id: Some(node_name.to_string()),
+        device_id: (!device_id.trim().is_empty()).then_some(device_id),
         capacity_concurrent: None,
         node_capacity: None,
+        facts: node_facts,
+        node_facts: true,
         public_key: None,
         pool_columns: true,
         pool_crypto: true,

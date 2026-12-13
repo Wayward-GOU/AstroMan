@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import sys
+import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -129,6 +130,8 @@ def collect_info(config_path: str, show_token: bool = False) -> Dict[str, Any]:
         masked = token[:4] + "…" + token[-4:] if len(token) > 8 else "…"
     else:
         masked = token
+    token_expires_at = config.admin_token_expires_at
+    token_expired = bool(token_expires_at) and int(token_expires_at) <= int(time.time() * 1000)
     return {
         "relayId": config.relay_id,
         "configPath": os.path.abspath(config_path),
@@ -140,6 +143,10 @@ def collect_info(config_path: str, show_token: bool = False) -> Dict[str, Any]:
         "adminToken": masked,
         "adminTokenSet": bool(token),
         "adminTokenShown": bool(show_token),
+        "adminTokenExpiresAt": token_expires_at,
+        "adminTokenExpired": token_expired,
+        "adminTotpEnabled": bool(config.admin_totp_secret),
+        "adminSessionTtlHours": config.admin_session_ttl_sec // 3600,
         "fingerprint": fingerprint,
         "orgId": org_id,
         "orgKey": org_key_display,
@@ -165,6 +172,19 @@ def print_info(info: Dict[str, Any]) -> None:
         print("  面板令牌   ：%s%s" % (info["adminToken"], suffix))
     else:
         print("  面板令牌   ：未配置，请检查 relay.json")
+    if info.get("adminTokenExpiresAt"):
+        expired = "（已过期，请更新 adminToken）" if info.get("adminTokenExpired") else ""
+        print(
+            "  令牌有效期 ：%s%s"
+            % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(info["adminTokenExpiresAt"]) / 1000)), expired)
+        )
+    else:
+        print("  令牌有效期 ：长期有效（可配置 adminTokenExpiresAt 限制）")
+    if info.get("adminTotpEnabled"):
+        print("  二次因子   ：已启用（登录需认证器 App 的 6 位动态码）")
+    else:
+        print("  二次因子   ：未启用（sudo bash deploy/relay-ctl.sh 2fa 生成密钥）")
+    print("  会话有效期 ：%d 小时" % int(info.get("adminSessionTtlHours") or 12))
     print("  证书指纹   ：%s" % (info["fingerprint"] or "（TLS 未启用）"))
     if info.get("orgKeySet"):
         print("  组织密钥   ：%s" % info["orgKey"])
@@ -322,6 +342,7 @@ def run_handoff(args: Any) -> int:
     print("隧道端口   : %d" % int(args.tunnel_port))
     print("面板地址   : %s" % info["admin"]["url"])
     print("面板令牌   : %s" % info["adminToken"])
+    print("面板二次因子: %s" % ("已启用（登录另需 6 位动态码）" if info.get("adminTotpEnabled") else "未启用"))
     print("面板访问   : %s" % info["admin"]["hint"])
     print("")
     for index, item in enumerate(tickets, 1):

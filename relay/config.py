@@ -11,6 +11,8 @@ import ssl
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
 
+from .totp import normalize_secret as normalize_totp_secret
+
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 TLS_VERSION_MAP = {
@@ -160,6 +162,12 @@ class Config:
     admin_addr: str
     admin_token: str
     data_dir: str
+    # 面板令牌的绝对过期时间（毫秒）；为空表示长期有效（仅建议配合回环监听）
+    admin_token_expires_at: Optional[int] = None
+    # 面板二次因子：base32 TOTP 密钥；为空表示只校验 adminToken
+    admin_totp_secret: str = ""
+    # 面板会话有效期（秒）：登录后签发的短期凭据，到期需重新登录
+    admin_session_ttl_sec: int = 12 * 3600
     tls: TlsConfig = field(default_factory=TlsConfig)
     limits: Limits = field(default_factory=Limits)
 
@@ -185,6 +193,18 @@ class Config:
         listen = data.get("listen") or {}
         if not isinstance(listen, dict):
             raise ValueError("listen 必须是 JSON 对象")
+        expires_raw = data.get("adminTokenExpiresAt")
+        if expires_raw in (None, "", 0):
+            token_expires_at = None
+        else:
+            try:
+                token_expires_at = int(expires_raw)
+            except (TypeError, ValueError):
+                raise ValueError("adminTokenExpiresAt 必须是毫秒时间戳")
+        try:
+            session_ttl_hours = int(data.get("adminSessionTtlHours", 12))
+        except (TypeError, ValueError):
+            raise ValueError("adminSessionTtlHours 必须是整数小时")
         return cls(
             relay_id=str(data.get("relayId") or "relay-01"),
             control_addr=str(listen.get("control") or "0.0.0.0:443"),
@@ -192,6 +212,9 @@ class Config:
             admin_addr=str(listen.get("admin") or "127.0.0.1:9443"),
             admin_token=str(data.get("adminToken") or ""),
             data_dir=str(data.get("dataDir") or "./relay-data"),
+            admin_token_expires_at=token_expires_at,
+            admin_totp_secret=str(data.get("adminTotpSecret") or "").strip(),
+            admin_session_ttl_sec=session_ttl_hours * 3600,
             tls=TlsConfig.from_dict(data.get("tls")),
             limits=Limits.from_dict(data.get("limits")),
         )
@@ -206,6 +229,16 @@ class Config:
             raise ValueError("dataDir 不能为空")
         if len(self.admin_token) < 16:
             raise ValueError("adminToken 至少 16 字符（生产建议 32 字符）")
+        if self.admin_token_expires_at is not None:
+            if self.admin_token_expires_at <= 0:
+                raise ValueError("adminTokenExpiresAt 必须是正整数毫秒时间戳")
+        if self.admin_totp_secret:
+            try:
+                normalize_totp_secret(self.admin_totp_secret)
+            except ValueError as exc:
+                raise ValueError("adminTotpSecret 非法：%s" % exc)
+        if self.admin_session_ttl_sec < 300 or self.admin_session_ttl_sec > 7 * 24 * 3600:
+            raise ValueError("adminSessionTtlHours 需在 1..168 之间")
         for name in (
             "max_online_agents_per_org",
             "max_nodes_per_job",

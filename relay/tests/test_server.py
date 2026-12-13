@@ -373,6 +373,48 @@ class RelayServerTest(unittest.IsolatedAsyncioTestCase):
         await self.server.start()
         self.assertEqual(self.store.get_job("job-restart")["status"], "closed")
 
+    async def test_admin_provider_exposes_running_loop(self):
+        """面板线程依赖 provider.loop 调度异步动作，start 之后必须可用。"""
+        loop = self.server.loop
+        self.assertIsNotNone(loop)
+        self.assertTrue(loop.is_running())
+
+    def test_overview_reports_host_disk_and_alerts(self):
+        """概览要带主机磁盘采样与告警字段，面板据此渲染首屏提示。"""
+        overview = self.server.overview()
+        self.assertIn("diskUsedPct", overview["host"])
+        self.assertIsInstance(overview["alerts"], list)
+
+    async def test_masters_reports_peer_and_since(self):
+        """组织页要能看到主控连接来源 IP 与建立时间，用于排查异常登录。"""
+        master = await self.connect("master")
+        await self.register_org(master)
+        masters = self.server.masters()
+        self.assertEqual(len(masters), 1)
+        item = masters[0]
+        self.assertEqual(item["orgId"], self.org_id)
+        self.assertEqual(item["masterName"], "master-1")
+        self.assertTrue(item["remote"].startswith("127.0.0.1:"), item["remote"])
+        self.assertTrue(item["connId"].startswith("c"))
+        self.assertGreater(item["since"], 0)
+
+    async def test_revoke_tickets_batch_reports_missing(self):
+        """批量撤销要逐个跨组织定位：存在即吊销并写审计，不存在进 missing。"""
+        master = await self.connect("master")
+        await self.register_org(master)
+        ticket = await self.create_ticket(master)
+        ticket_id = ticket["ticketId"]
+
+        result = await self.server.revoke_tickets([ticket_id, "tk-missing"])
+        self.assertEqual(result["requested"], 2)
+        self.assertEqual(result["revoked"], [ticket_id])
+        self.assertEqual(result["missing"], ["tk-missing"])
+
+        stored = self.store.list_tickets(self.org_id)
+        self.assertTrue(stored[0]["revoked"])
+        kinds = [row["kind"] for row in self.store.list_audit(50)]
+        self.assertIn("ticket.revoked", kinds)
+
     async def test_master_offline_grace_closes_jobs(self):
         """主控全部离线超过宽限期后，任务自动关闭，避免占满并发配额。"""
         master = await self.connect("master")
@@ -905,6 +947,43 @@ class ConfigTest(unittest.TestCase):
 
     def test_admin_token_length(self):
         config = self._base(admin_token="short")
+        with self.assertRaises(ValueError):
+            config.validate()
+        shutil.rmtree(config.data_dir, ignore_errors=True)
+
+    def test_admin_2fa_and_session_config(self):
+        directory = tempfile.mkdtemp(prefix="relay-cfg-")
+        config = Config.from_dict(
+            {
+                "relayId": "r-2fa",
+                "listen": {
+                    "control": "127.0.0.1:1443",
+                    "tunnel": "127.0.0.1:8444",
+                    "admin": "127.0.0.1:9443",
+                },
+                "adminToken": "x" * 32,
+                "adminTokenExpiresAt": 1900000000000,
+                "adminTotpSecret": "GEZD GNBV GY3T QOJQ GEZD GNBV GY3T QOJQ",
+                "adminSessionTtlHours": 6,
+                "dataDir": directory,
+                "tls": {"enabled": False},
+            }
+        )
+        config.validate()
+        self.assertEqual(config.admin_token_expires_at, 1900000000000)
+        self.assertEqual(config.admin_session_ttl_sec, 6 * 3600)
+        self.assertTrue(config.admin_totp_secret)
+        shutil.rmtree(directory, ignore_errors=True)
+
+    def test_invalid_admin_2fa_secret_rejected(self):
+        config = self._base(admin_totp_secret="abc")
+        with self.assertRaises(ValueError) as ctx:
+            config.validate()
+        self.assertIn("adminTotpSecret", str(ctx.exception))
+        shutil.rmtree(config.data_dir, ignore_errors=True)
+
+    def test_invalid_admin_session_ttl_rejected(self):
+        config = self._base(admin_session_ttl_sec=60)
         with self.assertRaises(ValueError):
             config.validate()
         shutil.rmtree(config.data_dir, ignore_errors=True)

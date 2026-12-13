@@ -573,7 +573,7 @@ idle → invited → pending_user → accepted → tunnel → running → done/a
 ### 4.13 运维接口
 
 - `GET /healthz`：进程存活、SQLite 可写、监听正常。
-- `GET /api/metrics`：JSON 计数器；可选 Prometheus 文本。
+- `GET /api/metrics`：JSON 计数器；`GET /metrics`：Prometheus 文本（`text/plain; version=0.0.4`，Bearer token）。
 - 指标：连接数、在线 agent、活跃隧道、邀请结果计数、错误码计数、控制延迟、转发字节。
 
 ---
@@ -1151,7 +1151,7 @@ enum ClusterErrorKind {
 
 ### 13.3 relay 管理接口
 
-`GET /api/overview`、`/api/orgs`、`/api/devices`、`/api/jobs`、`/api/audit`、`/api/metrics`、`/api/history`、`/api/invites`、`/api/tunnel-stats`、`/healthz`；`POST /api/jobs/{id}/kill`、`/api/orgs/{id}/revoke`、`/api/devices/{id}/offline`。
+`GET /api/overview`、`/api/orgs`、`/api/devices`、`/api/jobs`、`/api/audit`、`/api/metrics`、`/api/history`、`/api/invites`、`/api/tunnel-stats`、`/api/tickets`、`/metrics`、`/healthz`；`POST /api/jobs/{id}/kill`、`/api/orgs/{id}/revoke`、`/api/devices/{id}/offline`、`/api/tickets/{id}/revoke`。
 
 ## 14. UI/UX 设计
 

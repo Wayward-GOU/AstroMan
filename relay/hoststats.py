@@ -2,18 +2,26 @@
 
 面板概览要回答「这台中转机自己吃不吃紧」，这里只读 Linux /proc；
 其他平台返回 None，面板显示 —。CPU 与网速需要两次采样做差，
-第一次调用只建立基线，返回 None。
+第一次调用只建立基线，返回 None。磁盘占用按数据目录所在分区统计，
+因为审计库与 WAL 是 relay 唯一持续增长的文件。
 """
 
+import shutil
 import time
 from typing import Callable, Dict, Optional
 
 
 class HostStats:
-    """按需采样主机 CPU / 内存 / 网卡速率，结果带缓存基线。"""
+    """按需采样主机 CPU / 内存 / 网卡速率 / 磁盘占用，结果带缓存基线。"""
 
-    def __init__(self, proc_root: str = "/proc", clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        proc_root: str = "/proc",
+        clock: Callable[[], float] = time.monotonic,
+        disk_path: str = "/",
+    ) -> None:
         self.proc_root = proc_root.rstrip("/")
+        self.disk_path = disk_path or "/"
         self._clock = clock
         # (ts, cpu_total, cpu_idle, rx_bytes, tx_bytes)
         self._last = None  # type: Optional[tuple]
@@ -22,6 +30,7 @@ class HostStats:
         cpu_total, cpu_idle = self._read_cpu()
         rx, tx = self._read_net()
         mem = self._read_mem()
+        disk = self._read_disk()
         now = self._clock()
         cpu_pct = None
         rx_kbps = None
@@ -45,6 +54,9 @@ class HostStats:
             "memTotalMb": None if mem is None else _round(mem[1], 0),
             "netRxKbps": _round(rx_kbps, 1),
             "netTxKbps": _round(tx_kbps, 1),
+            "diskUsedMb": None if disk is None else _round(disk[0], 0),
+            "diskTotalMb": None if disk is None else _round(disk[1], 0),
+            "diskUsedPct": None if disk is None else _round(disk[2], 1),
             "sampledAt": int(time.time() * 1000),
         }
 
@@ -103,6 +115,18 @@ class HostStats:
             rx_total += int(fields[0])
             tx_total += int(fields[8])
         return rx_total, tx_total
+
+
+    def _read_disk(self):
+        """返回 (已用 MB, 总量 MB, 已用百分比)；路径不可用时返回 None。"""
+        try:
+            usage = shutil.disk_usage(self.disk_path)
+        except (OSError, ValueError):
+            return None
+        total_mb = usage.total / (1024.0 * 1024.0)
+        used_mb = usage.used / (1024.0 * 1024.0)
+        pct = (100.0 * usage.used / usage.total) if usage.total else 0.0
+        return used_mb, total_mb, pct
 
 
 def _round(value, digits):

@@ -6,6 +6,7 @@
 #   sudo bash deploy/relay-ctl.sh handoff
 #   sudo bash deploy/relay-ctl.sh join --count 3
 #   sudo bash deploy/relay-ctl.sh panel
+#   sudo bash deploy/relay-ctl.sh 2fa
 #   sudo bash deploy/relay-ctl.sh status
 #   sudo bash deploy/relay-ctl.sh fingerprint
 #   sudo bash deploy/relay-ctl.sh logs
@@ -52,7 +53,7 @@ cleanup_restore() {
 }
 
 usage() {
-  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -179,7 +180,13 @@ from relay.ops import collect_info
 info = collect_info(sys.argv[1])
 print("面板监听：%s" % info["admin"]["listen"])
 print("访问方式：%s" % info["admin"]["hint"])
+print("二次因子：%s" % ("已启用" if info.get("adminTotpEnabled") else "未启用"))
 print("查看令牌：sudo bash deploy/relay-ctl.sh info")' "${CONFIG_FILE}"
+}
+
+cmd_2fa() {
+  require_install
+  run_relay python3 -m relay --config "${CONFIG_FILE}" --gen-2fa "$@"
 }
 
 cmd_status() {
@@ -404,6 +411,7 @@ case "${COMMAND}" in
   join) cmd_join "$@" ;;
   org-key) cmd_org_key "$@" ;;
   panel) cmd_panel "$@" ;;
+  2fa) cmd_2fa "$@" ;;
   fingerprint) cmd_fingerprint "$@" ;;
   status) cmd_status "$@" ;;
   logs) cmd_logs "$@" ;;

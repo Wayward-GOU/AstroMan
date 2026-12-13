@@ -26,11 +26,11 @@
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
 | Python 编译 | `python3 -m compileall -q relay tools` | 通过 |
-| Python 测试 | `python3 -m unittest discover -s relay/tests` | **139 passed** |
+| Python 测试 | `python3 -m unittest discover -s relay/tests` | **186 passed** |
 | Shell 语法 | `bash -n deploy/install-relay.sh deploy/bootstrap-relay.sh` | 通过 |
 | Rust 格式 | `cargo fmt --check --all` | 通过 |
 | Rust Clippy | `cargo clippy --lib --all-targets -- -D warnings` | 通过 |
-| Rust 测试 | `cargo test --lib` | **573 passed，12 ignored**（P4 新增任务映射、隧道桥接、邀请/票据、令牌重连；ignored 含真实 TLS 控制面与端到端隧道联调） |
+| Rust 测试 | `cargo test --lib` | **575 passed，12 ignored**（P4 新增任务映射、隧道桥接、邀请/票据、令牌重连；ignored 含真实 TLS 控制面与端到端隧道联调） |
 | 依赖审计 | `cargo audit` | 通过；6 个 allowed warning（unmaintained 传递依赖），无未处理漏洞 |
 | 前端类型 | `npx vue-tsc --noEmit` | 通过 |
 | 前端构建 | `npm run build` | 通过（仅既有大 chunk 提示） |
@@ -143,8 +143,8 @@
 
 ### Gate A：代码与自动化（已通过）
 
-- [x] Python 139 测试通过
-- [x] Rust 573 测试通过、12 ignored（含真实 TLS 控制面与端到端隧道手动用例）
+- [x] Python 186 测试通过
+- [x] Rust 575 测试通过、12 ignored（含真实 TLS 控制面与端到端隧道手动用例）
 - [x] Clippy `-D warnings`、fmt 通过
 - [x] 前端 484 单元测试通过、`vue-tsc`、生产构建通过
 - [x] UI 门禁、release 安全断言通过

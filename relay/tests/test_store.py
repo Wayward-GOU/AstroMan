@@ -106,6 +106,19 @@ class StoreTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.revoke_ticket("tk-nope", self.org_id)
 
+    def test_revoke_ticket_any_resolves_org(self):
+        """面板只有 ticketId：跨组织吊销要能定位所属组织并立即失效。"""
+        self._seed_org()
+        ticket = self.store.create_tickets(self.org_id, 1, ttl_sec=3600, max_uses=1)[0]
+        self.assertEqual(self.store.revoke_ticket_any(ticket["ticketId"]), self.org_id)
+        with self.assertRaises(ValueError) as ctx:
+            self.store.consume_ticket_token(self.org_id, ticket["ticket"])
+        self.assertEqual(str(ctx.exception), "ticket_revoked")
+
+    def test_revoke_ticket_any_unknown(self):
+        with self.assertRaises(ValueError):
+            self.store.revoke_ticket_any("tk-nope")
+
     # ---- 设备 ----
 
     def test_device_upsert_and_list(self):
@@ -222,6 +235,34 @@ class StoreTestCase(unittest.TestCase):
         for index in range(5):
             self.store.audit("test", detail={"i": index})
         self.assertEqual(len(self.store.list_audit(2)), 2)
+
+    def test_query_audit_cursor_pagination(self):
+        for index in range(5):
+            self.store.audit("test", detail={"i": index})
+        first, cursor = self.store.query_audit(limit=2)
+        self.assertEqual([row["detail"]["i"] for row in first], [4, 3])
+        self.assertIsNotNone(cursor)
+        second, cursor2 = self.store.query_audit(limit=2, before_id=cursor)
+        self.assertEqual([row["detail"]["i"] for row in second], [2, 1])
+        third, cursor3 = self.store.query_audit(limit=2, before_id=cursor2)
+        self.assertEqual([row["detail"]["i"] for row in third], [0])
+        self.assertIsNone(cursor3, "没有更早记录时游标必须为空")
+
+    def test_query_audit_filters(self):
+        self.store.audit("job.closed", org_id="org-a", job_id="job-1", detail={"reason": "done"})
+        self.store.audit("device.offline", org_id="org-b", device_id="dev-1")
+        self.store.audit("job.closed", org_id="org-a", job_id="job-2", detail={"reason": "killed"})
+
+        items, _cursor = self.store.query_audit(kind="job.closed")
+        self.assertEqual(len(items), 2)
+        items, _cursor = self.store.query_audit(org_id="org-b")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["kind"], "device.offline")
+        items, _cursor = self.store.query_audit(keyword="killed")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["jobId"], "job-2")
+        items, _cursor = self.store.query_audit(keyword="100%_done")
+        self.assertEqual(items, [], "关键字里的 % 与 _ 必须按字面匹配")
 
 
 class StoreSchemaTest(unittest.TestCase):

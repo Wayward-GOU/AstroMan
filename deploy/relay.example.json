@@ -12,6 +12,7 @@
     "minVersion": "tls1.2"
   },
   "adminToken": "change-me-32-bytes-change-me-32-bytes",
+  "adminSessionTtlHours": 12,
   "dataDir": "/app/astroman/data",
   "publicUrl": "relay.example.com:443",
   "limits": {

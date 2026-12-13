@@ -1700,6 +1700,19 @@ function clusterHealthText(node: ClusterReportMeta['nodes'][number]): string {
   return node.health?.message ? `${label}（${node.health.message}）` : label
 }
 
+/** 节点系统 / 架构 / 版本：旧报告 / 旧节点显示「未上报」 */
+function nodeFactsText(node: { facts?: { os?: string; osVersion?: string; arch?: string; appVersion?: string } | null }): string {
+  const facts = node.facts
+  if (!facts?.os) return '未上报'
+  const system = `${facts.os}${facts.osVersion ? ` ${facts.osVersion}` : ''}`
+  return `${system} · ${facts.arch || '—'} · v${facts.appVersion || '—'}`
+}
+
+/** 节点链路类型：局域网 / 公网 relay */
+function nodeTransportText(node: { transport?: string | null }): string {
+  return node.transport === 'relay' ? '公网' : '局域网'
+}
+
 /**
  * 分布式压测区块：集群概览、峰值专题与节点贡献表。
  * 页面与 Excel 都已经有这部分，HTML 导出此前完全缺失，导致集群报告只能看到合并后的单机指标。
@@ -1715,6 +1728,13 @@ function clusterBlock(detail: ReportDetail): string {
   const headRows = kvRows([
     ['协议版本', `v${cluster.protocolVersion}`],
     ['主节点', escapeHtml(cluster.masterNode || '—')],
+    [
+      '传输方式',
+      cluster.transport === 'relay'
+        ? `公网 relay${cluster.relayId ? ` #${escapeHtml(cluster.relayId)}` : ''}`
+        : '局域网',
+    ],
+    ['时钟质量', escapeHtml(cluster.clockQuality || 'unknown')],
     ['节点数', fmtInt(nodes.length)],
     ['集群总 QPS', `${fmtInt(totalQps)} req/s`],
     ['节点平均 QPS 合计', `${fmtInt(nodeQpsSum)} req/s`],
@@ -1751,6 +1771,8 @@ function clusterBlock(detail: ReportDetail): string {
     escapeHtml(node.name || '—'),
     node.role === 'master' ? '主节点' : '从节点',
     `<span class="mono break">${escapeHtml(node.addr || '—')}</span>`,
+    escapeHtml(nodeFactsText(node)),
+    escapeHtml(nodeTransportText(node)),
     fmtNum(node.weight, 2),
     fmtInt(node.concurrent),
     fmtNum(node.qpsAvg),
@@ -1819,9 +1841,9 @@ ${
   nodeRows.length
     ? `<div class="sub">节点贡献<span class="hint">贡献占比 = 节点请求数 ÷ 总请求数</span></div>
 ${tableHtml(
-  ['节点', '角色', '地址', '权重', '分配并发', '平均 QPS', '峰值 QPS', '峰值并发', '贡献占比', '采集健康', '资源峰值', '时钟偏移', '丢弃采样', '施压窗口'],
+  ['节点', '角色', '地址', '系统 / 版本', '链路', '权重', '分配并发', '平均 QPS', '峰值 QPS', '峰值并发', '贡献占比', '采集健康', '资源峰值', '时钟偏移', '丢弃采样', '施压窗口'],
   nodeRows,
-  [3, 4, 5, 6, 7, 8, 12],
+  [5, 6, 7, 8, 9, 10, 14],
 )}`
     : '<div class="note">未记录节点明细。</div>'}`
 }
@@ -2601,6 +2623,8 @@ ${
     return [
       `<span class="mono">${escapeHtml(node.name)}</span><span class="hint">${node.role === 'master' ? '主节点' : '从节点'}</span>`,
       `<span class="mono break">${escapeHtml(node.addr || '—')}</span>`,
+      escapeHtml(nodeFactsText(node)),
+      escapeHtml(nodeTransportText(node)),
       node.startMs ? fmtTime(node.startMs) : '—',
       total == null ? '—' : fmtInt(total),
       `${success == null ? '—' : fmtInt(success)} / ${errors == null ? '—' : fmtInt(errors)}`,
@@ -2615,9 +2639,9 @@ ${
   })
   const loadGeneratorBlock = `<div class="sub">施压机明细<span class="hint">请求数、TPS 与出站带宽按该施压机自身施压窗口统计</span></div>
 ${tableHtml(
-  ['施压机', '地址', '开始时间', '总请求', '成功 / 失败', '并发', '成功率', '平均耗时', 'TPS', '出站带宽平均'],
+  ['施压机', '地址', '系统 / 版本', '链路', '开始时间', '总请求', '成功 / 失败', '并发', '成功率', '平均耗时', 'TPS', '出站带宽平均'],
   loadRows,
-  [3, 4, 5, 6, 7, 8, 9],
+  [5, 6, 7, 8, 9, 10, 11],
 )}`
 
   // URL / 施压机对比图：单 URL 或单机时没有对比意义，直接省略
@@ -3335,6 +3359,8 @@ export function buildReportSheets(
           '施压机',
           '角色',
           '地址',
+          '系统 / 版本',
+          '链路',
           '状态',
           '开始时间',
           '结束时间',
@@ -3356,6 +3382,8 @@ export function buildReportSheets(
             node.name,
             node.role === 'master' ? '主节点' : '从节点',
             node.addr || '—',
+            nodeFactsText(node),
+            nodeTransportText(node),
             node.status,
             node.startMs ? fmtTime(node.startMs) : '—',
             node.endMs ? fmtTime(node.endMs) : '—',

@@ -209,6 +209,7 @@ note_file_links(note_id, file_id, created_at)   -- 联合主键 + ON DELETE CASC
 - 时钟：`clock_drift_ms` 开跑后每 60 秒用 `TimeProbe` / `TimeAck` 复测（序号基数 `RECHECK_SEQ_BASE = 900_000`，阈值 `CLOCK_DRIFT_WARN_MS = 50.0`）；复测分支**只更新 `clock_drift_ms`，不改已校准的 offset**
 - 配对防枚举：`PAIR_FAIL_TOTAL = 10` 次失败后按 IP 5 次 / 10 秒节流（`register_pair_failure`）
 - 历史（`services/cluster/history.rs`，DB_VERSION 21 起）：`cluster_jobs_list` / `cluster_job_detail` / `cluster_jobs_clear` / `cluster_slave_history_list` / `cluster_slave_history_clear`；主节点任务表存计划名、状态、节点数、总并发、平均 QPS、报告号与 `incomplete`（有节点失联或采样缺失）；从机历史存 `host_cpu_peak` / `net_peak_kbps` 等本机峰值，只在本机可见
+- 节点身份（DB v27）：从节点 `HelloPayload.facts` 上报 `NodeFacts`（`hostName / os / osVersion / arch / appVersion / cores / memGb / ips / machineId / fdLimit / budget`）与能力位 `nodeFacts`；主节点在 `HelloAckPayload` 回 `masterName / masterFacts`，从节点页面展示「我连的是谁」。`cluster_workers` 新增 `device_id / facts_json / transport / relay_id`，快照、历史、报告与诊断包共用同一组字段；旧节点缺省为 `None`，前端显示「未上报」，不做推断。`transport` 在 `set_relay_transport` 时统一改写为 `relay` 并带 `relayId`
 - 新增快照字段后同步 `ClusterNodeInfo` / `ClusterMasterSnapshot` / `ClusterJobDetail` 与前端 digest（航仔 `clusterNodeDigest` / `clusterJobDigest` / `clusterWorkerDigest` / `clusterSlaveHistoryDigest`）
 - 改完跑 `cargo test --lib cluster`（分配、合并、池切片、失联、时钟复测、双机 smoke），并行偶发失败时加 `--test-threads=1`
 

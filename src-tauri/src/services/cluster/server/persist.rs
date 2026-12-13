@@ -10,6 +10,14 @@ pub(super) struct WorkerRow {
     pub(super) name: String,
     pub(super) addr: String,
     pub(super) role: String,
+    /// 设备指纹：审批通过后仍保留，供历史与报告核对
+    pub(super) device_id: Option<String>,
+    /// 节点身份与配置（NodeFacts 的 JSON 快照）
+    pub(super) facts_json: Option<String>,
+    /// 链路类型：lan / relay
+    pub(super) transport: String,
+    /// 公网 relay 任务标识
+    pub(super) relay_id: Option<String>,
     pub(super) weight: f64,
     pub(super) concurrent: u32,
     pub(super) status: String,
@@ -64,6 +72,13 @@ pub(super) fn upsert_worker(pool: &DbPool, job_id: i64, node: &NodeState) -> Res
             name: node.name.clone(),
             addr: node.addr.clone(),
             role: node.role.clone(),
+            device_id: node.device_id.clone(),
+            facts_json: node
+                .facts
+                .as_ref()
+                .and_then(|facts| serde_json::to_string(facts).ok()),
+            transport: node.transport.clone(),
+            relay_id: node.relay_id.clone(),
             weight: node.weight,
             concurrent: node.concurrent,
             status: node.status.clone(),
@@ -83,13 +98,18 @@ pub(super) fn upsert_worker(pool: &DbPool, job_id: i64, node: &NodeState) -> Res
 pub(super) fn update_worker(pool: &DbPool, job_id: i64, node: &WorkerRow) -> Result<(), String> {
     let conn = pool.get().map_err(err)?;
     conn.execute(
-        "INSERT INTO cluster_workers (job_id, node_name, addr, role, weight, concurrent, status,
+        "INSERT INTO cluster_workers (job_id, node_name, addr, role, device_id, facts_json,
+            transport, relay_id, weight, concurrent, status,
             qps, cpu, mem, clock_offset_ms, clock_uncertainty_ms, dropped_samples, joined_at,
             last_seen_at, error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
          ON CONFLICT(job_id, node_name) DO UPDATE SET
             addr = excluded.addr,
             role = excluded.role,
+            device_id = excluded.device_id,
+            facts_json = excluded.facts_json,
+            transport = excluded.transport,
+            relay_id = excluded.relay_id,
             weight = excluded.weight,
             concurrent = excluded.concurrent,
             status = excluded.status,
@@ -106,6 +126,10 @@ pub(super) fn update_worker(pool: &DbPool, job_id: i64, node: &WorkerRow) -> Res
             node.name,
             node.addr,
             node.role,
+            node.device_id,
+            node.facts_json,
+            node.transport,
+            node.relay_id,
             node.weight,
             node.concurrent,
             node.status,

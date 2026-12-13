@@ -1266,6 +1266,14 @@ function fmtBytes(v: number | undefined | null) {
   return `${value >= 100 || index === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`
 }
 
+/** 施压机系统 / 架构 / 版本：旧报告显示「未上报」 */
+function nodeFactsText(node: { facts?: { os?: string; osVersion?: string; arch?: string; appVersion?: string } | null }): string {
+  const facts = node.facts
+  if (!facts?.os) return '未上报'
+  const system = `${facts.os}${facts.osVersion ? ` ${facts.osVersion}` : ''}`
+  return `${system} · ${facts.arch || '—'} · v${facts.appVersion || '—'}`
+}
+
 function fmtTime(ts?: number | null) {
   return formatDateTime(ts)
 }
@@ -2438,7 +2446,12 @@ function remove() {
           <div class="card-head">
             <div>
               <div class="card-title">施压机详情</div>
-              <div class="card-sub">单机 1 行、集群按节点展开；缺失字段显示「—」，不做推断</div>
+              <div class="card-sub">
+                单机 1 行、集群按节点展开；缺失字段显示「—」，不做推断
+                <template v-if="cluster?.transport === 'relay'">
+                  · 公网 relay 任务<template v-if="cluster.relayId"> #{{ cluster.relayId }}</template>
+                </template>
+              </div>
             </div>
           </div>
           <div class="data-table cluster-nodes">
@@ -2448,6 +2461,8 @@ function remove() {
                   <th>施压机</th>
                   <th class="col-narrow">角色</th>
                   <th>地址</th>
+                  <th>系统 / 版本</th>
+                  <th class="col-narrow">链路</th>
                   <th>开始时间</th>
                   <th>总请求</th>
                   <th>成功 / 失败</th>
@@ -2464,6 +2479,8 @@ function remove() {
                   <td class="mono">{{ node.name }}</td>
                   <td class="col-narrow">{{ node.role === 'master' ? '主节点' : '从节点' }}</td>
                   <td class="mono">{{ node.addr || '—' }}</td>
+                  <td class="mono">{{ nodeFactsText(node) }}</td>
+                  <td class="col-narrow">{{ node.transport === 'relay' ? '公网' : '局域网' }}</td>
                   <td class="mono">{{ node.startMs ? fmtTime(node.startMs) : '—' }}</td>
                   <td class="mono">{{ node.totalRequests == null ? '—' : fmtNum(node.totalRequests, 0) }}</td>
                   <td class="mono">
@@ -2619,6 +2636,8 @@ function remove() {
                   <th>节点</th>
                   <th class="col-narrow">角色</th>
                   <th>地址</th>
+                  <th>系统 / 版本</th>
+                  <th class="col-narrow">链路</th>
                   <th class="col-narrow">权重</th>
                   <th class="col-narrow">分配并发</th>
                   <th class="col-narrow">状态</th>
@@ -2638,6 +2657,8 @@ function remove() {
                   <td>{{ node.name || '—' }}</td>
                   <td class="mono">{{ clusterRoleText(node.role) }}</td>
                   <td class="mono cluster-addr">{{ node.addr || '—' }}</td>
+                  <td class="mono">{{ nodeFactsText(node) }}</td>
+                  <td class="col-narrow">{{ node.transport === 'relay' ? '公网' : '局域网' }}</td>
                   <td class="mono">{{ fmtNum(node.weight, 2) }}</td>
                   <td class="mono">{{ fmtNum(node.concurrent, 0) }}</td>
                   <td class="mono" :class="clusterStatusTone(node.status)">

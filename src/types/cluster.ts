@@ -45,6 +45,29 @@ export interface NodeCapacity {
   machineLimit: number
 }
 
+/** 节点身份与配置：加入时上报一次，供节点详情、历史与报告追溯 */
+export interface NodeFacts {
+  /** 真实计算机名 */
+  hostName: string
+  /** macos / windows / linux */
+  os: string
+  osVersion: string
+  /** aarch64 / x86_64 */
+  arch: string
+  appVersion: string
+  cores: number
+  memGb: number
+  /** 本机非回环 IP */
+  ips: string[]
+  /** 稳定设备指纹 */
+  machineId: string
+  fdLimit?: number | null
+  budget: number
+}
+
+/** 节点链路类型 */
+export type ClusterTransport = 'lan' | 'relay'
+
 /** 采集健康度：ok / waiting / gap / lost / done */
 export interface SampleHealth {
   state: string
@@ -101,6 +124,14 @@ export interface ClusterNodeInfo {
   lastSeenAt?: number | null
   error?: string | null
   capacity?: NodeCapacity | null
+  /** 节点身份与配置：旧节点为 null */
+  facts?: NodeFacts | null
+  /** 链路类型：局域网 / 公网 relay */
+  transport?: ClusterTransport
+  /** 经公网 relay 中转时的任务标识 */
+  relayId?: string | null
+  /** 设备指纹 */
+  deviceId?: string | null
   /** 本次分配并发 */
   quota: number
   health: SampleHealth
@@ -197,6 +228,8 @@ export interface PendingNodeInfo {
   addr: string
   deviceId?: string | null
   capacity?: NodeCapacity | null
+  /** 节点身份与配置 */
+  facts?: NodeFacts | null
   requestedAt: number
 }
 
@@ -319,6 +352,10 @@ export interface ClusterSlaveSnapshot {
   /** idle / connecting / pending / preparing / ready / running / done / lost / left / rejected */
   status: string
   masterAddr: string
+  /** 主节点展示名：握手后由 HelloAck 下发 */
+  masterName?: string | null
+  /** 主节点身份与配置；旧主节点为 null */
+  masterFacts?: NodeFacts | null
   nodeName: string
   nodeId?: string | null
   planName?: string | null
@@ -353,6 +390,8 @@ export interface ClusterMasterStartPayload {
   masterName?: string | null
   /** 主节点是否参与施压；false = 仅调度，不占并发也不进报告节点 */
   masterParticipates?: boolean
+  /** 公网任务断线宽限（秒），缺省取设置值 */
+  wanGraceSec?: number | null
 }
 
 /** 单节点权重：缺省为 1，主节点与从节点一视同仁 */
@@ -486,6 +525,10 @@ export interface ClusterWorkerRow {
   nodeName: string
   addr: string
   role: string
+  deviceId?: string | null
+  facts?: NodeFacts | null
+  transport?: ClusterTransport
+  relayId?: string | null
   weight: number
   concurrent: number
   status: string
@@ -539,6 +582,12 @@ export interface ClusterReportMeta {
   startedAt: number
   finishedAt: number
   droppedSamples: number
+  /** 传输方式：lan / relay；旧报告为空 */
+  transport?: string | null
+  /** 公网 relay 标识 */
+  relayId?: string | null
+  /** 时钟质量：good / warn / poor / unknown */
+  clockQuality?: string | null
   nodes: ClusterReportNode[]
   peaks?: ReportPeaks | null
   nodeSeries: NodeSeries[]
@@ -587,6 +636,14 @@ export interface ClusterReportNode {
   name: string
   role: ClusterNodeRole
   addr: string
+  /** 设备指纹：旧报告为 null */
+  deviceId?: string | null
+  /** 节点身份与配置：旧报告 / 旧节点为 null */
+  facts?: NodeFacts | null
+  /** 链路类型：lan / relay；旧报告缺省 lan */
+  transport?: ClusterTransport
+  /** 公网 relay 标识 */
+  relayId?: string | null
   weight: number
   concurrent: number
   status: string

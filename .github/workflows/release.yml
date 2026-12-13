@@ -16,8 +16,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  preflight:
+    name: 发布前校验
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # tag 与三个版本文件必须一致，避免打错 tag 发布出错误版本号
+      - name: 校验 tag 与版本号
+        run: |
+          node scripts/sync-version.mjs
+          version=$(node -p "require('./package.json').version")
+          tag="${GITHUB_REF_NAME#v}"
+          echo "tag=${GITHUB_REF_NAME} version=${version}"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} 与 package.json ${version} 不一致"
+            exit 1
+          fi
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: relay 编译检查
+        run: python3 -m compileall -q relay tools
+      - name: relay 单测
+        run: python3 -m unittest discover -s relay/tests
+
   publish:
     name: Build ${{ matrix.platform }} ${{ matrix.target }}
+    needs: preflight
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -179,34 +210,36 @@ jobs:
 
             > 安装包已做 ad-hoc 签名但未做 Apple 公证，SmartScreen / Gatekeeper 首次提示属正常现象。
 
-            ### 本次更新（v2.0.0）
+            ### 本次更新（v2.0.1）
 
-            **公网 relay（新增）**
-            - 新增独立 relay 服务端（Python 标准库，不需要 Node / Rust、不需要构建）：TLS 控制面、组织密钥与 enroll 票据、设备注册与邀请、隧道双向转发，支持 drain 排空升级
-            - 桌面端新增「公网接入 / 公网设备池」：填地址、证书指纹与组织密钥即可把集群扩到跨网段；`astroman://` 加入串粘贴即接入，设备令牌加密保存、重启后自动恢复在线
-            - 运维面板：在线设备 / 隧道 15 分钟趋势、设备 CPU / 内存 / RTT 与详情曲线、任务邀请与隧道双向字节、审计筛选与 JSONL 导出、指标页；服务端新增 `/api/history`、`/api/invites`、`/api/tunnel-stats` 与主机 CPU / 内存 / 网卡速率
+            **公网 relay 运维面板**
+            - 新增 Prometheus 文本指标 `GET /metrics`（`text/plain; version=0.0.4`），面板令牌或会话令牌均可抓取，附 `relay_uptime_seconds`
+            - 审计改为服务端检索与游标分页（`limit / before / kind / org / device / job / q / since / until`），搜索覆盖全量历史；面板新增事件筛选与「加载更多」
+            - 新增「票据」页：查看已用 / 上限、过期与状态，逐张或勾选批量撤销（`POST /api/tickets/revoke`，去重、单次 ≤ 100），逐张写审计
+            - 设备页 / 票据页支持导出 CSV（UTF-8 BOM，Excel 中文不乱码，防公式注入）；组织页新增在线主控来源 IP（`GET /api/masters`）
+            - 概览新增数据目录磁盘占用与 CPU / 内存 / 磁盘告警条（≥90% / ≥85% 提示，≥95% 标红）；任一接口失败在状态栏列出失败路径
+            - 修复：吊销组织 / 中止任务 / 强制下线协程未执行却返回 200（现调度回事件循环并校验 404）、注册表并发读取偶发 `RuntimeError`、设备 / 审计搜索框输入失焦
 
-            **公网治理**
-            - 目标白名单默认拒绝：公网任务必须先登记域名 / `*.` 后缀 / IP / CIDR / 端口，白名单为空时一律拒绝
-            - 主控仅调度：可关闭本机参与施压，主控只调度与合并，不占并发、不进报告节点
-            - 调度审计与信任 relay：记录任务 / 邀请 / 白名单变更；首次连接固化 relay 证书指纹，变化即拒绝并可重置信任
-            - 任务 journal：异常退出后标记中断，仍可核对已收采样
-            - 15 秒断线宽限与引擎级采样补发：断线期间本机引擎继续运行、采样进 900 秒环形缓冲，重连后按秒去重补发，报告不再缺段
-            - 报告写入 `transport` / `relayId` / `clockQuality`，公网任务标注 relayId；节点调度时间线与「复制诊断」一键导出脱敏诊断包
+            **面板登录与二次因子**
+            - 登录改为短期会话：`POST /api/session` 换取默认 12 小时会话令牌（`adminSessionTtlHours` 可调），只存内存与 SHA-256，relay 重启即失效；`POST /api/logout` 注销，顶栏显示剩余时间
+            - 新增 TOTP 二次因子：`sudo bash deploy/relay-ctl.sh 2fa` 生成密钥与 otpauth 链接，写入 `relay.json` 的 `adminTotpSecret` 后生效；启用后 `/api/*` 只接受会话令牌，长期 `adminToken` 仅保留 `/metrics` 抓取用途
+            - `adminTokenExpiresAt` 支持长期令牌绝对过期；401 区分 `unauthorized` / `token_expired` / `session_required` / `session_expired`，面板自动回到登录页
+            - `relay-ctl info` 显示令牌有效期与二次因子状态，`handoff` 标注是否启用 2FA
 
-            **部署（一条命令）**
-            - `bootstrap-relay.sh` 零参数装完：自动探测公网 IP 作证书 SAN、生成组织密钥与面板令牌、输出完整交付块并签发 24 小时加入串；安全默认不改主机防火墙（显式 `--open-firewall`）
-            - 安装目录统一 `/app/astroman`（数据 `data/`、备份 `backup/`），不再创建 `astroman` 系统用户：服务以执行 `sudo` 的登录用户运行，443 由 systemd 授予 `CAP_NET_BIND_SERVICE`
-            - `relay-ctl info|join|org-key|panel|handoff|backup|restore|upgrade` 覆盖日常运维；`local-sim.sh` 可在 macOS（OrbStack）一键实装演练
-            - 本 Release 附带 relay 最小离线包 `astroman-relay.tar.gz`（含 `relay/` 与安装所需 `deploy/`，另附固定版本与 SHA-256），内网 / 私有仓库可直接下载安装
+            **分布式压测节点身份与追溯**
+            - 从节点加入时上报 `NodeFacts`：主机名、系统与版本、CPU 架构、AstroMan 版本、非回环 IP、设备指纹、文件句柄上限与并发预算；旧节点显示「未上报」，新旧节点可混跑
+            - 集群页新增「节点详情」抽屉：卡片整卡与表格节点名可点开，集中展示身份、算力分配、运行资源、链路时钟、采集健康与调度时间线，指纹 / 内网 IP 可复制
+            - 节点卡片与表格新增「系统 / 版本」「链路」：公网节点显示真实内网 IP 并标记「公网 · relayId」，不再显示 `127.0.0.1`；从节点页面显示所连主节点信息
+            - 历史任务、报告页、HTML / Excel 导出与一键诊断包补同一组字段，HTML 集群区块补「传输方式」「时钟质量」，旧报告统一显示「未上报」
+            - 数据库升到 v27（`cluster_workers` 新增 `device_id / facts_json / transport / relay_id`，启动自动补列），旧任务、旧报告与旧节点保持可读
 
-            **平台与流水线**
-            - Windows 自动捕获补上 PAC 按域名分流：写当前用户 `AutoConfigURL`、临时关闭 WPAD 与全局代理，停止 / 退出按备份还原
-            - CI 新增 macOS Rust 门禁（clippy + 单测，含 universal sidecar 准备）与 relay 离线包结构校验
-            - 数据库升到 v26（新增集群审计、信任 relay、任务 journal 三表，启动自动创建）；主从协议 v3，主从节点需同版本
+            **文档与流水线**
+            - 四篇 relay 文档同步面板会话 / 2FA / 票据 / 指标 / 审计检索 / 升级回滚；联网指导新增「升级与回滚 relay」，安全基线新增退役与密钥销毁检查项
+            - 压测文档新增「集群排障对照表」与节点身份说明；开发文档补 relay 门禁命令；skill 与首页 FAQ（32 条）同步
+            - CI 新增独立 relay 门禁（编译、186 项单测、部署脚本语法、探针）；发布流水线新增发布前校验：tag 与版本号一致、relay 编译与单测通过才进入构建
 
             ### 历史版本
-            1.1.9 的分布式配置下发、错误诊断、思考时间 / 预热与集群健壮性，以及 1.1.8 及更早版本的完整变更见 [CHANGELOG](https://github.com/Wayward-GOU/AstroMan/blob/main/CHANGELOG.md)。
+            v2.0.0 的公网 relay 服务端、公网集群治理、一条命令部署，以及 1.1.9 及更早版本的完整变更见 [v2.0.0 发布说明](https://github.com/Wayward-GOU/AstroMan/blob/main/docs/release-v2.0.0.md) 与 [CHANGELOG](https://github.com/Wayward-GOU/AstroMan/blob/main/CHANGELOG.md)。
 
             ### 主要功能
             - 项目 / 集合 / 接口管理：cURL、Postman / Apifox、OpenAPI、HAR 导入，项目 JSON / OpenAPI 导出，接口全局搜索

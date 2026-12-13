@@ -40,6 +40,14 @@ pub struct ClusterWorkerRow {
     pub node_name: String,
     pub addr: String,
     pub role: String,
+    /// 设备指纹：旧任务为 None
+    pub device_id: Option<String>,
+    /// 节点身份与配置：旧任务 / 旧节点为 None
+    pub facts: Option<crate::services::cluster::protocol::NodeFacts>,
+    /// 链路类型：lan / relay
+    pub transport: String,
+    /// 公网 relay 任务标识
+    pub relay_id: Option<String>,
     pub weight: f64,
     pub concurrent: u32,
     pub status: String,
@@ -186,7 +194,8 @@ pub fn job_detail(pool: &DbPool, job_id: i64) -> Result<ClusterJobDetail, String
         .map_err(|error| format!("任务不存在或已清理：{error}"))?;
     let mut statement = conn
         .prepare(
-            "SELECT node_name, addr, role, weight, concurrent, status, qps, cpu, mem,
+            "SELECT node_name, addr, role, device_id, facts_json, transport, relay_id,
+                    weight, concurrent, status, qps, cpu, mem,
                     clock_offset_ms, clock_uncertainty_ms, dropped_samples,
                     joined_at, last_seen_at, error
                FROM cluster_workers
@@ -196,22 +205,29 @@ pub fn job_detail(pool: &DbPool, job_id: i64) -> Result<ClusterJobDetail, String
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map(params![job_id], |row| {
+            let facts_json: Option<String> = row.get(4)?;
             Ok(ClusterWorkerRow {
                 node_name: row.get(0)?,
                 addr: row.get(1)?,
                 role: row.get(2)?,
-                weight: row.get(3)?,
-                concurrent: row.get::<_, i64>(4)? as u32,
-                status: row.get(5)?,
-                qps: row.get(6)?,
-                cpu: row.get::<_, Option<f64>>(7)?.filter(|value| *value > 0.0),
-                mem_mb: row.get::<_, Option<i64>>(8)?.map(|value| value as u64),
-                clock_offset_ms: row.get(9)?,
-                clock_uncertainty_ms: row.get(10)?,
-                dropped_samples: row.get(11)?,
-                joined_at: row.get(12)?,
-                last_seen_at: row.get(13)?,
-                error: row.get(14)?,
+                device_id: row.get(3)?,
+                facts: facts_json
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str(text).ok()),
+                transport: row.get(5)?,
+                relay_id: row.get(6)?,
+                weight: row.get(7)?,
+                concurrent: row.get::<_, i64>(8)? as u32,
+                status: row.get(9)?,
+                qps: row.get(10)?,
+                cpu: row.get::<_, Option<f64>>(11)?.filter(|value| *value > 0.0),
+                mem_mb: row.get::<_, Option<i64>>(12)?.map(|value| value as u64),
+                clock_offset_ms: row.get(13)?,
+                clock_uncertainty_ms: row.get(14)?,
+                dropped_samples: row.get(15)?,
+                joined_at: row.get(16)?,
+                last_seen_at: row.get(17)?,
+                error: row.get(18)?,
             })
         })
         .map_err(|error| error.to_string())?;

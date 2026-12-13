@@ -6,7 +6,7 @@
 #   sudo bash deploy/uninstall.sh --yes --keep-data # 只删服务与代码，保留数据目录
 #   sudo bash deploy/uninstall.sh --yes --dir /srv/astroman
 #
-# 卸载后再删掉解压出来的临时目录即可，例如：rm -rf /tmp/astroman-src
+# 卸载后再删掉上传的压缩包即可，例如：rm -f /tmp/astroman-relay.tar.gz
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,8 +42,7 @@ if [[ -z "${ASSUME_YES}" ]]; then
   exit 2
 fi
 
-# 优先用安装目录里的 relay-ctl（安装时已复制过去），离线包里的作为兜底；
-# 临时源码目录被删掉也能卸载。
+# 优先用安装目录里的 relay-ctl（安装时已复制过去），离线包里的作为兜底。
 CTL="${DIR}/relay-ctl.sh"
 [[ -f "${CTL}" ]] || CTL="${SCRIPT_DIR}/relay-ctl.sh"
 if [[ ! -f "${CTL}" ]]; then

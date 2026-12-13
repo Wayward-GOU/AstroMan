@@ -155,9 +155,14 @@ install -d -m 0755 "${INSTALL_DIR}"
 chown "${SERVICE_USER}:${SERVICE_GROUP}" "${INSTALL_DIR}"
 install -d -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" -m 0700 "${DATA_DIR}"
 
-echo "==> 复制 relay 代码到 ${INSTALL_DIR}"
-mkdir -p "${INSTALL_DIR}/relay"
-cp -a "${ROOT_DIR}/relay/." "${INSTALL_DIR}/relay/"
+echo "==> 安装 relay 代码到 ${INSTALL_DIR}"
+if [[ "$(cd "${ROOT_DIR}" && pwd -P)" == "$(cd "${INSTALL_DIR}" && pwd -P)" ]]; then
+  # 离线包直接解压在安装目录：代码已在位，不再复制一份
+  echo "    源码就在安装目录，跳过复制"
+else
+  mkdir -p "${INSTALL_DIR}/relay"
+  cp -a "${ROOT_DIR}/relay/." "${INSTALL_DIR}/relay/"
+fi
 # 不要把本地测试缓存带进安装目录
 rm -rf "${INSTALL_DIR}/relay/__pycache__" "${INSTALL_DIR}/relay/tests/__pycache__"
 

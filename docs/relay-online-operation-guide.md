@@ -109,10 +109,10 @@ curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bo
 
 ```bash
 cd /path/to/AstroMan
-sudo bash deploy/install-relay.sh --domain relay.example.com
+sudo bash deploy/install.sh --domain relay.example.com
 ```
 
-私有仓库或分支未推送时，把仓库打包上传，再在包内执行 `install-relay.sh`；或使用 bootstrap 的 `--archive` 本地包模式。
+私有仓库或分支未推送时，把 Release 离线包上传到服务器，解压到 `/app/astroman` 后执行 `sudo bash /app/astroman/deploy/install.sh`；或使用 bootstrap 的 `--archive` 本地包模式。
 
 安装脚本会自动：
 
@@ -568,8 +568,11 @@ curl -ksS https://127.0.0.1:9443/healthz
 ## 15. 命令速查
 
 ```bash
-# 安装 relay
-sudo bash deploy/install-relay.sh --domain relay.example.com
+# 安装 relay（离线包解压到 /app/astroman 后一条命令）
+sudo bash /app/astroman/deploy/install.sh --domain relay.example.com
+
+# 一键卸载（连数据一起删）
+sudo bash /app/astroman/deploy/uninstall.sh --yes
 
 # 上手信息 / 加入串 / 面板 / 组织密钥
 sudo bash deploy/relay-ctl.sh handoff

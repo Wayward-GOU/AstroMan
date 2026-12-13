@@ -81,8 +81,9 @@ relay 的 Linux 部署口径统一如下，脚本、systemd 单元与文档同�
 
 ## 七、发版流水线与离线包
 
-- **Release 附带最小离线包**：每次发版在附件生成 `astroman-relay.tar.gz`（固定链接始终指向最新版，含 `relay/` 与安装所需的 `deploy/`）与 `astroman-relay-<版本号>.tar.gz`、两份 SHA-256；内网 / 私有仓库可直接下载安装（README 方式 C）。
-- **CI 结构校验**：relay job 用与 `release.yml` 相同的文件清单先打一遍包，`deploy/` 改名或漏文件在 CI 就会失败。
+- **Release 附带最小离线包**：每次发版在附件生成 `astroman-relay.tar.gz`（固定链接始终指向最新版，含 `relay/` 与安装所需的 `deploy/`）与 `astroman-relay-<版本号>.tar.gz`、两份 SHA-256；内网 / 私有仓库可直接下载安装（README 方式 A）。
+- **一个压缩包、一条命令**：上传、解压到 `/app/astroman`、`sudo bash /app/astroman/deploy/install.sh` 即完成安装并打印面板/令牌/指纹/组织密钥/加入串；卸载为 `sudo bash /app/astroman/deploy/uninstall.sh --yes`（`--keep-data` 保留数据）。装完代码、配置、证书、`org.key`、`data/`、`backup/`、`deploy/` 全在 `/app/astroman`。
+- **CI 结构校验**：relay job 用与 `release.yml` 相同的文件清单先打一遍包，并要求 `install.sh` / `uninstall.sh` / 单元 / `relay-ctl.sh` 齐全，`deploy/` 改名或漏文件在 CI 就会失败。
 - **macOS 构建门禁**：新增 macOS Rust job（clippy + 单测），macOS 专属代码在日常提交即可被检出。
 
 ## 兼容与升级
@@ -98,7 +99,7 @@ relay 的 Linux 部署口径统一如下，脚本、systemd 单元与文档同�
 - 前端：`npm run test`（484 例通过）、`npx vue-tsc --noEmit`、`npm run build`、`npm run ui:check`。
 - relay：`python3 -m unittest discover -s relay/tests`（139 例通过）；`local-sim.sh up` 实装到 `/app/astroman` 后实测 443/8443/9443 发布、面板 HTTPS 与接口。
 - Windows 专属分支（`AutoConfigURL` PAC 接管与还原）本机无法交叉编译（`aws-lc-sys` 需要 Windows SDK），由 `ci.yml` 的 Windows job 编译并跑单测，兼容性矩阵第 8 项留作真机回归。
-- 离线包：本地按 CI 同一份清单打包 35 个条目、约 102 KB，解压后 `bash -n` 与 `compileall` 通过。
+- 离线包：本地按 CI 同一份清单打包 25 个条目、约 84 KB（已剔除 `relay/tests`），解压后 `bash -n` 与 `compileall` 通过，`python3 -m relay --help` 可独立运行。
 
 ## 已知边界
 

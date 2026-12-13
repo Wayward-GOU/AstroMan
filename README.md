@@ -322,13 +322,22 @@ sudo bash deploy/install.sh --dir /srv/astroman
 
 装完 `relay-ctl` 已进 PATH：`relay-ctl handoff` 重新输出交付块，`relay-ctl info` 看面板与组织密钥，`relay-ctl status` 看服务与端口。
 
+**一键卸载**：服务与全部文件都在 `/app/astroman`（代码、`relay.json`、证书、`org.key`、`data/`、`backup/`），删这个目录就等于删干净：
+
+```bash
+sudo bash deploy/uninstall.sh --yes              # 停服务 + 删除 /app/astroman（含数据与备份）
+sudo bash deploy/uninstall.sh --yes --keep-data  # 只删服务与代码，保留 data/
+```
+
+装好后也可以直接 `sudo relay-ctl uninstall --purge --yes`；临时源码目录不再需要时 `rm -rf /tmp/astroman-src` 即可。
+
 内网机器连 GitHub 也不通时，在仓库根目录本地打出同一份内容再上传：
 
 ```bash
 COPYFILE_DISABLE=1 tar czf astroman-relay.tar.gz \
   --exclude='__pycache__' --exclude='*.pyc' \
-  relay deploy/install.sh deploy/install-relay.sh deploy/astroman-relay.service \
-  deploy/relay-ctl.sh deploy/relay.example.json
+  relay deploy/install.sh deploy/uninstall.sh deploy/install-relay.sh \
+  deploy/astroman-relay.service deploy/relay-ctl.sh deploy/relay.example.json
 ```
 
 **方式 D：本地模拟部署（macOS + OrbStack）**

@@ -356,9 +356,19 @@ cmd_uninstall() {
     systemctl daemon-reload || true
   fi
   echo "服务已卸载"
+  # 安装时把 relay-ctl 软链到 /usr/local/bin，卸载时只删指向本次安装的那条
+  local link="/usr/local/bin/relay-ctl"
+  if [[ -L "${link}" ]]; then
+    case "$(readlink "${link}")" in
+      "${INSTALL_DIR}"/* | "${SCRIPT_DIR}"/*) rm -f "${link}" ;;
+    esac
+  fi
   if [[ "${purge}" -eq 1 ]]; then
     rm -rf "${INSTALL_DIR}" "${DATA_DIR}"
     echo "已按 --purge 删除安装目录 ${INSTALL_DIR} 与数据目录 ${DATA_DIR}"
+    if [[ -d "${BACKUP_DIR}" ]]; then
+      echo "备份目录仍在（不属于安装目录）：${BACKUP_DIR}，如不再需要请手动删除"
+    fi
   else
     echo "数据目录保留在 ${DATA_DIR}"
     echo "如需删除安装/数据目录：sudo bash deploy/relay-ctl.sh uninstall --purge --yes"

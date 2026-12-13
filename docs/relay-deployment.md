@@ -741,6 +741,7 @@ python3 tools/relay_probe.py agents-list --url relay.example.com --token <TOKEN>
 | `tools/relay_probe.py` | 协议级探测与冒烟工具（标准库，10 个子命令） |
 | `deploy/install-relay.sh` | 一键安装脚本（用户/目录/配置/证书/systemd） |
 | `deploy/install.sh` | 离线包零参数入口：探测公网 IP、调用安装脚本、装好 `relay-ctl` |
+| `deploy/uninstall.sh` | 一键卸载：停服务、删 systemd 单元与 `/app/astroman`（`--keep-data` 保留数据） |
 | `deploy/bootstrap-relay.sh` | 全新服务器引导脚本（下载仓库后调用安装脚本） |
 | `deploy/relay-ctl.sh` | 日常运维入口（安装/升级/自检/状态/日志/备份/恢复/卸载） |
 | `deploy/local-sim.sh` | macOS + OrbStack 本地模拟部署（起 systemd 容器走真实安装） |

@@ -58,23 +58,11 @@ Windows 下 `cargo check` 若报 `hit restricted ... D:\Software\Rust\cargo\.glo
 ## 发版流程
 
 1. 同步版本号：`npm run version:set 1.0.9` 一次写入 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处；脚本**不动** lock 文件——`package-lock.json` 用 `npm install --package-lock-only` 跟上，`Cargo.lock` 跑一次 `cargo check` 会自动同步。`npm run version:check` 必须通过（CI 的 `frontend` job 第一步就是它）
-2. 提交前跑一遍与 CI 同源的门禁：`npm run test`、`npm run ui:check`（硬编码样式 + 24 套主题对比度）、`npm run build`、`cargo fmt --check --all`、`cargo clippy --lib --all-targets -- -D warnings`、`cargo test --lib`；覆盖率由 `src-tauri/tarpaulin.toml` 的 `fail-under`（当前 25%）判定，报告在 `target/coverage/`
+2. 提交前跑一遍与 CI 同源的门禁：`npm run test`、`npm run ui:check`（硬编码样式 + 24 套主题对比度）、`npm run build`、`cargo fmt --check --all`、`cargo clippy --lib --all-targets -- -D warnings`、`cargo test --lib`；覆盖率由 `src-tauri/tarpaulin.toml` 的 `fail-under`（当前 25%）判定，报告在 `target/coverage/`。覆盖率 job 会重试一次以吸收 tarpaulin 插桩抖动，真实用例失败由 Windows / macOS Rust job 拦截
 2.1 改了部署（`deploy/`、relay 文档、安装路径 / 运行用户）时，按 skill `astroman-relay-ops` 的「部署相关变更流程」同步脚本、四篇文档、CHANGELOG 与发布说明，并跑一次 `bash deploy/local-sim.sh up` + `curl -ks https://127.0.0.1:9443/healthz` 实装验证
-3. 提交后打 tag：`git tag v1.0.9 && git push origin v1.0.9`，同时把 `.github/workflows/release.yml` 里的 `releaseBody` 更新成本次版本说明（GitHub Release 直接用它）；版本说明追加到 `### 本次更新（x.y.z）` 段落。历史版本不要继续堆在 `releaseBody` 里，只留一行 CHANGELOG 链接
-4. **`releaseBody` 有硬上限，改完必须算长度**：该字段含 `${{ github.ref_name }}`，GitHub 按模板值计长，上限 21000，超了不会给出可读报错，而是把整个 workflow 判为 invalid —— Actions 里工作流名从 `Release` 退化成 `.github/workflows/release.yml`，push 不再产生任何 job（`total_count: 0`）。v1.1.5 踩过一次：累积三个版本说明后 11952 字符 / 22921 字节，加了 9 行就变 24047 字节越界。追加文案前先跑：
-
-   ```bash
-   python3 -c "
-   L=open('.github/workflows/release.yml',encoding='utf-8').read().split('\n')
-   s=next(i for i,l in enumerate(L) if 'releaseBody: |' in l)
-   e=next(i for i in range(s+1,len(L)) if L[i].strip() and len(L[i])-len(L[i].lstrip())<=10)
-   b='\n'.join(L[s+1:e])
-   print('releaseBody', len(b), '字符 /', len(b.encode()), '字节，余量', 21000-len(b.encode()))
-   "
-   ```
-
-   余量低于 2000 就先把历史版本段摘出去再写新内容。v1.1.7 发布后当前为 5836 字符 / 10512 字节（余量约 10,488 字节）
-5. `.github/workflows/release.yml` 在 tag 推送时自动构建 Windows NSIS 与 macOS universal dmg，上传到 GitHub Release
+3. 提交后打 tag：`git tag -a v2.0.1 <提交> && git push origin v2.0.1`。发布说明统一写在 **`.github/release-body.md`**：`release.yml` 的 `preflight` 校验 tag 与版本号一致，`create_release` job 用 `gh release create/edit --notes-file .github/release-body.md` 创建或更新 Release；`release.yml` 里不再内联 `releaseBody`。文件只保留本次版本的新增与改动，历史版本只留一行发布说明 / CHANGELOG 链接
+4. 说明文件不再受 workflow 表达式 21000 字节上限约束（v1.1.5 曾因 `releaseBody` 越界导致整份工作流 invalid、`total_count: 0`），但 GitHub Release body 本身仍有长度上限，建议单份控制在 60000 字符以内；每次发版整体替换，不要累积历史
+5. `.github/workflows/release.yml` 在 tag 推送时按 `preflight → create_release → 三平台矩阵` 执行：矩阵通过 `releaseId` 只上传资产，**不要**让多个平台各自调用 tauri-action 创建 Release——并发创建同一个 Release 会返回 403「Resource not accessible by integration」（v2.0.1 踩过，Windows 包因此失败）
 6. 应用内更新检查走 `commands/update.rs` 的 `RELEASE_API`（`https://api.github.com/repos/Wayward-GOU/AstroMan/releases/latest`），仓库地址已改为 AstroMan
 7. macOS 用户安装脚本 `scripts/install-macos.sh`（`REPO=Wayward-GOU/AstroMan`）从 Release 下载 dmg，并绕过未签名校验；README 中的安装命令同源
 
@@ -82,7 +70,7 @@ Windows 下 `cargo check` 若报 `hit restricted ... D:\Software\Rust\cargo\.glo
 
 只适用于「已发布的版本有硬伤、必须立刻换包且不打算跳版本号」的情况。v1.1.5 走过一次（补请求体解析容错），代价与顺序都要清楚：
 
-1. **不需要先删 Release**：`tauri-action` 按 tag 查找 Release，存在就复用；上传资产前会先 `listReleaseAssets`，发现同名资产就 `deleteReleaseAsset` 再上传（见其 `src/upload-release-assets.ts`），所以同版本覆盖是安全的。`releaseBody` 也会被本次 workflow 的内容整体替换。前提是 tag 已经强移到新提交，且该提交通过构建。
+1. **不需要先删 Release**：`create_release` job 会复用已存在的 Release 并用 `.github/release-body.md` 覆盖说明；矩阵通过 `releaseId` 上传，同名资产会被替换，所以同版本覆盖是安全的。前提是 tag 已经强移到新提交，且该提交通过构建。
 2. **强制移动标签**：`git tag -f v1.1.6 <新提交> && git push origin v1.1.6 --force`。轻量标签直接覆盖；带注解的标签要 `git tag -f -a` 并补一次 `--force`。推送已存在的标签必须带 `--force`，否则被拒。
 3. **同一版本号不会触发自动更新**：`update.rs` 比对的是版本号，不会因为同版本号换了构建而提示。必须在 release body 与发布说明里写清「重新下载安装包覆盖安装」。
 4. **资产名带版本号**（`AstroMan_1.1.6_universal.dmg`），新旧包同名，下载链接不变；用户需要重新下载而不是等应用内更新。

@@ -209,13 +209,26 @@ jobs:
       # 阈值写在 tarpaulin.toml，改门槛只改一处；低于阈值 tarpaulin 以非零退出码结束。
       # 插桩后用例串行执行，整套约 4~5 分钟；tarpaulin 默认「60 秒无响应即超时」，
       # 偶发把正常用例判成卡死，导致覆盖率 job 间歇性失败，这里显式放宽到 300 秒。
+      # tarpaulin 在容器里偶发采集失败（同一提交重跑即通过），失败时重试一次；
+      # 真正的用例失败在 Windows / macOS Rust job 已拦住，这里只吸收插桩工具的抖动。
       # 输出同时写入 job summary，失败时不用登录也能看到覆盖率数值与失败用例。
       - name: 覆盖率（低于 fail-under 即失败）
         shell: bash
         run: |
           set -o pipefail
-          cargo tarpaulin --config tarpaulin.toml --timeout 300 2>&1 | tee tarpaulin.log
-          code=${PIPESTATUS[0]}
+          ok=0
+          for attempt in 1 2; do
+            echo "::group::tarpaulin 第 ${attempt} 次"
+            if cargo tarpaulin --config tarpaulin.toml --timeout 300 2>&1 | tee tarpaulin.log; then
+              ok=1
+              code=0
+              echo "::endgroup::"
+              break
+            fi
+            code=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            echo "第 ${attempt} 次失败，退出码 ${code}"
+          done
           {
             echo '### 覆盖率'
             echo '```'

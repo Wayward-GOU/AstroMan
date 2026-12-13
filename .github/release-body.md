@@ -55,7 +55,7 @@ bash install-macos.sh v2.0.1
 **文档与流水线**
 - 四篇 relay 文档同步面板会话 / 2FA / 票据 / 指标 / 审计检索 / 升级回滚；联网指导新增「升级与回滚 relay」，安全基线新增退役与密钥销毁检查项
 - 压测文档新增「集群排障对照表」与节点身份说明；开发文档补 relay 门禁命令；skill 与首页 FAQ（32 条）同步
-- CI 新增独立 relay 门禁（编译、186 项单测、部署脚本语法、探针）；发布流水线新增发布前校验：tag 与版本号一致、relay 编译与单测通过才进入构建
+- CI 的 relay 门禁覆盖编译、186 项单测、部署脚本语法与协议探针；发布流水线新增发布前校验：tag 与版本号一致、relay 编译与单测通过才进入构建
 
 ### 历史版本
 v2.0.0 的公网 relay 服务端、公网集群治理、一条命令部署，以及 1.1.9 及更早版本的完整变更见 [v2.0.0 发布说明](https://github.com/Wayward-GOU/AstroMan/blob/main/docs/release-v2.0.0.md) 与 [CHANGELOG](https://github.com/Wayward-GOU/AstroMan/blob/main/CHANGELOG.md)。

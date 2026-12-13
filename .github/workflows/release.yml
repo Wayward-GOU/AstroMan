@@ -46,14 +46,14 @@ jobs:
       - name: relay 单测
         run: python3 -m unittest discover -s relay/tests
 
-  create-release:
+  create_release:
     name: 创建 Release
     needs: preflight
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
-      release-id: ${{ steps.release.outputs.id }}
+      release_id: ${{ steps.release.outputs.id }}
     steps:
       - uses: actions/checkout@v4
       # 只在这里创建一次 Release，矩阵构建只负责上传资产：
@@ -75,7 +75,7 @@ jobs:
 
   publish:
     name: Build ${{ matrix.platform }} ${{ matrix.target }}
-    needs: [preflight, create-release]
+    needs: [preflight, create_release]
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -200,7 +200,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          releaseId: ${{ needs.create-release.outputs.release-id }}
+          releaseId: ${{ needs.create_release.outputs.release_id }}
           tagName: ${{ github.ref_name }}
           args: ${{ matrix.args }}
       # 体积门禁：标准 NSIS 安装包（不含 offline 版）超过 25MB 即失败，避免无评估地引入大依赖。

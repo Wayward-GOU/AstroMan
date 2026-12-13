@@ -45,7 +45,7 @@ v2.0.1 是 v2.0.0 的维护版本，不改变压测协议（主从仍为 v3）�
 - relay 四篇文档同步面板会话、二次因子、票据、指标、审计检索与升级回滚；联网指导新增「升级与回滚 relay」，安全基线新增退役 / 卸载的密钥销毁检查项。
 - [压测文档](load-testing.md) 补节点身份说明与「集群排障对照表」；[开发文档](development.md) 补 relay 门禁命令与当前测试数量。
 - `skill/astroman-relay-ops` 新增面板登录 / 会话 / 2FA / 票据 / CSV / 指标运维口径；`astroman-backend` 补 NodeFacts 与 DB v27；`astroman-frontend` 补节点详情与令牌约定；`astroman-dashboard` 的 FAQ 更新为 32 条。
-- CI 新增独立的 relay job（编译检查、186 项单测、部署脚本语法、探针可执行）；发布流水线新增发布前校验（tag 与版本号一致、relay 编译与单测），避免不一致的 tag 触发发布。
+- CI 的 relay job 覆盖编译检查、186 项单测、部署脚本语法与探针可执行；发布流水线新增发布前校验（tag 与版本号一致、relay 编译与单测），避免不一致的 tag 触发发布。
 - 首页 FAQ 新增「没有公网 IP / 跨城市怎么压测」，引导第 6 步补公网 relay 中转。
 
 ## 五、升级须知

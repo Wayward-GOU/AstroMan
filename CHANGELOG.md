@@ -77,6 +77,7 @@
 - 兼容说明：本版本为 relay 首次对外发布，无需迁移；旧路径 `/opt/astroman-relay` 与 `astroman` 用户只存在于部署 / 运维文档的历史排障记录中，已标注「当时版本」。
 - 新增运维 skill `astroman-relay-ops`（目录与运行用户口径、部署变更流程、排障对照）；`astroman-build-release` 发版门禁加入「部署改动需 `local-sim` 实装验证」。
 - 每次发版在 Release 附件生成最小离线包 `astroman-relay.tar.gz`（含 `relay/` 与安装所需的 `deploy/` 最小集合），另附固定版本 `astroman-relay-<版本号>.tar.gz` 与 SHA-256 校验文件；内网 / 私有仓库可直接下载安装，不必再本地打包。
+- 离线包新增零参数入口 `deploy/install.sh`：解压后 `sudo bash deploy/install.sh` 一条命令装完（自动探测公网 IP 作为证书 SAN、装到 `/app/astroman`、启动 systemd、打印面板/令牌/指纹/组织密钥/加入串，并把 `relay-ctl` 放进 PATH），`--domain` / `--dir` / `--open-firewall` 等参数原样透传。
 
 ### 平台支持（Windows / macOS）
 

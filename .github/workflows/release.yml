@@ -156,7 +156,7 @@ jobs:
             - Windows 离线安装（断网 / 内网）：`AstroMan_*_x64-offline-setup.exe` / `AstroMan_*_x86-offline-setup.exe`（约 211MB，内置 WebView2）
             - Windows 10（32 位 x86）：`AstroMan_*_x86-setup.exe`
             - Windows 便携版（无需安装）：`AstroMan_*_x64-portable.zip` / `AstroMan_*_x86-portable.zip`，解压双击 `astroman.exe` 即用；安装器报错时优先用这个
-            - Linux relay 服务端（最小离线包）：`astroman-relay.tar.gz`（含 relay 代码、安装脚本、systemd 单元与运维命令，固定链接始终指向最新版；固定版本用 `astroman-relay-<版本号>.tar.gz`）
+            - Linux relay 服务端（最小离线包）：`astroman-relay.tar.gz`（含 relay 代码、安装脚本、systemd 单元与运维命令；解压后 `sudo bash deploy/install.sh` 一条命令装完并打印连接信息。固定链接始终指向最新版，锁版本用 `astroman-relay-<版本号>.tar.gz`）
 
             > 系统要求：Windows 10 1809+ / Windows 11（ARM64 可直接运行 x64 包）；macOS 10.15+。Windows 7 / 8 / 8.1 与 macOS 10.14 及更早系统无法运行。
             > 标准安装包约 5MB，缺 WebView2 时安装过程联网补齐；断网、内网、LTSC / Server 机器请用带 offline 的安装包。
@@ -357,7 +357,7 @@ jobs:
           versioned="astroman-relay-${version}.tar.gz"
           COPYFILE_DISABLE=1 tar czf "$versioned" \
             --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
-            relay deploy/install-relay.sh deploy/astroman-relay.service \
+            relay deploy/install.sh deploy/install-relay.sh deploy/astroman-relay.service \
             deploy/relay-ctl.sh deploy/relay.example.json
           cp "$versioned" astroman-relay.tar.gz
           shasum -a 256 "$versioned" > "$versioned.sha256"

@@ -284,16 +284,15 @@ curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bo
 ssh relay.example.com 'sudo mkdir -p /app/astroman-src/deploy && \
   sudo chown -R "$(id -un)":"$(id -gn)" /app/astroman-src'
 rsync -a relay relay.example.com:/app/astroman-src/
-rsync -a deploy/install-relay.sh deploy/astroman-relay.service deploy/relay-ctl.sh \
+rsync -a deploy/install.sh deploy/install-relay.sh deploy/astroman-relay.service deploy/relay-ctl.sh \
   deploy/relay.example.json relay.example.com:/app/astroman-src/deploy/
 
-ssh relay.example.com 'cd /app/astroman-src && \
-  sudo bash deploy/install-relay.sh --domain relay.example.com --open-firewall'
+ssh relay.example.com 'cd /app/astroman-src && sudo bash deploy/install.sh --open-firewall'
 ```
 
-临时源码目录里 `relay/` 与 `deploy/` 必须同级（安装脚本靠这个相对路径找代码）；安装完成后代码已复制到 `/app/astroman/relay`，可删除临时目录。想把运维入口留在服务器上，再执行一次 `sudo install -m 0755 deploy/relay-ctl.sh /app/astroman/relay-ctl.sh`（`install` / `upgrade` 子命令仍需仓库里的 `deploy/` 目录）。
+临时源码目录里 `relay/` 与 `deploy/` 必须同级（`deploy/install.sh` 靠这个相对路径找代码）；安装完成后代码已复制到 `/app/astroman/relay`，临时目录可删。`deploy/install.sh` 会自动探测公网 IP、装到 `/app/astroman`、输出连接信息，并把 `relay-ctl` 装进 PATH。
 
-**方式 C：最小离线包（Release 附件直接下载）**
+**方式 C：最小离线包（Release 附件直接下载，最省事）**
 
 每次发版都会把最小离线包挂到 Release 附件：`astroman-relay.tar.gz` 是固定链接、始终指向最新版，需要锁版本时用 `astroman-relay-<版本号>.tar.gz`。包内是 `relay/` 与 `deploy/` 的最小集合，适合内网、私有仓库或访问不了 GitHub raw 的服务器：
 
@@ -303,23 +302,32 @@ curl -fLO https://github.com/Wayward-GOU/AstroMan/releases/latest/download/astro
 curl -fLO https://github.com/Wayward-GOU/AstroMan/releases/latest/download/astroman-relay.tar.gz.sha256
 shasum -a 256 -c astroman-relay.tar.gz.sha256
 
-# 2) 传到服务器
+# 2) 传到服务器（放哪个目录都行，装完可删）
 scp astroman-relay.tar.gz relay.example.com:/tmp/
 
-# 3) 解压到临时源码目录后安装（临时目录装完可删）
-ssh relay.example.com 'sudo mkdir -p /app/astroman-src && \
-  sudo tar xzf /tmp/astroman-relay.tar.gz -C /app/astroman-src && \
-  cd /app/astroman-src && sudo bash deploy/install-relay.sh --domain relay.example.com'
+# 3) 解压后一条命令装完：自动探测公网 IP、装到 /app/astroman、启动并打印连接信息
+ssh relay.example.com 'sudo mkdir -p /tmp/astroman-src && \
+  sudo tar xzf /tmp/astroman-relay.tar.gz -C /tmp/astroman-src && \
+  sudo bash /tmp/astroman-src/deploy/install.sh'
 ```
 
-安装脚本要求 `relay/` 与 `deploy/` 同级，离线包已按这个结构打好；包内还带 `deploy/relay-ctl.sh`、`astroman-relay.service` 与 `relay.example.json`，装完可直接 `sudo bash deploy/relay-ctl.sh status|handoff|backup`。想把运维入口长期留在服务器上，再执行一次 `sudo install -m 0755 deploy/relay-ctl.sh /app/astroman/relay-ctl.sh`。
+`deploy/install.sh` 是零参数入口，不需要记 `--domain` 或目录：自动用本机公网 IP 作为证书 SAN、装到 `/app/astroman`、服务以执行 `sudo` 的登录用户运行（不新建系统用户），结束时直接打印面板地址与令牌、证书指纹、组织密钥和一条 `astroman://` 加入串，整段复制发给施压机即可连接。
+
+需要域名、换目录或放行防火墙时，把参数原样带上（默认不改主机防火墙）：
+
+```bash
+sudo bash deploy/install.sh --domain relay.example.com --open-firewall
+sudo bash deploy/install.sh --dir /srv/astroman
+```
+
+装完 `relay-ctl` 已进 PATH：`relay-ctl handoff` 重新输出交付块，`relay-ctl info` 看面板与组织密钥，`relay-ctl status` 看服务与端口。
 
 内网机器连 GitHub 也不通时，在仓库根目录本地打出同一份内容再上传：
 
 ```bash
 COPYFILE_DISABLE=1 tar czf astroman-relay.tar.gz \
   --exclude='__pycache__' --exclude='*.pyc' \
-  relay deploy/install-relay.sh deploy/astroman-relay.service \
+  relay deploy/install.sh deploy/install-relay.sh deploy/astroman-relay.service \
   deploy/relay-ctl.sh deploy/relay.example.json
 ```
 

@@ -215,7 +215,6 @@ pub fn enable_pac(data_dir: &Path, pac_url: &str) -> Result<(), String> {
                 auto_config_url: read_value("AutoConfigURL"),
                 auto_detect: read_value("AutoDetect"),
             }),
-            ..Default::default()
         };
         // 先落备份再改注册表：写入失败时下次启动或用户关闭时仍能按原值恢复
         write_backup(data_dir, &backup)?;

@@ -243,7 +243,11 @@ pub fn run() {
                     Ok(removed) => log::info!("审计日志清理完成，删除 {removed} 条"),
                     Err(error) => log::warn!("审计日志清理失败：{error}"),
                 }
+                // 企业策略 retentionDays 同样约束压测报告：采样与明细是库容量主体
+                commands::report::prune_expired_reports(&state, &conn);
             }
+            // 删除后留下的空闲页只有整库压缩才会释放；启动阶段无压测、无用户操作，按需整理
+            db::compact_if_fragmented(&state);
             app.manage(state);
             // 设备发现默认开启：端口被占用时只记日志，不影响应用启动
             {
@@ -604,6 +608,7 @@ pub fn run() {
             commands::cluster::cluster_master_sessions,
             commands::cluster::cluster_master_prepare,
             commands::cluster::cluster_master_launch,
+            commands::cluster::cluster_master_auto_start,
             commands::cluster::cluster_master_abort,
             commands::cluster::cluster_master_close,
             commands::cluster::cluster_diagnostics,

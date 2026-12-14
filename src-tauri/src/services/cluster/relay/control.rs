@@ -56,6 +56,8 @@ pub struct RelayStatus {
     pub connected_at: Option<i64>,
     pub device_count: usize,
     pub ticket_count: usize,
+    /// relay 下发的单任务节点上限（welcome.limits.maxNodesPerJob）
+    pub max_nodes_per_job: Option<u32>,
     /// 由主控创建的公网任务：relay 任务 → 本地主控任务映射
     pub jobs: Vec<RelayJobInfo>,
 }
@@ -770,6 +772,22 @@ fn handle_event(inner: &Arc<Mutex<Inner>>, value: &Value) {
                 .get("relayId")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            // 隧道端口：本机仍是默认端口时跟随服务端下发值，避免手填端口与服务端不一致
+            let advertised = value
+                .get("tunnelPort")
+                .and_then(Value::as_u64)
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port > 0);
+            if let Some(port) = advertised {
+                if state.tunnel_port == DEFAULT_TUNNEL_PORT {
+                    state.tunnel_port = port;
+                }
+            }
+            state.status.max_nodes_per_job = value
+                .get("limits")
+                .and_then(|limits| limits.get("maxNodesPerJob"))
+                .and_then(Value::as_u64)
+                .map(|value| value as u32);
         }
         "relay.draining" => {
             let mut state = inner.lock();

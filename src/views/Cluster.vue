@@ -55,7 +55,8 @@ const projectStore = useProjectStore()
 const activeTab = ref('master')
 /** 节点详情抽屉：卡片 / 表格点击同一个节点 */
 const detailOpen = ref(false)
-const detailNode = ref<ClusterNodeInfo | null>(null)
+/** 详情抽屉只记节点 id，节点对象由快照派生，避免运行中数据被冻结 */
+const detailNodeId = ref<string | null>(null)
 const protocol = ref<ClusterProtocolInfo | null>(null)
 const addresses = ref<string[]>([])
 /** 1 秒心跳：配对码倒计时与快照轮询共用 */
@@ -89,6 +90,69 @@ const masterName = ref('')
 /** 主控是否参与施压：关闭后只调度，不占并发也不进报告节点 */
 const masterParticipates = ref(true)
 const creating = ref(false)
+/** 一键开局：创建本地任务后继续创建公网任务并邀请设备时的忙碌态 */
+const creatingRelay = ref(false)
+/** 创建任务时是否开启「从机就绪后自动开始」 */
+const autoStartOnCreate = ref(false)
+/** 自动开始开关操作中 */
+const autoStartBusy = ref(false)
+
+/** 自动开始由主控 watchdog 推进：前端只读取状态并负责开关 */
+const autoStartEnabled = computed(() => !!session.value?.autoStart)
+
+/** 自动开始倒计时文案：倒计时由主控计算，窗口最小化也不受影响 */
+const autoStartHint = computed(() => {
+  const current = session.value
+  if (!current?.autoStart) return ''
+  if (!current.autoStartCountdownSec) {
+    if (current.status !== 'ready') return '等待全部从机完成时钟对齐'
+    return current.autoStartStage === 'launch' ? '正在启动' : '等待全部节点就绪'
+  }
+  return current.autoStartStage === 'launch'
+    ? `${current.autoStartCountdownSec} 秒后自动开跑`
+    : `${current.autoStartCountdownSec} 秒后自动下发配置`
+})
+
+async function toggleAutoStart(enabled: boolean) {
+  const current = session.value
+  if (!current || autoStartBusy.value) return
+  if (enabled && current.status === 'preparing') {
+    message.warning('配置已下发，只能关闭自动开跑；如需重新选择模式请中止任务')
+    return
+  }
+  if (enabled && allocationMode.value === 'custom') {
+    message.warning('自定义分配需要按节点确认权重，请手动下发配置')
+    return
+  }
+  autoStartBusy.value = true
+  try {
+    applySession(
+      await api.clusterMasterAutoStart(current.jobId, enabled, allocationMode.value),
+    )
+    message.info(enabled ? '已开启自动开始：从机就绪后自动下发配置并开跑' : '已取消自动开始')
+  } catch (error) {
+    message.error(String(error))
+  } finally {
+    autoStartBusy.value = false
+  }
+}
+
+/** 交给主控接管：即使页面切走或窗口最小化，仍按主控时钟自动下发并开跑 */
+async function armAutoStart(jobId: number) {
+  if (allocationMode.value === 'custom') {
+    message.warning('自定义分配需要按节点确认权重，本次未开启自动开始')
+    return
+  }
+  try {
+    applySession(await api.clusterMasterAutoStart(jobId, true, allocationMode.value))
+  } catch (error) {
+    message.error(`开启自动开始失败：${String(error)}`)
+  }
+}
+
+function onAutoStartToggle(checked: boolean) {
+  void toggleAutoStart(checked)
+}
 
 /** 计划保存的 settings 快照，字段与 StressTest.vue 的 settings 一致 */
 interface PlanSettings {
@@ -264,6 +328,23 @@ const weights = ref<Record<string, number>>({})
 const weightDirty = ref<Record<string, boolean>>({})
 /** 分配模式：auto 能力分配 / even 平均分配 / custom 自定义权重与范围 */
 const allocationMode = ref<'auto' | 'even' | 'custom'>('auto')
+
+// 分配模式变化时同步给主控：自定义模式必须人工下发，其余模式重新武装
+watch(allocationMode, (mode) => {
+  const current = session.value
+  if (!current?.autoStart) return
+  if (mode === 'custom') {
+    void toggleAutoStart(false)
+    message.warning('已切换到自定义分配，自动开始已关闭，请手动下发配置')
+    return
+  }
+  void api
+    .clusterMasterAutoStart(current.jobId, true, mode)
+    .then(applySession)
+    .catch(() => {
+      /* 准备阶段已下发时无法改写模式，保持原设置即可 */
+    })
+})
 /** custom 模式下每节点的最小/最大并发 */
 const nodeLimits = ref<Record<string, { min: number | null; max: number | null }>>({})
 /** 集群变量策略：master_wins 主节点优先 / local_wins 本机优先 */
@@ -317,6 +398,10 @@ const stageCurrent = computed(() => {
 })
 
 const nodeList = computed<ClusterNodeInfo[]>(() => session.value?.nodes ?? [])
+/** 详情节点按 id 派生：快照每秒整体替换，保存对象引用会让抽屉里的指标停住 */
+const detailNode = computed(
+  () => nodeList.value.find((node) => node.id === detailNodeId.value) ?? null,
+)
 
 const hasSlave = computed(() => nodeList.value.some((node) => node.role === 'slave'))
 
@@ -734,7 +819,17 @@ watch(planId, async (id) => {
 
 /* ---------- 主节点操作 ---------- */
 
+/** 已应用的最新快照序号：1s 轮询与事件并发时，迟到的旧快照不能覆盖新状态 */
+let appliedSnapshotSeq = 0
+let appliedSnapshotJob = 0
+
 function applySession(snapshot: ClusterMasterSnapshot) {
+  const seq = snapshot.seq ?? 0
+  if (seq > 0 && snapshot.jobId === appliedSnapshotJob && seq < appliedSnapshotSeq) return
+  if (seq > 0) {
+    appliedSnapshotSeq = seq
+    appliedSnapshotJob = snapshot.jobId
+  }
   const prevJob = session.value?.jobId
   const prevStatus = session.value?.status
   session.value = snapshot
@@ -867,16 +962,16 @@ function buildConfig(details: HttpRequestDetail[], weights: number[]): StressCon
   }
 }
 
-async function createSession() {
+async function createSession(): Promise<ClusterMasterSnapshot | null> {
   const plan = selectedPlan.value
   // 计划配置还在加载/加载失败时禁止创建：否则会用默认并发并只下发主接口
   if (planLoading.value) {
     message.warning('计划配置还在加载，请稍后再创建任务')
-    return
+    return null
   }
   if (planLoadError.value) {
     message.error('计划配置加载失败，请重新选择计划后再创建')
-    return
+    return null
   }
   const targets = planRequestTargets.value.length
     ? planRequestTargets.value
@@ -885,11 +980,11 @@ async function createSession() {
       : []
   if (!plan || !targets.length) {
     message.warning('请选择已绑定接口的计划')
-    return
+    return null
   }
   if (session.value) {
     message.warning('请先关闭当前分布式任务')
-    return
+    return null
   }
   creating.value = true
   try {
@@ -912,7 +1007,7 @@ async function createSession() {
     }
     if (!details.length) {
       message.error('计划里的接口都已不存在，请重新选择接口或更新计划')
-      return
+      return null
     }
     if (skipped.length) {
       message.warning(`以下接口已不存在或缺少 URL，本次跳过：${skipped.join('、')}`)
@@ -932,11 +1027,51 @@ async function createSession() {
       masterParticipates: masterParticipates.value,
     })
     applySession(snapshot)
+    // 创建时勾选「自动开始」：交给主控 watchdog 接管，页面切走也不影响
+    if (autoStartOnCreate.value) await armAutoStart(snapshot.jobId)
     message.success('任务已创建，把配对码发给从节点')
+    return snapshot
   } catch (error) {
     message.error(String(error))
+    return null
   } finally {
     creating.value = false
+  }
+}
+
+/** 一键开局：创建本地任务后立即创建公网任务，并邀请全部空闲设备 */
+async function createSessionWithRelay() {
+  const snapshot = await createSession()
+  if (!snapshot) return
+  creatingRelay.value = true
+  try {
+    const relay = await api.clusterRelayStatus()
+    if (relay.state !== 'connected') {
+      message.warning('本地任务已创建；尚未连接中转服务，请到「公网设备池」连接后再一键邀请')
+      return
+    }
+    const job = await api.clusterRelayJobCreate(snapshot.jobId, null, snapshot.name)
+    const pool = await api.clusterRelayPoolList()
+    const ids = pool
+      .filter(
+        (item) =>
+          item.online &&
+          item.allowInvite &&
+          item.state !== 'busy' &&
+          item.state !== 'running' &&
+          !item.currentJobId,
+      )
+      .map((item) => item.deviceId)
+    if (!ids.length) {
+      message.success('已创建任务并开启公网调度；当前没有空闲设备，稍后可在设备池邀请')
+      return
+    }
+    await api.clusterRelayJobInvite(job.relayJobId, ids)
+    message.success(`已创建任务并开启公网调度，已邀请 ${ids.length} 台空闲设备`)
+  } catch (error) {
+    message.error(`本地任务已创建，但开启公网调度失败：${String(error)}`)
+  } finally {
+    creatingRelay.value = false
   }
 }
 
@@ -949,15 +1084,15 @@ async function refreshSession() {
   }
 }
 
-async function prepareSession() {
-  if (!session.value) return
+async function prepareSession(): Promise<boolean> {
+  if (!session.value) return false
   if (!nodeList.value.some((node) => node.role === 'slave')) {
     message.warning('至少需要一个从节点完成配对后再下发配置')
-    return
+    return false
   }
   if (compatBlocked.value) {
     message.error(prepareDisabledReason.value)
-    return
+    return false
   }
   // 下发前强制执行池预览：失败或取消都不允许下发（无池绑定直接通过）
   if (
@@ -967,7 +1102,7 @@ async function prepareSession() {
       '下发配置前确认参数 / Token 池',
     ))
   ) {
-    return
+    return false
   }
   busy.value = true
   try {
@@ -982,9 +1117,11 @@ async function prepareSession() {
     })
     applySession(await api.clusterMasterPrepare(session.value.jobId, allocationMode.value, payload))
     message.success(`配置已按「${allocationModeText.value}」下发，等待从节点预检`)
+    return true
   } catch (error) {
     message.error(String(error))
     await refreshSession()
+    return false
   } finally {
     busy.value = false
   }
@@ -1392,7 +1529,7 @@ function fmtTime(ms: number | null | undefined): string {
 }
 
 function openNodeDetail(node: ClusterNodeInfo) {
-  detailNode.value = node
+  detailNodeId.value = node.id
   detailOpen.value = true
 }
 
@@ -2025,6 +2162,8 @@ onBeforeUnmount(() => {
   if (liveTimer) window.clearInterval(liveTimer)
   if (discoveryTimer) window.clearInterval(discoveryTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  // 离开页面停掉内网发现监听，避免后端 UDP 监听残留、重进时开关状态失真
+  if (discoveryOn.value) void api.clusterDiscoveryStop().catch(() => {})
   // 关闭页面不中断任务：主从会话都归后端进程，页面只是视图
 })
 </script>
@@ -2190,10 +2329,34 @@ onBeforeUnmount(() => {
                   </a-col>
                 </a-row>
 
-                <a-button type="primary" :loading="creating" :disabled="!canCreate" @click="createSession">
-                  <ThunderboltOutlined />
-                  创建任务并生成配对码
-                </a-button>
+                <a-row :gutter="12">
+                  <a-col :xs="24" :md="12">
+                    <a-form-item label="从机就绪后自动开始">
+                      <div class="master-participate">
+                        <a-switch
+                          v-model:checked="autoStartOnCreate"
+                          checked-children="自动"
+                          un-checked-children="手动"
+                        />
+                        <span class="hint">
+                          开启后：全部从机完成时钟对齐，等待 5 秒聚合窗口自动下发配置，全部就绪后自动开跑；任务卡片可随时取消。
+                        </span>
+                      </div>
+                    </a-form-item>
+                  </a-col>
+                </a-row>
+
+                <a-space wrap>
+                  <a-button type="primary" :loading="creating" :disabled="!canCreate" @click="createSession">
+                    <ThunderboltOutlined />
+                    创建任务并生成配对码
+                  </a-button>
+                  <a-tooltip title="创建本地任务后自动创建公网任务，并邀请全部空闲设备；需先连接中转服务">
+                    <a-button :loading="creatingRelay" :disabled="!canCreate || creating" @click="createSessionWithRelay">
+                      创建并开启公网调度
+                    </a-button>
+                  </a-tooltip>
+                </a-space>
                 <p class="hint">
                   总并发按节点权重拆分；默认主节点也参与施压，可在上方关闭，改为仅调度。
                 </p>
@@ -2270,6 +2433,23 @@ onBeforeUnmount(() => {
                 <a-button size="small" :loading="auditLoading" @click="openVarAudit">
                   变量体检
                 </a-button>
+                <span
+                  v-if="
+                    session.status === 'pairing' ||
+                    session.status === 'preparing' ||
+                    session.status === 'ready'
+                  "
+                  class="auto-start"
+                  :title="autoStartHint"
+                >
+                  <a-switch
+                    :checked="autoStartEnabled"
+                    :loading="autoStartBusy"
+                    size="small"
+                    @change="onAutoStartToggle"
+                  />
+                  <span>自动开始</span>
+                </span>
                 <a-button
                   v-if="session.status === 'pairing'"
                   type="primary"
@@ -2360,11 +2540,25 @@ onBeforeUnmount(() => {
               </div>
               <div v-else-if="session.status === 'pairing'" class="notice info">
                 <span class="nt">等待</span>
-                <span>等待从节点加入。至少加入 1 个从节点后，点「下发配置」按「{{ allocationModeText }}」拆分并发并做目标预检。</span>
+                <span>
+                  等待从节点加入。至少加入 1 个从节点后，点「下发配置」按「{{ allocationModeText }}」拆分并发并做目标预检。
+                  <template v-if="autoStartEnabled">
+                    <br />
+                    <b>自动开始已开启</b>：{{ autoStartHint }}。
+                    <a @click="toggleAutoStart(false)">取消自动开始</a>
+                  </template>
+                </span>
               </div>
               <div v-else-if="session.status === 'ready'" class="notice ok">
                 <span class="nt">就绪</span>
-                <span>全部节点已就绪。点「同步启动」后各节点按统一时间点起跑，主节点本地引擎同时开始。</span>
+                <span>
+                  全部节点已就绪。点「同步启动」后各节点按统一时间点起跑，主节点本地引擎同时开始。
+                  <template v-if="autoStartEnabled">
+                    <br />
+                    <b>自动开跑已开启</b>：{{ autoStartHint }}。
+                    <a @click="toggleAutoStart(false)">取消自动开始</a>
+                  </template>
+                </span>
               </div>
             </div>
           </section>
@@ -3239,10 +3433,10 @@ onBeforeUnmount(() => {
         </section>
       </a-tab-pane>
 
-      <a-tab-pane key="relay" tab="公网设备池" force-render>
+      <a-tab-pane key="relay" tab="公网设备池">
         <RelayPool />
       </a-tab-pane>
-      <a-tab-pane key="relay-agent" tab="公网接入" force-render>
+      <a-tab-pane key="relay-agent" tab="公网接入">
         <RelayAgent />
       </a-tab-pane>
       <a-tab-pane key="history" tab="历史">
@@ -4833,6 +5027,15 @@ onBeforeUnmount(() => {
 
 .master-participate .hint {
   margin: 0;
+}
+
+/* 自动开始开关：跟在任务操作按钮旁，窄屏不挤压按钮 */
+.auto-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fm-muted);
 }
 
 /* 调度时间线：时间、事件、节点三列对齐，超长说明换行缩进 */

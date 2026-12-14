@@ -235,6 +235,8 @@ export interface PendingNodeInfo {
 
 /** 主节点任务快照 */
 export interface ClusterMasterSnapshot {
+  /** 快照序号：主节点每次生成自增，前端据此丢弃迟到的旧快照 */
+  seq?: number
   jobId: number
   name: string
   planId: number
@@ -262,6 +264,12 @@ export interface ClusterMasterSnapshot {
   /** 待接受节点（审批模式） */
   pending: PendingNodeInfo[]
   autoAccept: boolean
+  /** 自动开始：从机就绪后由主控自动下发配置并开跑 */
+  autoStart?: boolean
+  /** 自动开始阶段：空 = 等待节点，prepare / launch = 倒计时中 */
+  autoStartStage?: string
+  /** 自动开始倒计时（秒） */
+  autoStartCountdownSec?: number
   discovery: boolean
   /** 数据池体量预估；无池绑定时为 null */
   poolEstimate?: PoolSizeEstimate | null
@@ -699,6 +707,8 @@ export interface RelayStatus {
   connectedAt?: number | null
   deviceCount: number
   ticketCount: number
+  /** relay 下发的单任务节点上限 */
+  maxNodesPerJob?: number | null
   /** 主控在 relay 上创建的公网任务 */
   jobs: RelayJobInfo[]
 }
@@ -725,6 +735,8 @@ export interface RelayEvent {
   deviceId?: string
   tunnelId?: string
   message?: string
+  /** 隧道关闭原因：not_spliced = 两端未接通 */
+  reason?: string
 }
 
 /** 已保存的 relay 接入配置（只返回是否保存了密钥，不返回明文） */

@@ -101,13 +101,20 @@ pub const CLOCK_SAMPLE_ROUNDS: u32 = 5;
 pub const CLOCK_DROP_UNCERTAINTY_MS: f64 = 200.0;
 /// 单个 WebSocket 消息上限：done 会携带三组稀疏直方图
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// done 帧的序列化预算：必须明显小于单消息上限，给 WebSocket 帧头与 JSON 外壳留余量。
+///
+/// 从节点在发送前按该预算裁剪（错误样例 → URL 统计 → 池统计），
+/// 避免 done 因超限被主节点断开，导致整份报告被标成「不完整」。
+pub const DONE_PAYLOAD_BUDGET_BYTES: usize = MAX_MESSAGE_BYTES / 8 * 7;
+/// done 超预算时保留的错误样例条数；错误类型分布仍是全量
+pub const DONE_KEEP_ERROR_SAMPLES: usize = 20;
 /// 单节点池切片上限（12.5）：超出直接拒绝并提示缩小池条目或增加节点
 pub const MAX_POOL_SLICE_BYTES: usize = 64 * 1024 * 1024;
 /// 从节点接收 Prepare 的上限：池切片上限 + base64 加密膨胀 + 配置/环境变量的常规余量
 pub const MAX_PREPARE_BYTES: usize =
     MAX_POOL_SLICE_BYTES + MAX_POOL_SLICE_BYTES / 3 + MAX_MESSAGE_BYTES;
-/// 一期单任务最多从节点数，避免主节点被大量连接拖垮
-pub const MAX_NODES: usize = 16;
+/// 单任务最多从节点数：公网闲置资源整合场景放宽到 64，仍避免主节点被大量连接拖垮
+pub const MAX_NODES: usize = 64;
 /// 已完成集群快照保留上限：最多保留最近 20 个任务
 pub const RETENTION_MAX_TASKS: usize = 20;
 /// 已完成集群快照保留时长（秒）：超过 30 分钟自动清理
@@ -911,6 +918,9 @@ pub struct ClusterSampleFrame {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClusterMasterSnapshot {
+    /// 快照序号：主节点每次生成自增，前端据此丢弃迟到的旧快照
+    #[serde(default)]
+    pub seq: u64,
     pub job_id: i64,
     pub name: String,
     pub plan_id: i64,
@@ -941,6 +951,15 @@ pub struct ClusterMasterSnapshot {
     /// 本次任务是否自动接受加入申请
     #[serde(default)]
     pub auto_accept: bool,
+    /// 自动开始：全部从机完成时钟对齐后自动下发配置并开跑
+    #[serde(default)]
+    pub auto_start: bool,
+    /// 自动开始阶段：空 = 等待节点，prepare / launch = 倒计时中
+    #[serde(default)]
+    pub auto_start_stage: String,
+    /// 自动开始倒计时（秒）：0 表示未在倒计时
+    #[serde(default)]
+    pub auto_start_countdown_sec: u32,
     /// 局域网发现是否开启（关闭后仍可手动配对）
     #[serde(default)]
     pub discovery: bool,

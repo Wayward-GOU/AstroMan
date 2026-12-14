@@ -77,6 +77,7 @@ class DeviceRegistryTest(unittest.IsolatedAsyncioTestCase):
         self.registry.register(conn)
         before = now_ms()
         self.registry.heartbeat(
+            "org-1",
             "dev-1",
             {
                 "state": "idle",
@@ -99,7 +100,19 @@ class DeviceRegistryTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(conn.last_seen, before)
 
     def test_heartbeat_unknown_device_is_noop(self):
-        self.registry.heartbeat("nope", {"state": "idle"})
+        self.registry.heartbeat("org-1", "nope", {"state": "idle"})
+
+    def test_heartbeat_is_scoped_by_org(self):
+        """同名设备分属不同组织时，心跳只能更新本组织那条连接。"""
+        first = make_conn("c-1", org_id="org-1", device_id="dev-1", last_seen=0)
+        second = make_conn("c-2", org_id="org-2", device_id="dev-1", last_seen=0)
+        self.registry.register(first)
+        self.registry.register(second)
+        self.registry.heartbeat("org-1", "dev-1", {"state": "running", "currentJobId": "job-1"})
+        self.assertEqual(first.state, "running")
+        self.assertEqual(first.current_job_id, "job-1")
+        self.assertEqual(second.state, "idle")
+        self.assertIsNone(second.current_job_id)
 
     def test_mark_offline(self):
         old = make_conn("c-1", device_id="dev-old", last_seen=now_ms() - 60_000)
@@ -145,7 +158,7 @@ class DeviceRegistryThreadSafetyTest(unittest.TestCase):
                         "c-%d" % index, device_id="dev-%d" % index, last_seen=now_ms()
                     )
                     registry.register(conn)
-                    registry.heartbeat(conn.device_id, {"state": "idle"})
+                    registry.heartbeat(conn.org_id, conn.device_id, {"state": "idle"})
                     registry.mark_offline(ttl_ms=10_000)
                     registry.unregister(conn.conn_id)
                     index += 1

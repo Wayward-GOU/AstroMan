@@ -33,7 +33,7 @@ pub struct Policy {
     pub force_encrypt_backup: bool,
     /// 允许导入的格式；空数组表示不限制。支持 curl / postman / insomnia / openapi / har / bruno
     pub allowed_import_formats: Vec<String>,
-    /// 请求历史保留天数；0 表示只按条数上限保留
+    /// 请求历史与压测报告保留天数；0 表示不按时间清理
     pub retention_days: u32,
 }
 
@@ -109,7 +109,7 @@ impl Policy {
         }
     }
 
-    /// 请求历史保留天数；0 表示不按时间清理
+    /// 请求历史与压测报告保留天数；0 表示不按时间清理
     pub fn retention_days(&self) -> Option<i64> {
         (self.retention_days > 0).then_some(self.retention_days as i64)
     }

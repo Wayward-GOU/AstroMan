@@ -35,9 +35,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3);
 const TUNNEL_WAIT: Duration = Duration::from_secs(10);
-const LOCAL_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
-/// 隧道断开后等待 relay 重新签发票据的时间：覆盖主控 15 秒宽限
-const RESUME_TICKET_WAIT: Duration = Duration::from_secs(20);
+/// 等待本地从节点接入隧道端口的窗口：从节点首次连接、控制面抖动都在这个窗口内完成
+const LOCAL_ACCEPT_TIMEOUT: Duration = Duration::from_secs(30);
+/// 隧道断开后等待 relay 重新签发票据的时间：覆盖主控 15 秒宽限与 relay 30 秒配对超时
+const RESUME_TICKET_WAIT: Duration = Duration::from_secs(45);
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const DEFAULT_TUNNEL_PORT: u16 = 8443;
 
@@ -130,7 +131,10 @@ struct Inner {
     app: Option<tauri::AppHandle>,
     writer: Option<mpsc::Sender<String>>,
     pending: HashMap<String, oneshot::Sender<Result<Value, String>>>,
+    /// 控制面任务：读写与心跳，控制连接重建时整体替换
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// 隧道桥接任务：控制面断线重连时必须保留，否则会打断正在跑的压测
+    bridge_tasks: Vec<tokio::task::JoinHandle<()>>,
     stop: Option<Arc<AtomicBool>>,
     next_id: u64,
     host: String,
@@ -156,6 +160,7 @@ impl Default for Inner {
             writer: None,
             pending: HashMap::new(),
             tasks: Vec::new(),
+            bridge_tasks: Vec::new(),
             stop: None,
             next_id: 0,
             host: String::new(),
@@ -203,6 +208,7 @@ impl RelayAgentClient {
             prev_host,
             prev_org,
             prev_allow,
+            prev_invites,
         ) = {
             let inner = self.inner.lock();
             (
@@ -213,6 +219,7 @@ impl RelayAgentClient {
                 inner.host.clone(),
                 inner.status.org_id.clone(),
                 inner.status.allow_invite,
+                inner.status.invites.clone(),
             )
         };
         let (host, port) = parse_relay_url(&payload.url)?;
@@ -231,7 +238,8 @@ impl RelayAgentClient {
         {
             return Err("公网任务进行中，不能切换 relay 或组织；请先结束当前任务".to_string());
         }
-        self.shutdown(true).await;
+        // 只替换控制面：断线重连期间隧道桥接、票据与邀请记录都要原样保留
+        self.shutdown_control().await;
         let ticket = payload.ticket.trim().to_string();
         if ticket.is_empty() && reuse_token.is_empty() {
             return Err(
@@ -271,6 +279,8 @@ impl RelayAgentClient {
                 } else {
                     None
                 },
+                // 邀请记录跟着设备走，控制面重连不能把待确认邀请清掉
+                invites: prev_invites,
                 ..Default::default()
             };
         }
@@ -304,7 +314,8 @@ impl RelayAgentClient {
                 Ok(self.status())
             }
             Err(error) => {
-                self.shutdown(false).await;
+                // 连接失败同样只清控制面，已建立的隧道继续跑
+                self.shutdown_control().await;
                 self.update_status(|status| {
                     status.state = "error".to_string();
                     status.last_error = Some(error.clone());
@@ -395,7 +406,9 @@ impl RelayAgentClient {
             ClusterSlaveConnectPayload {
                 master_addr: format!("127.0.0.1:{port}"),
                 pair_code: String::new(),
-                join_mode: Some("request".to_string()),
+                // relay 加入必须走专用模式：主控侧隧道都来自 127.0.0.1，
+                // 用 request 模式会被局域网「5 秒/IP 一次」误杀
+                join_mode: Some("relay".to_string()),
                 invite_token: None,
                 node_name: Some(node_name),
             },
@@ -407,17 +420,53 @@ impl RelayAgentClient {
         // 桥接循环贯穿整个任务：断线后等 relay 重新签发票据并替换上游连接。
         // 不能在这里 await，否则「接受邀请」接口会一直挂到任务结束。
         let client = self.clone();
+        let bridge_slave = slave.clone();
         let bridges = tokio::spawn(async move {
             if let Err(error) = client
-                .start_bridge(tunnel, listener, slave, Some(app), invite.job_id.clone())
+                .start_bridge(
+                    tunnel,
+                    listener,
+                    bridge_slave,
+                    Some(app),
+                    invite.job_id.clone(),
+                )
                 .await
             {
                 log::warn!("relay 隧道最终结束：{error}");
             }
         });
+        // 观察本地从节点会话：主控拒绝或隧道失败时把原因写回邀请状态，
+        // 否则页面只看到「已接受」，用户不知道卡在哪一步
+        let monitor = self.clone();
+        let observed = slave.clone();
+        let watched_invite = invite_id.to_string();
+        let watcher = tokio::spawn(async move {
+            // 覆盖主控 120 秒审批等待与随后准备阶段：主控晚一点拒绝也能把原因写回邀请
+            for _ in 0..150 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let snapshot = observed.snapshot();
+                match snapshot.status.as_str() {
+                    "rejected" | "lost" => {
+                        monitor.mark_invite_failed(
+                            &watched_invite,
+                            snapshot
+                                .error
+                                .unwrap_or_else(|| "加入主控任务失败".to_string()),
+                        );
+                        return;
+                    }
+                    "pending" | "pairing" | "pairReady" | "preparing" | "preflight" | "ready"
+                    | "running" => return,
+                    _ => {}
+                }
+            }
+        });
         {
             let mut inner = self.inner.lock();
-            inner.tasks.push(bridges);
+            // 桥接任务单独存放：控制面重连只替换 tasks，不能动这里
+            inner.bridge_tasks.retain(|task| !task.is_finished());
+            inner.bridge_tasks.push(bridges);
+            inner.bridge_tasks.push(watcher);
         }
         Ok(self.status())
     }
@@ -540,7 +589,11 @@ impl RelayAgentClient {
         Ok(device_id)
     }
 
-    async fn shutdown(&self, reset_status: bool) -> RelayAgentStatus {
+    /// 只停控制面：隧道桥接、已下发票据与进行中任务全部保留。
+    ///
+    /// 控制连接闪断后前端会自动重连，若这里连桥接一起 abort，
+    /// 正在跑的压测会随一次网络抖动直接中断。
+    async fn shutdown_control(&self) {
         let (tasks, stop, writer, pending) = {
             let mut inner = self.inner.lock();
             (
@@ -562,10 +615,21 @@ impl RelayAgentClient {
         for (_, sender) in pending {
             let _ = sender.send(Err("relay 已断开".to_string()));
         }
-        {
+    }
+
+    async fn shutdown(&self, reset_status: bool) -> RelayAgentStatus {
+        self.shutdown_control().await;
+        let bridges = {
             let mut inner = self.inner.lock();
             inner.tunnel_tickets.clear();
-            if reset_status {
+            std::mem::take(&mut inner.bridge_tasks)
+        };
+        for task in bridges {
+            task.abort();
+        }
+        if reset_status {
+            {
+                let mut inner = self.inner.lock();
                 // 设备身份与组织保留：同一进程内重连要复用设备令牌
                 let device_id = inner.status.device_id.clone();
                 let org_id = inner.status.org_id.clone();
@@ -578,8 +642,6 @@ impl RelayAgentClient {
                     ..Default::default()
                 };
             }
-        }
-        if reset_status {
             self.emit_status();
         }
         self.status()
@@ -689,6 +751,11 @@ impl RelayAgentClient {
             .await;
             if let Err(error) = result {
                 log::info!("relay 隧道本轮结束：{error}");
+                // 任务仍在进行时把失败原因写回状态，前端「最近错误」可直接看到
+                if self.should_resume(&slave) {
+                    let reason = error.clone();
+                    self.update_status(|status| status.last_error = Some(reason));
+                }
             }
             // 任务已结束或用户主动断开：不再等待新票据
             if !self.should_resume(&slave) {
@@ -701,9 +768,10 @@ impl RelayAgentClient {
             status.active_tunnel_id = None;
         });
         if let Some(app) = app.as_ref() {
+            let message = self.inner.lock().status.last_error.clone();
             let _ = app.emit(
                 EVENT_RELAY_INVITE,
-                json!({ "event": "tunnelClosed", "tunnelId": "" }),
+                json!({ "event": "tunnelClosed", "tunnelId": "", "message": message }),
             );
         }
         let _ = slave.disconnect();
@@ -716,7 +784,8 @@ impl RelayAgentClient {
         // 只有真正在任务里的会话才值得续传；idle 说明任务已结束或从未开始
         let active = matches!(
             status.as_str(),
-            "pending"
+            "connecting"
+                | "pending"
                 | "pairing"
                 | "pairReady"
                 | "preparing"
@@ -790,6 +859,8 @@ impl RelayAgentClient {
         self.update_status(|status| {
             status.active_job_id = Some(job_id.to_string());
             status.active_tunnel_id = Some(tunnel.tunnel_id.clone());
+            // 隧道恢复成功：清掉上一轮断线留下的错误，避免页面一直挂着旧红字
+            status.last_error = None;
         });
         let accepted = tokio::time::timeout(LOCAL_ACCEPT_TIMEOUT, listener.accept()).await;
         let (mut local, _peer) = match accepted {
@@ -824,6 +895,20 @@ impl RelayAgentClient {
             let _ = app.emit(EVENT_RELAY_INVITE, invite);
         }
         self.emit_status();
+    }
+
+    /// 接受邀请后加入失败：把原因写回状态，前端可显示在「最近错误」
+    fn mark_invite_failed(&self, invite_id: &str, reason: String) {
+        self.update_status(|status| {
+            status.last_error = Some(reason);
+            if let Some(item) = status
+                .invites
+                .iter_mut()
+                .find(|item| item.invite_id == invite_id)
+            {
+                item.status = "failed".to_string();
+            }
+        });
     }
 
     fn update_status(&self, update: impl FnOnce(&mut RelayAgentStatus)) {
@@ -959,6 +1044,17 @@ fn handle_event(inner: &Arc<Mutex<Inner>>, value: &Value) {
                 .get("relayId")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            // 隧道端口：本机仍用默认端口时跟随服务端下发值
+            let advertised = value
+                .get("tunnelPort")
+                .and_then(Value::as_u64)
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port > 0);
+            if let Some(port) = advertised {
+                if state.tunnel_port == DEFAULT_TUNNEL_PORT {
+                    state.tunnel_port = port;
+                }
+            }
         }
         "relay.draining" => {
             let mut state = inner.lock();

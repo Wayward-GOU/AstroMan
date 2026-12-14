@@ -56,7 +56,7 @@ class Limits:
     """限额与协议参数（默认值即生产建议值）。"""
 
     max_online_agents_per_org: int = 200
-    max_nodes_per_job: int = 16
+    max_nodes_per_job: int = 64
     max_concurrent_jobs_per_org: int = 20
     invites_per_minute_per_org: int = 60
     jobs_per_day_per_org: int = 200
@@ -71,6 +71,8 @@ class Limits:
     max_connections: int = 1000
     max_tunnels: int = 512
     max_auth_failures_per_minute: int = 10
+    # 同一来源每分钟允许新建的组织数：匿名可建组织，必须限速防止打满 CPU/磁盘
+    max_org_creates_per_minute: int = 5
     # 主控最后一个连接断开后，保留任务的宽限时间；超过后自动关闭该组织 open 任务
     master_job_grace_sec: int = 90
 
@@ -168,6 +170,8 @@ class Config:
     admin_totp_secret: str = ""
     # 面板会话有效期（秒）：登录后签发的短期凭据，到期需重新登录
     admin_session_ttl_sec: int = 12 * 3600
+    # 面板会话空闲上限（秒）：超过该时长没有请求即失效；0 表示只受绝对有效期约束
+    admin_session_idle_sec: int = 30 * 60
     tls: TlsConfig = field(default_factory=TlsConfig)
     limits: Limits = field(default_factory=Limits)
 
@@ -205,6 +209,12 @@ class Config:
             session_ttl_hours = int(data.get("adminSessionTtlHours", 12))
         except (TypeError, ValueError):
             raise ValueError("adminSessionTtlHours 必须是整数小时")
+        try:
+            session_idle_minutes = int(data.get("adminSessionIdleMinutes", 30))
+        except (TypeError, ValueError):
+            raise ValueError("adminSessionIdleMinutes 必须是整数分钟")
+        if session_idle_minutes < 0 or session_idle_minutes > 1440:
+            raise ValueError("adminSessionIdleMinutes 需在 0..1440 之间（0 表示不启用空闲超时）")
         return cls(
             relay_id=str(data.get("relayId") or "relay-01"),
             control_addr=str(listen.get("control") or "0.0.0.0:443"),
@@ -215,6 +225,7 @@ class Config:
             admin_token_expires_at=token_expires_at,
             admin_totp_secret=str(data.get("adminTotpSecret") or "").strip(),
             admin_session_ttl_sec=session_ttl_hours * 3600,
+            admin_session_idle_sec=session_idle_minutes * 60,
             tls=TlsConfig.from_dict(data.get("tls")),
             limits=Limits.from_dict(data.get("limits")),
         )

@@ -11,7 +11,7 @@
 //! 采样合并与报告落库在 W4，本模块先把会话、状态机与持久化打通。
 //! 令牌在一期与连接绑定：消息本身不带令牌，断线重连（三期）再补。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -34,13 +34,13 @@ use super::pool_refresh::{DbRefreshSource, LocalPoolRefreshRelay, PoolRefreshCor
 use super::protocol::{
     AbortPayload, ClusterMasterSnapshot, ClusterMessage, ClusterNodeInfo, ClusterSampleFrame,
     DonePayload, EngineStats, ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload,
-    HelloRejectedPayload, NodeCapacity, NodeEvent, NodeFacts, NodeSampleLite, PendingNodeInfo,
-    PingPayload, PongPayload, PoolItem, PoolRefreshRequestPayload, PoolRefreshResultPayload,
-    PoolSizeEstimate, PoolSlice, PreflightPayload, PrepareAckPayload, PreparePayload,
-    SamplePayload, StartPayload, TimeAckPayload, TimeProbePayload, CLOCK_SAMPLE_ROUNDS,
-    DEFAULT_PORT, HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_MESSAGE_BYTES, MAX_NODES,
-    MAX_PAIR_CODE_TTL_SEC, MAX_POOL_SLICE_BYTES, MIN_PAIR_CODE_TTL_SEC, PAIR_CODE_DIGITS,
-    PAIR_CODE_TTL_SEC, PROTOCOL_VERSION,
+    HelloRejectedPayload, HostSample, NodeCapacity, NodeEvent, NodeFacts, NodeSampleLite,
+    PendingNodeInfo, PingPayload, PongPayload, PoolItem, PoolRefreshRequestPayload,
+    PoolRefreshResultPayload, PoolSizeEstimate, PoolSlice, PreflightPayload, PrepareAckPayload,
+    PreparePayload, SamplePayload, SparseBuckets, StartPayload, TimeAckPayload, TimeProbePayload,
+    CLOCK_SAMPLE_ROUNDS, DEFAULT_PORT, HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_MESSAGE_BYTES,
+    MAX_NODES, MAX_PAIR_CODE_TTL_SEC, MAX_POOL_SLICE_BYTES, MIN_PAIR_CODE_TTL_SEC,
+    PAIR_CODE_DIGITS, PAIR_CODE_TTL_SEC, PROTOCOL_VERSION,
 };
 use crate::commands::stress::{
     prepare_stress_with_relay, run_engine, save_report, EngineOptions, EngineOutcome,
@@ -70,6 +70,11 @@ pub const START_LEAD_MS: i64 = 2_000;
 /// 大池（加密切片 + 解密 + JSON 解析）与代理预检都会占用时间；
 /// 15s 在弱机 / 大池下偏紧，放宽到 30s，节点掉线由 waiting-empty 快速失败兜底。
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// 准备阶段在途配置预算：已下发但未回执的池切片总量上限（256MB）。
+///
+/// 单节点切片最高 64MB，加密后 base64 再膨胀 1/3；64 个节点一次性排队会吃掉数 GB，
+/// 因此按字节预算串行化下发，超出后等 PrepareAck 释放名额（SETUP_TIMEOUT 兜底）。
+const PREPARE_INFLIGHT_BYTES: u64 = 256 * 1024 * 1024;
 /// 已登记连接的空闲上限：只是半开连接兜底
 ///
 /// 正常节点每 2s 一次心跳；准备阶段最长 30s（SETUP_TIMEOUT）+ 预检 10s 不回消息也合法，
@@ -77,6 +82,11 @@ pub const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 const CONN_IDLE_TIMEOUT: Duration = Duration::from_secs(65);
 /// 单连接允许的非法消息条数：超过即断开，避免解析错误回包把发送队列撑爆
 const MAX_INVALID_FRAMES: u32 = 8;
+/// 集群端口允许同时存在的连接数：超过即拒绝新连接。
+///
+/// 许可随连接生命周期持有（含尚未 hello 的半开连接）：单任务最多 MAX_NODES 个节点，
+/// 再留 16 个给重连重叠与临时探测，避免内网/公网洪泛把句柄与内存打满。
+const MAX_LIVE_CONNECTIONS: usize = MAX_NODES + 16;
 /// 审批模式：从节点等待主机接受的最长时间（秒）
 pub const JOIN_WAIT_SEC: u64 = 120;
 /// 审批模式：同一 IP 两次申请的最小间隔（毫秒）
@@ -87,11 +97,21 @@ const MAX_PENDING_JOINS: usize = 3;
 const BEACON_SEC: u64 = 2;
 /// 任务结束后单节点保留的每秒采样上限（AI 诊断最多取 300 条）。
 ///
-/// 运行期必须保留全量：合并报告要用完整曲线，失联节点也依赖失联前的全部采样；
-/// 只有在合并落库完成后才回落到该上限，避免已完成任务长期占着整段曲线。
+/// 运行期按 `MAX_LIVE_SAMPLES` 保留（合并报告要用完整曲线，失联节点也依赖失联前的数据）；
+/// 合并落库完成后才回落到该上限，避免已完成任务长期占着整段曲线。
 const SAMPLE_RETAIN: usize = 300;
+/// 运行期单节点采样的硬上限。
+///
+/// 64 节点 24 小时会产生 86400 条/节点，按每条约 1~2KB 估算可达数 GB；
+/// 达到上限后把最旧的两秒合并成一条：总量 / 直方图不丢，老数据分辨率逐级降低，
+/// 既能覆盖长任务，又让内存有明确上界（约 1 小时 1 秒分辨率，之后按 2/4/8 秒合并）。
+const MAX_LIVE_SAMPLES: usize = 3_600;
 /// 运行期节点状态落库的最小间隔，避免每来一条采样就写一次库
 const PERSIST_INTERVAL_MS: i64 = 5_000;
+/// 自动开始：从机全部对齐后等待聚合窗口，期间有新设备对齐会重新计时
+const AUTO_PREPARE_WAIT_MS: i64 = 5_000;
+/// 自动开始：全部就绪后开跑前的确认窗口
+const AUTO_LAUNCH_WAIT_MS: i64 = 3_000;
 /// 配对码失败限速：统计窗口
 const PAIR_FAIL_WINDOW_MS: i64 = 10_000;
 /// 配对码失败限速：同一来源在窗口内允许的失败次数
@@ -283,6 +303,120 @@ fn bump_peak(slot: &mut Option<f64>, value: f64) {
         Some(peak) if peak >= value => peak,
         _ => value,
     });
+}
+
+/// 按请求数加权平均；两侧计数都为 0 时退化为算术平均
+fn weighted_avg(first: f64, first_weight: u64, second: f64, second_weight: u64) -> f64 {
+    let total = first_weight as f64 + second_weight as f64;
+    if total > 0.0 {
+        (first * first_weight as f64 + second * second_weight as f64) / total
+    } else {
+        (first + second) / 2.0
+    }
+}
+
+/// 稀疏直方图相加：两秒的桶按毫秒归并
+fn merge_sparse_buckets(target: &mut SparseBuckets, extra: &SparseBuckets) {
+    if extra.is_empty() {
+        return;
+    }
+    let mut merged: BTreeMap<u32, u64> = target.iter().copied().collect();
+    for (ms, count) in extra {
+        *merged.entry(*ms).or_insert(0) += *count;
+    }
+    *target = merged.into_iter().collect();
+}
+
+/// 接口增量合并：计数/耗时相加，QPS 取两秒均值，均值按累加耗时重算
+fn merge_interface_samples(
+    target: &mut Vec<crate::models::InterfaceSample>,
+    extra: &[crate::models::InterfaceSample],
+) {
+    for item in extra {
+        match target.iter_mut().find(|row| row.index == item.index) {
+            Some(row) => {
+                row.qps = (row.qps + item.qps) / 2.0;
+                row.success_count += item.success_count;
+                row.error_count += item.error_count;
+                row.sum_rt_ms += item.sum_rt_ms;
+                let count = row.success_count + row.error_count;
+                if count > 0 {
+                    row.avg_rt = row.sum_rt_ms as f64 / count as f64;
+                }
+            }
+            None => target.push(item.clone()),
+        }
+    }
+}
+
+/// 资源快照合并：比率类取均值（两秒等权），计数类取较大值
+fn merge_host_sample(target: &mut Option<HostSample>, extra: Option<HostSample>) {
+    let Some(extra) = extra else {
+        return;
+    };
+    match target {
+        Some(host) => {
+            host.cpu = (host.cpu + extra.cpu) / 2.0;
+            host.host_cpu_percent = (host.host_cpu_percent + extra.host_cpu_percent) / 2.0;
+            host.mem_mb = host.mem_mb.max(extra.mem_mb);
+            host.host_mem_percent = (host.host_mem_percent + extra.host_mem_percent) / 2.0;
+            host.threads = host.threads.max(extra.threads);
+            host.net_rx_kbps = (host.net_rx_kbps + extra.net_rx_kbps) / 2.0;
+            host.net_tx_kbps = (host.net_tx_kbps + extra.net_tx_kbps) / 2.0;
+            host.load1 = (host.load1 + extra.load1) / 2.0;
+            host.fd_count = host.fd_count.max(extra.fd_count);
+        }
+        None => *target = Some(extra),
+    }
+}
+
+/// 把最旧的两秒合并成一条：保留时间跨度与总量，老数据分辨率逐级降低
+///
+/// 秒号沿用较早的那一条；QPS 取两秒均值（避免合并后速率翻倍），
+/// 平均耗时按请求数加权，直方图桶相加后由合并方重新计算分位。
+fn compact_oldest_samples(samples: &mut Vec<SamplePayload>) {
+    let extra = samples.remove(1);
+    let first = &mut samples[0];
+    let first_requests = first.success_count + first.error_count;
+    let extra_requests = extra.success_count + extra.error_count;
+    // TTFB / 响应体均值只对有响应的请求有意义；旧节点 responseCount=0 时回退到请求数
+    let first_responses = if first.response_count > 0 {
+        first.response_count
+    } else {
+        first_requests
+    };
+    let extra_responses = if extra.response_count > 0 {
+        extra.response_count
+    } else {
+        extra_requests
+    };
+    first.avg_rt = weighted_avg(first.avg_rt, first_requests, extra.avg_rt, extra_requests);
+    first.ttfb_avg = weighted_avg(
+        first.ttfb_avg,
+        first_responses,
+        extra.ttfb_avg,
+        extra_responses,
+    );
+    first.body_avg = weighted_avg(
+        first.body_avg,
+        first_responses,
+        extra.body_avg,
+        extra_responses,
+    );
+    first.qps = (first.qps + extra.qps) / 2.0;
+    // 并发是瞬时量：合并后取两秒峰值，避免相加后虚高
+    first.concurrent = first.concurrent.max(extra.concurrent);
+    first.bytes += extra.bytes;
+    first.success_count += extra.success_count;
+    first.error_count += extra.error_count;
+    first.response_count += extra.response_count;
+    first.sum_rt_ms += extra.sum_rt_ms;
+    first.sum_ttfb_ms += extra.sum_ttfb_ms;
+    first.sum_body_ms += extra.sum_body_ms;
+    merge_sparse_buckets(&mut first.latency_buckets, &extra.latency_buckets);
+    merge_sparse_buckets(&mut first.body_buckets, &extra.body_buckets);
+    merge_interface_samples(&mut first.interfaces, &extra.interfaces);
+    merge_host_sample(&mut first.host, extra.host);
 }
 
 impl NodeState {
@@ -566,6 +700,12 @@ struct SessionState {
     pair_fail_total: u32,
     /// 主节点是否参与施压：false 时只调度，不占并发也不进报告节点
     master_participates: bool,
+    /// 自动开始阶段：空 = 等待节点对齐，prepare / launch = 倒计时中
+    auto_stage: String,
+    /// 自动开始倒计时截止时刻（毫秒）
+    auto_deadline_ms: Option<i64>,
+    /// 自动开始的节点集合签名：节点变化时重置聚合窗口
+    auto_signature: String,
 }
 
 /// 主节点本地引擎的逐请求明细：集群报告只收主节点的明细，需在报告里标注
@@ -633,14 +773,26 @@ struct MasterSession {
     terminal_at: Mutex<Option<i64>>,
     /// 本次任务是否自动接受加入申请
     auto_accept: AtomicBool,
+    /// 自动开始：全部从机完成时钟对齐后自动下发配置并开跑
+    ///
+    /// 由主控 watchdog 每秒推进，不依赖前端页面是否在前台，
+    /// 避免窗口最小化时定时器被系统节流导致开跑被无限延后。
+    auto_start: AtomicBool,
+    /// 自动开始使用的分配模式：arm 时由前端带入（缺省 auto）
+    auto_start_mode: Mutex<Option<String>>,
     /// 是否广播局域网发现
     discovery: bool,
     /// 公网 relay 标识：由 relay 任务登记时写入，报告标注传输方式用
     relay_id: Mutex<Option<String>>,
+    /// 本次公网任务已邀请的设备号：relay 加入必须命中该集合，
+    /// 不能复用局域网「按来源 IP 限流」的那套规则（隧道在主控侧都来自 127.0.0.1）
+    relay_invited: Mutex<HashSet<String>>,
     /// 公网任务断线宽限（秒）：0 表示不宽限，局域网任务固定 0
     grace_sec: i64,
     /// 运行期时钟复测的序号：跨节点共享，回包按 seq 认领
     recheck_seq: AtomicU64,
+    /// 快照序号：每次生成快照自增，前端据此丢弃迟到的旧快照
+    snapshot_seq: AtomicU64,
 }
 
 struct RunningMaster {
@@ -805,6 +957,9 @@ impl ClusterMaster {
                 pair_failures: HashMap::new(),
                 pair_fail_total: 0,
                 master_participates,
+                auto_stage: String::new(),
+                auto_deadline_ms: None,
+                auto_signature: String::new(),
             }),
             local_prepared: Mutex::new(None),
             local_job: Mutex::new(None),
@@ -822,10 +977,14 @@ impl ClusterMaster {
             accept: Mutex::new(None),
             terminal_at: Mutex::new(None),
             auto_accept: AtomicBool::new(false),
+            auto_start: AtomicBool::new(false),
+            auto_start_mode: Mutex::new(None),
             discovery,
             relay_id: Mutex::new(None),
+            relay_invited: Mutex::new(HashSet::new()),
             grace_sec,
             recheck_seq: AtomicU64::new(0),
+            snapshot_seq: AtomicU64::new(0),
         });
         let accept = tauri::async_runtime::spawn(accept_loop(session.clone(), listener));
         *session.accept.lock() = Some(accept);
@@ -871,6 +1030,26 @@ impl ClusterMaster {
         }
         *session.relay_id.lock() = relay_id;
         session.emit_snapshot();
+        Ok(())
+    }
+
+    /// 记录本次公网任务已邀请的设备号：relay 加入按设备校验，而不是按来源 IP 限流
+    pub fn add_relay_invited(&self, job_id: i64, device_ids: &[String]) -> Result<(), String> {
+        let session = self.session(job_id)?;
+        let mut invited = session.relay_invited.lock();
+        for device_id in device_ids {
+            let device_id = device_id.trim();
+            if !device_id.is_empty() {
+                invited.insert(device_id.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// 关闭公网任务或重置邀请时清空设备集合，避免旧邀请长期残留
+    pub fn clear_relay_invited(&self, job_id: i64) -> Result<(), String> {
+        let session = self.session(job_id)?;
+        session.relay_invited.lock().clear();
         Ok(())
     }
 
@@ -983,6 +1162,18 @@ impl ClusterMaster {
         Ok(session.snapshot())
     }
 
+    /// 开启/关闭自动开始：全部从机就绪后由主控自动下发配置并开跑
+    pub fn set_auto_start(
+        &self,
+        job_id: i64,
+        enabled: bool,
+        mode: Option<String>,
+    ) -> Result<ClusterMasterSnapshot, String> {
+        let session = self.session(job_id)?;
+        session.set_auto_start(enabled, mode)?;
+        Ok(session.snapshot())
+    }
+
     /// 节点最近 N 个每秒采样（默认 30，最多 300），用于 AI 诊断
     pub fn node_samples(
         &self,
@@ -1073,7 +1264,19 @@ impl MasterSession {
             .start_at_ms
             .map(|at| (now - at).max(0) as u64 / 1000)
             .unwrap_or(0);
+        // 自动开始的倒计时按截止时刻换算，前端只负责展示，不参与计时
+        let auto_start = self.auto_start.load(Ordering::SeqCst);
+        let auto_start_countdown_sec = if auto_start {
+            state
+                .auto_deadline_ms
+                .map(|at| ((at - now).max(0) + 999) as u64 / 1000)
+                .unwrap_or(0) as u32
+        } else {
+            0
+        };
         ClusterMasterSnapshot {
+            // 每次生成快照自增：前端据此丢弃迟到的旧快照（1s 轮询与事件并发时）
+            seq: self.snapshot_seq.fetch_add(1, Ordering::Relaxed) + 1,
             job_id: self.job_id,
             name: self.plan_name.clone(),
             plan_id: self.plan_id,
@@ -1116,6 +1319,13 @@ impl MasterSession {
                 })
                 .collect(),
             auto_accept: self.auto_accept.load(Ordering::SeqCst),
+            auto_start,
+            auto_start_stage: if auto_start {
+                state.auto_stage.clone()
+            } else {
+                String::new()
+            },
+            auto_start_countdown_sec,
             discovery: self.discovery,
             pool_estimate: self.pool_estimate.clone(),
             pool_slice_limit_bytes: MAX_POOL_SLICE_BYTES as u64,
@@ -1253,7 +1463,7 @@ impl MasterSession {
         self.persist_node(node_id);
     }
 
-    /// 合并落库后把采样回落到诊断窗口：运行期保留全量是为了报告曲线，
+    /// 合并落库后把采样回落到诊断窗口：运行期按上限保留完整曲线是为了报告，
     /// 结束后再长期持有会让已完成任务占住整段采样。
     fn trim_samples(&self) {
         let mut state = self.state.lock();
@@ -1297,6 +1507,9 @@ impl MasterSession {
         // 断线重连：携带令牌时复用原节点，不再走配对/审批与时钟对齐
         if !hello.resume_token.trim().is_empty() {
             return self.resume_node(peer, hello, tx);
+        }
+        if hello.join_mode.as_deref() == Some("relay") {
+            return self.register_relay(peer, hello, tx);
         }
         if hello.join_mode.as_deref() == Some("request") {
             return self.register_request(peer, hello, tx, false);
@@ -1366,7 +1579,7 @@ impl MasterSession {
                 .filter(|node| node.role == "slave" && node.is_active())
                 .count();
             if live >= MAX_NODES {
-                return Err(format!("一期单任务最多 {MAX_NODES} 个从节点"));
+                return Err(format!("单任务最多 {MAX_NODES} 个从节点"));
             }
             let id = format!("node-{}", state.next_node);
             state.next_node += 1;
@@ -1627,6 +1840,56 @@ impl MasterSession {
             .unwrap_or(0)
     }
 
+    /// 公网 relay 加入：邀请已由主控主动发出，设备号必须命中本次任务的邀请集合。
+    ///
+    /// 不能复用 `register_request` 的「按来源 IP 限流」：relay 隧道在主控侧
+    /// 全部来自 127.0.0.1，多台设备同时接受时会被误判为频繁申请而直接拒绝。
+    fn register_relay(
+        &self,
+        peer: SocketAddr,
+        hello: HelloPayload,
+        tx: mpsc::UnboundedSender<ClusterMessage>,
+    ) -> Result<String, String> {
+        if hello.version != PROTOCOL_VERSION {
+            return Err(format!(
+                "协议版本不一致：主节点 v{}，从节点 v{}，请升级后重试",
+                PROTOCOL_VERSION, hello.version
+            ));
+        }
+        // relay 加入必须来自本机桥接的回环端口：挡住局域网内直接伪装成 relay 的加入
+        if !peer.ip().is_loopback() {
+            return Err("公网 relay 加入必须经本机隧道接入".to_string());
+        }
+        let device_id = hello
+            .device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        {
+            let invited = self.relay_invited.lock();
+            relay_join_authorized(&invited, device_id.as_deref())?;
+        }
+        let node_id = self.register_request(peer, hello, tx, true)?;
+        // 邀请由主控主动发出、设备也已在本机确认，命中邀请集合即可直接放行；
+        // 不能再依赖局域网「自动接受」开关，否则设备会停在待审批直到连接空闲超时
+        let still_pending = {
+            let state = self.state.lock();
+            state
+                .nodes
+                .iter()
+                .any(|node| node.id == node_id && node.status == "pending")
+        };
+        if still_pending {
+            self.approve_join(&node_id)?;
+        }
+        log::info!(
+            "公网 relay 设备 {} 已加入节点 {node_id}",
+            device_id.as_deref().unwrap_or("-")
+        );
+        Ok(node_id)
+    }
+
     /// 邀请模式加入：校验一次性令牌后直接放行，不再走待审批
     ///
     /// 邀请是主节点用户主动发出的，对方也在本机点了「接受」，
@@ -1705,10 +1968,16 @@ impl MasterSession {
         if name.chars().count() > 64 {
             return Err("节点名不能超过 64 个字符".to_string());
         }
-        let device_id = hello
+        // 真实设备号只取 hello 里显式上报的值：缺省时用来源 IP 兜底，
+        // 但兜底值不能参与「同一设备幂等替换」，否则同一 IP 的多个节点会互相顶掉
+        let provided_device = hello
             .device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let device_id = provided_device
             .clone()
-            .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| peer.ip().to_string());
         let auto = self.auto_accept.load(Ordering::SeqCst);
         let (node_id, request_id) = {
@@ -1745,7 +2014,12 @@ impl MasterSession {
                 return Err(format!("单任务最多 {MAX_NODES} 个从节点"));
             }
             if let Some(index) = state.nodes.iter().position(|node| node.name == name) {
-                if state.nodes[index].is_active() {
+                // 同一台设备重新接受邀请或短时间重试时，直接把旧节点替换掉，
+                // 不能因为上一次会话还没被判定失联就报「节点名已被占用」
+                let same_device = provided_device
+                    .as_deref()
+                    .is_some_and(|id| state.nodes[index].device_id.as_deref() == Some(id));
+                if state.nodes[index].is_active() && !same_device {
                     return Err(format!("节点名「{name}」已被占用，请更换节点名"));
                 }
                 state.nodes.remove(index);
@@ -1946,6 +2220,188 @@ impl MasterSession {
     fn set_auto_accept(&self, enabled: bool) {
         self.auto_accept.store(enabled, Ordering::SeqCst);
         self.emit_snapshot();
+    }
+
+    /// 开启/关闭自动开始：只允许在配对或就绪阶段操作
+    fn set_auto_start(&self, enabled: bool, mode: Option<String>) -> Result<(), String> {
+        if enabled {
+            let state = self.state.lock();
+            match state.status.as_str() {
+                "pairing" | "ready" => {}
+                "preparing" => {
+                    return Err("节点配置已下发，请等全部就绪后再开启自动开跑".to_string())
+                }
+                "running" => return Err("任务已经在运行".to_string()),
+                _ => return Err("当前任务状态不允许开启自动开始".to_string()),
+            }
+        }
+        {
+            let mut state = self.state.lock();
+            state.auto_stage.clear();
+            state.auto_deadline_ms = None;
+            state.auto_signature.clear();
+        }
+        *self.auto_start_mode.lock() = mode;
+        self.auto_start.store(enabled, Ordering::SeqCst);
+        self.emit_snapshot();
+        Ok(())
+    }
+
+    /// 自动开始状态机：由 watchdog 每秒推进，不依赖前端是否在前台
+    ///
+    /// pairing 且全部从机 pairReady → 5 秒聚合窗口 → 自动下发配置；
+    /// ready → 3 秒 → 自动开跑。节点集合变化会重置聚合窗口。
+    fn auto_start_tick(self: &Arc<Self>) {
+        if !self.auto_start.load(Ordering::SeqCst) {
+            return;
+        }
+        enum AutoAction {
+            Prepare,
+            Launch,
+        }
+        let now = now_ms();
+        let action = {
+            let mut state = self.state.lock();
+            match state.status.as_str() {
+                "pairing" => {
+                    let slaves: Vec<(String, String)> = state
+                        .nodes
+                        .iter()
+                        .filter(|node| node.role == "slave" && node.is_active())
+                        .map(|node| (node.id.clone(), node.status.clone()))
+                        .collect();
+                    let all_paired = !slaves.is_empty()
+                        && slaves.iter().all(|(_, status)| status == "pairReady");
+                    if !all_paired {
+                        state.auto_stage.clear();
+                        state.auto_deadline_ms = None;
+                        state.auto_signature.clear();
+                        return;
+                    }
+                    let mut signature = slaves
+                        .iter()
+                        .map(|(id, status)| format!("{id}:{status}"))
+                        .collect::<Vec<_>>();
+                    signature.sort();
+                    let signature = signature.join(",");
+                    if state.auto_signature != signature {
+                        state.auto_signature = signature;
+                        state.auto_stage = "prepare".to_string();
+                        state.auto_deadline_ms = Some(now + AUTO_PREPARE_WAIT_MS);
+                        return;
+                    }
+                    if matches!(state.auto_deadline_ms, Some(at) if now >= at) {
+                        state.auto_deadline_ms = None;
+                        Some(AutoAction::Prepare)
+                    } else {
+                        None
+                    }
+                }
+                "preparing" => {
+                    state.auto_deadline_ms = None;
+                    None
+                }
+                "ready" => {
+                    let all_ready = state
+                        .nodes
+                        .iter()
+                        .all(|node| matches!(node.status.as_str(), "ready" | "done" | "left"));
+                    if !all_ready {
+                        state.auto_deadline_ms = None;
+                        return;
+                    }
+                    if state.auto_stage != "launch" {
+                        state.auto_stage = "launch".to_string();
+                        state.auto_deadline_ms = Some(now + AUTO_LAUNCH_WAIT_MS);
+                        return;
+                    }
+                    if matches!(state.auto_deadline_ms, Some(at) if now >= at) {
+                        state.auto_deadline_ms = None;
+                        Some(AutoAction::Launch)
+                    } else {
+                        None
+                    }
+                }
+                _ => {
+                    // 运行中/终态：自动开始使命结束
+                    state.auto_stage.clear();
+                    state.auto_deadline_ms = None;
+                    drop(state);
+                    self.auto_start.store(false, Ordering::SeqCst);
+                    self.emit_snapshot();
+                    return;
+                }
+            }
+        };
+        match action {
+            Some(AutoAction::Prepare) => {
+                // 池参数必须人工确认：绑定了参数/Token 池时停在这里，交给用户手动下发
+                if !self.local_config.pool_bindings.is_empty() {
+                    self.auto_start.store(false, Ordering::SeqCst);
+                    let mut state = self.state.lock();
+                    state.auto_stage.clear();
+                    state.auto_deadline_ms = None;
+                    state.message = Some(
+                        "计划绑定了参数/Token 池，自动开始已停止；请确认池参数后手动下发配置"
+                            .to_string(),
+                    );
+                    drop(state);
+                    self.emit_snapshot();
+                    return;
+                }
+                // 与人工下发保持一致：离开配对阶段后不再接受新设备，取消未处理的公网邀请
+                if let Some(app_state) = self.app.try_state() {
+                    if let Some(job) = app_state
+                        .cluster_relay
+                        .jobs()
+                        .into_iter()
+                        .find(|item| item.local_job_id == self.job_id)
+                    {
+                        let relay = app_state.cluster_relay.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = relay.job_cancel_invites(&job.relay_job_id).await;
+                        });
+                    }
+                }
+                let mode = self.auto_start_mode.lock().clone();
+                let session = Arc::clone(self);
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = session.prepare(mode, Vec::new()).await {
+                        session.auto_start.store(false, Ordering::SeqCst);
+                        let mut state = session.state.lock();
+                        state.auto_stage.clear();
+                        state.auto_deadline_ms = None;
+                        if state.message.is_none() {
+                            state.message = Some(format!("自动开始已停止：{error}"));
+                        }
+                        drop(state);
+                        log::warn!("自动开始下发配置失败：{error}");
+                        session.emit_snapshot();
+                    } else {
+                        session.emit_snapshot();
+                    }
+                });
+            }
+            Some(AutoAction::Launch) => {
+                let session = Arc::clone(self);
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = session.launch() {
+                        session.auto_start.store(false, Ordering::SeqCst);
+                        let mut state = session.state.lock();
+                        state.auto_stage.clear();
+                        state.auto_deadline_ms = None;
+                        if state.message.is_none() {
+                            state.message = Some(format!("自动开跑失败：{error}"));
+                        }
+                        drop(state);
+                        session.emit_snapshot();
+                    } else {
+                        session.emit_snapshot();
+                    }
+                });
+            }
+            None => {}
+        }
     }
 
     fn touch(&self, node_id: &str) {
@@ -2353,8 +2809,11 @@ impl MasterSession {
                 bump_peak(&mut node.peak_host_mem, host.host_mem_percent);
                 bump_peak(&mut node.peak_net_kbps, host.net_rx_kbps + host.net_tx_kbps);
             }
-            // 运行期保留全量采样：合并报告要用完整曲线，失联节点也要用失联前的全部数据。
-            // 任务结束合并落库后再裁剪到 SAMPLE_RETAIN，兼顾快照内存与 AI 诊断。
+            // 运行期保留完整曲线（合并报告与失联节点都要用），但必须有硬上限：
+            // 超过 MAX_LIVE_SAMPLES 后把最旧两秒合并，长任务分辨率逐级降低而不是无限增长。
+            if node.samples.len() >= MAX_LIVE_SAMPLES {
+                compact_oldest_samples(&mut node.samples);
+            }
             node.samples.push(payload);
         }
         self.persist_node_throttled(node_id);
@@ -2698,17 +3157,49 @@ impl MasterSession {
             .unwrap_or(1);
         // 主节点本地引擎也按从节点同一规则切片：per_request / random 若不切片，
         // 主节点会轮全量条目，与从节点分片重叠，同一条目被多台机器同时使用
-        let (master_index, node_count, total_vus) = {
+        // 参与者紧凑序号：池切片只按真正参与施压的节点编号。
+        // 之前用「全局下标 + 活跃节点总数」：配对期掉线/被拒的节点会占号，
+        // 主控仅调度时主节点又占掉 0 号，导致分片重复或整段池数据无人使用。
+        let (master_index, node_count, total_vus, node_view) = {
             let state = self.state.lock();
-            let Some(master_index) = state.nodes.iter().position(|node| node.role == "master")
-            else {
+            if !state.nodes.iter().any(|node| node.role == "master") {
                 let message = "集群会话缺少主节点".to_string();
                 drop(state);
                 self.fail(message.clone());
                 return Err(message);
-            };
+            }
+            let master_participates = state.master_participates;
+            let mut participants: Vec<&NodeState> = state
+                .nodes
+                .iter()
+                .filter(|node| {
+                    (node.role == "master" && master_participates)
+                        || (node.role == "slave" && node.is_active())
+                })
+                .collect();
+            // 主节点固定排 0：本地引擎按 0 号切片，与从节点保持一致
+            participants.sort_by_key(|node| usize::from(node.role != "master"));
+            let node_count = participants.len();
             let total_vus = state.nodes.iter().map(|node| node.concurrent).sum::<u32>();
-            (master_index, state.nodes.len(), total_vus)
+            let view: HashMap<String, PrepareNodeView> = participants
+                .iter()
+                .enumerate()
+                .map(|(index, node)| {
+                    (
+                        node.id.clone(),
+                        PrepareNodeView {
+                            index,
+                            name: node.name.clone(),
+                            role: node.role.clone(),
+                            vu_start: node.vu_start,
+                            vu_count: node.vu_count,
+                            pool_crypto: node.pool_crypto,
+                            peer_public_key: node.peer_public_key,
+                        },
+                    )
+                })
+                .collect();
+            (0usize, node_count, total_vus, view)
         };
         // 池数据只读一次，所有节点切片复用；Cookie 也在这里取一次
         let pool_sources = match self.load_pool_sources() {
@@ -2776,39 +3267,7 @@ impl MasterSession {
 
         // 节点快照：锁内只复制字段。池切片序列化（最高 64MB）、环境包查库解密与加密
         // 全部放到锁外，避免 16 节点时把采样 / 心跳 / 快照刷新一起卡住
-        let (slice_node_count, slice_total_vus, node_view): (
-            usize,
-            u32,
-            HashMap<String, PrepareNodeView>,
-        ) = {
-            let state = self.state.lock();
-            let node_count = state
-                .nodes
-                .iter()
-                .filter(|node| node.role == "master" || node.is_active())
-                .count();
-            let total_vus = state.nodes.iter().map(|node| node.concurrent).sum::<u32>();
-            let view: HashMap<String, PrepareNodeView> = state
-                .nodes
-                .iter()
-                .enumerate()
-                .map(|(index, node)| {
-                    (
-                        node.id.clone(),
-                        PrepareNodeView {
-                            index,
-                            name: node.name.clone(),
-                            role: node.role.clone(),
-                            vu_start: node.vu_start,
-                            vu_count: node.vu_count,
-                            pool_crypto: node.pool_crypto,
-                            peer_public_key: node.peer_public_key,
-                        },
-                    )
-                })
-                .collect();
-            (node_count, total_vus, view)
-        };
+        let (slice_node_count, slice_total_vus) = (node_count, total_vus);
         if !self.local_config.pool_bindings.is_empty() {
             let ranges: Vec<(u32, u32)> = node_view
                 .values()
@@ -2822,6 +3281,11 @@ impl MasterSession {
         }
         // 环境包明文与具体节点无关：查库 / secret 解析只做一次，各节点复用
         let env_plain = self.env_bundle_plain(&cookie_headers);
+        // 在途配置预算：已下发但未回执的池切片字节数。单节点切片最高 64MB，
+        // 加密后 base64 再膨胀 1/3，64 个节点一次性排队会瞬间吃掉数 GB 内存。
+        let mut inflight: HashMap<String, u64> = HashMap::new();
+        let mut pending_bytes: u64 = 0;
+        let prep_deadline = Instant::now() + SETUP_TIMEOUT;
         for (node_id, concurrent) in &allocations {
             let Some(node) = node_view.get(node_id) else {
                 continue;
@@ -2864,7 +3328,8 @@ impl MasterSession {
             };
             {
                 let mut state = self.state.lock();
-                if let Some(slot) = state.nodes.get_mut(node.index) {
+                // 视图里的 index 是参与者紧凑序号，不能再当 nodes 数组下标用
+                if let Some(slot) = state.nodes.iter_mut().find(|item| item.id == *node_id) {
                     slot.pool_slice_bytes = Some(slice_bytes);
                 }
             }
@@ -2884,6 +3349,36 @@ impl MasterSession {
                 }
                 _ => None,
             };
+            // 在途预算：加密切片按 base64 膨胀 1/3 估算；超出后等已下发节点回执释放名额，
+            // 总等待时间由 prep_deadline 兜底，节点迟迟不回执时继续下发而不是把任务卡死。
+            let inflight_bytes = if pool_bundle.is_some() {
+                slice_bytes + slice_bytes / 3
+            } else {
+                slice_bytes
+            };
+            while inflight_bytes > 0
+                && pending_bytes.saturating_add(inflight_bytes) > PREPARE_INFLIGHT_BYTES
+            {
+                if Instant::now() >= prep_deadline {
+                    log::warn!(
+                        "准备阶段在途配置超过 {} MB 且等待超时，继续下发剩余节点",
+                        PREPARE_INFLIGHT_BYTES / (1024 * 1024)
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let waiting: HashSet<String> = {
+                    let state = self.state.lock();
+                    state
+                        .nodes
+                        .iter()
+                        .filter(|node| node.is_active() && node.prepare_ok.is_none())
+                        .map(|node| node.id.clone())
+                        .collect()
+                };
+                inflight.retain(|id, _| waiting.contains(id));
+                pending_bytes = inflight.values().copied().sum();
+            }
             let payload = PreparePayload {
                 job_id: self.job_id,
                 plan_name: self.plan_name.clone(),
@@ -2906,6 +3401,8 @@ impl MasterSession {
                 self.fail(format!("节点连接已断开，无法下发配置：{node_id}"));
                 return Err("节点连接已断开，无法下发配置".to_string());
             }
+            inflight.insert(node_id.clone(), inflight_bytes);
+            pending_bytes = pending_bytes.saturating_add(inflight_bytes);
         }
         self.emit_snapshot();
 
@@ -2954,7 +3451,9 @@ impl MasterSession {
     }
 
     fn launch(self: &Arc<Self>) -> Result<(), String> {
-        if self.local_prepared.lock().is_none() {
+        // 主控仅调度：没有本地引擎，不能要求本地准备完成
+        let master_participates = self.state.lock().master_participates;
+        if master_participates && self.local_prepared.lock().is_none() {
             return Err("主节点本地压测尚未准备完成，请重新下发配置".to_string());
         }
         let at_ms = now_ms() + START_LEAD_MS;
@@ -4043,7 +4542,19 @@ impl MasterSession {
 
 /* ---------- 连接处理 ---------- */
 
+/// 公网 relay 加入的准入判断：只看设备号是否在本次任务的邀请集合里
+fn relay_join_authorized(invited: &HashSet<String>, device_id: Option<&str>) -> Result<(), String> {
+    let device_id =
+        device_id.ok_or_else(|| "公网加入缺少设备号，请重新接入后再接受邀请".to_string())?;
+    if !invited.contains(device_id) {
+        return Err("该设备不在本次公网任务的邀请列表中，请让主控重新邀请".to_string());
+    }
+    Ok(())
+}
+
 async fn accept_loop(session: Arc<MasterSession>, listener: TcpListener) {
+    // 未握手连接与正式连接共享同一配额：许可在连接结束时释放
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_LIVE_CONNECTIONS));
     loop {
         if session.shutdown.load(Ordering::SeqCst) {
             break;
@@ -4064,9 +4575,18 @@ async fn accept_loop(session: Arc<MasterSession>, listener: TcpListener) {
             drop(stream);
             continue;
         }
+        let permit = match permits.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                log::warn!("集群连接数已达上限（{MAX_LIVE_CONNECTIONS}），拒绝新连接：{peer}");
+                drop(stream);
+                continue;
+            }
+        };
         let session = session.clone();
         tauri::async_runtime::spawn(async move {
             handle_connection(session, stream, peer).await;
+            drop(permit);
         });
     }
 }
@@ -4266,6 +4786,7 @@ async fn watchdog_loop(session: Arc<MasterSession>) {
             break;
         }
         session.check_lost();
+        session.auto_start_tick();
         session.flush_sample_frame();
     }
 }

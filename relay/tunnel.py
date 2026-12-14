@@ -378,7 +378,20 @@ class TunnelManager:
                 return
             try:
                 dst_writer.write(data)
-                await dst_writer.drain()
+                # 先看写缓冲再 drain：对端不读时 drain 会永久挂起，缓冲判定永远轮不到
+                if _write_buffer_size(dst_writer) > self.buffer_bytes:
+                    if stalled_since is None:
+                        stalled_since = time.monotonic()
+                    elif time.monotonic() - stalled_since > _BUFFER_STALL_LIMIT_SEC:
+                        self._inc("tunnel.buffer_stall", direction=direction)
+                        return
+                else:
+                    stalled_since = None
+                await asyncio.wait_for(dst_writer.drain(), timeout=self.idle_timeout_sec)
+            except asyncio.TimeoutError:
+                # 对端零窗口：给 drain 一个硬上限，避免整条隧道永久挂住且不回收
+                self._inc("tunnel.buffer_stall", direction=direction)
+                return
             except (ConnectionError, OSError):
                 return
             except asyncio.CancelledError:
@@ -389,16 +402,6 @@ class TunnelManager:
             else:
                 entry.bytes_agent_to_master += len(data)
             self._inc("tunnel.bytes", len(data), direction=direction)
-
-            # 背压：写缓冲持续超限达到阈值则断开，避免内存无界增长
-            if _write_buffer_size(dst_writer) > self.buffer_bytes:
-                if stalled_since is None:
-                    stalled_since = time.monotonic()
-                elif time.monotonic() - stalled_since > _BUFFER_STALL_LIMIT_SEC:
-                    self._inc("tunnel.buffer_stall", direction=direction)
-                    return
-            else:
-                stalled_since = None
 
     def _close_entry(self, entry: _TunnelEntry, reason: str) -> None:
         """关闭一条隧道：关闭两侧连接、取消任务、记指标与审计。"""

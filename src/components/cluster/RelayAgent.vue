@@ -90,6 +90,7 @@ const INVITE_STATUS_TEXT: Record<string, string> = {
   rejected: '已拒绝',
   cancelled: '已取消',
   timeout: '已过期',
+  failed: '加入失败',
 }
 
 function inviteStatusText(invite: RelayInvite): string {
@@ -100,6 +101,7 @@ function inviteStatusColor(invite: RelayInvite): string {
   if (invite.status === 'pending') return 'blue'
   if (invite.status === 'accepted') return 'green'
   if (invite.status === 'rejected') return 'orange'
+  if (invite.status === 'failed') return 'red'
   return 'default'
 }
 
@@ -387,12 +389,14 @@ onMounted(async () => {
     })
     if (typeof offStatus === 'function') unlisteners.push(offStatus)
 
-    const offInvite = await listen<RelayInvite & { event?: string }>(
+    const offInvite = await listen<RelayInvite & { event?: string; message?: string }>(
       'cluster:relay-invite',
       (event) => {
         const payload = event.payload
         if (payload.event === 'tunnelClosed') {
-          message.info('公网隧道已断开，本次从节点会话已结束')
+          const detail = payload.message
+          if (detail) message.warning(`公网隧道已断开：${detail}`)
+          else message.info('公网隧道已断开，本次从节点会话已结束')
           void refreshStatus()
           return
         }

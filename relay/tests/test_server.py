@@ -4,6 +4,7 @@ TLS 关闭、全部监听在 127.0.0.1:0，隧道与面板使用测试替身。
 """
 
 import asyncio
+import json
 import os
 import shutil
 import tempfile
@@ -38,6 +39,13 @@ class FakeTunnelManager:
 
     async def attach(self, tunnel_id, role, ticket, reader, writer):
         self.attached.append((tunnel_id, role, ticket))
+        # 替身不做真实拼接，必须自己关掉交进来的流：
+        # 否则测试结束时服务端 transport 仍是打开状态，触发 ResourceWarning
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
         return bool(tunnel_id and role and ticket)
 
     def close(self, tunnel_id):
@@ -328,6 +336,10 @@ class RelayServerTest(unittest.IsolatedAsyncioTestCase):
         await self.enroll_device(agent, ticket, device_id="dev-resume")
         issued = await self.server._issue_tunnel(self.org_id, job_id, "dev-resume")
         tunnel_id = issued["tunnelId"]
+        # 模拟设备正在执行该任务：真实链路里 invite.respond / 心跳会写入 currentJobId
+        device_conn = self.registry.get(self.org_id, "dev-resume")
+        device_conn.current_job_id = job_id
+        device_conn.state = "running"
 
         # janitor 先看到隧道已接通（splicing），下一轮看到它消失才续传
         self.tunnel.active = [tunnel_id]
@@ -365,6 +377,19 @@ class RelayServerTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         await self.server._sweep_once()
         self.assertEqual(self.store.get_job(job_id)["status"], "closed")
+
+    async def test_admin_jobs_provider_lists_created_job(self):
+        """面板 /api/jobs 走 provider.jobs()：任务管理器属性不能把它覆盖成空列表。"""
+        master = await self.connect("master")
+        await self.register_org(master)
+        created = await master.request(
+            {"type": "job.create", "reqId": "job-panel", "summary": {"name": "panel"}}
+        )
+        self.assertEqual(created["type"], "job.created", created)
+        provider = getattr(self.server, "jobs")
+        self.assertTrue(callable(provider), "RelayServer.jobs 被属性覆盖，面板任务页会永远为空")
+        rows = provider()
+        self.assertTrue(any(item["jobId"] == created["jobId"] for item in rows), rows)
 
     async def test_restart_closes_stale_open_jobs(self):
         """relay 重启后旧连接与隧道已丢失，遗留 open 任务应直接关闭。"""
@@ -832,6 +857,70 @@ class RelayServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["type"], "error")
         self.assertEqual(response["code"], protocol.CODE_LIMIT)
 
+    async def test_job_invite_repeat_device_not_counted_twice(self):
+        """失败重邀同一台设备不应占用多个节点名额。"""
+        self.config.limits.max_nodes_per_job = 2
+        master = await self.connect("master")
+        await self.register_org(master)
+        ticket = await self.create_ticket(master)
+        agent = await self.connect("agent")
+        await self.enroll_device(agent, ticket)
+
+        job_id = (await master.request({"type": "job.create", "reqId": "j-1", "summary": {}}))["jobId"]
+        for index in range(3):
+            invited = await master.request(
+                {"type": "job.invite", "reqId": "i-%d" % index, "jobId": job_id, "deviceIds": ["dev-1"]}
+            )
+            self.assertEqual(invited["type"], "invite.result", invited)
+            self.assertEqual(invited["results"][0]["status"], "pending", invited)
+            event = await agent.wait_event("invite")
+            responded = await agent.request(
+                {
+                    "type": "invite.respond",
+                    "reqId": "r-%d" % index,
+                    "inviteId": event["inviteId"],
+                    "accept": True,
+                }
+            )
+            self.assertEqual(responded["type"], "invite.responded", responded)
+            # 模拟加入失败后设备回到空闲：历史 accepted 邀请仍留在库里
+            await agent.request(
+                {
+                    "type": "agent.heartbeat",
+                    "reqId": "hb-%d" % index,
+                    "state": "idle",
+                    "currentJobId": None,
+                }
+            )
+
+    async def test_invite_accept_rolls_back_when_tunnel_quota_exhausted(self):
+        """票据发放失败时邀请要退回待响应，不能留下「已接受但没有隧道」的节点。"""
+        master = await self.connect("master")
+        await self.register_org(master)
+        ticket = await self.create_ticket(master)
+        agent = await self.connect("agent")
+        await self.enroll_device(agent, ticket)
+        job_id = (
+            await master.request({"type": "job.create", "reqId": "j-1", "summary": {}})
+        )["jobId"]
+        invited = await master.request(
+            {"type": "job.invite", "reqId": "i-1", "jobId": job_id, "deviceIds": ["dev-1"]}
+        )
+        invite_id = invited["results"][0]["inviteId"]
+        event = await agent.wait_event("invite")
+        self.assertEqual(event["inviteId"], invite_id)
+        # 模拟隧道配额打满：签发必然失败
+        self.config.limits.max_tunnels = 0
+        failed = await agent.request(
+            {"type": "invite.respond", "reqId": "r-1", "inviteId": invite_id, "accept": True}
+        )
+        self.assertEqual(failed["type"], "error", failed)
+        self.assertEqual(failed["code"], protocol.CODE_LIMIT, failed)
+        self.assertEqual(self.store.get_invite(invite_id)["status"], "pending")
+        live = self.registry.get(self.org_id, "dev-1")
+        self.assertEqual(live.state, "idle")
+        self.assertIsNone(live.current_job_id)
+
     async def test_tunnel_handshake_is_passed_to_manager(self):
         reader, writer = await asyncio.open_connection("127.0.0.1", self.ports["tunnel"])
         # 4 行 CRLF，无空行；空行会被拼进隧道载荷
@@ -893,6 +982,12 @@ class RelayServerTest(unittest.IsolatedAsyncioTestCase):
             master_writer.close()
             agent_writer.close()
             await manager.drain()
+            # 等传输真正关闭，避免测试进程退出时留下未关闭的 socket / transport
+            for writer in (master_writer, agent_writer):
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
 
     async def test_server_stop_broadcasts_draining(self):
         master = await self.connect("master")
@@ -965,6 +1060,7 @@ class ConfigTest(unittest.TestCase):
                 "adminTokenExpiresAt": 1900000000000,
                 "adminTotpSecret": "GEZD GNBV GY3T QOJQ GEZD GNBV GY3T QOJQ",
                 "adminSessionTtlHours": 6,
+                "adminSessionIdleMinutes": 15,
                 "dataDir": directory,
                 "tls": {"enabled": False},
             }
@@ -972,8 +1068,34 @@ class ConfigTest(unittest.TestCase):
         config.validate()
         self.assertEqual(config.admin_token_expires_at, 1900000000000)
         self.assertEqual(config.admin_session_ttl_sec, 6 * 3600)
+        self.assertEqual(config.admin_session_idle_sec, 15 * 60)
         self.assertTrue(config.admin_totp_secret)
         shutil.rmtree(directory, ignore_errors=True)
+
+    def test_admin_session_idle_minutes_bounds(self):
+        """空闲超时可关闭（0），但超出 1 天必须拒绝，避免误配成永久在线。"""
+        base = {
+            "relayId": "r-idle",
+            "listen": {
+                "control": "127.0.0.1:1443",
+                "tunnel": "127.0.0.1:8444",
+                "admin": "127.0.0.1:9443",
+            },
+            "adminToken": "x" * 32,
+            "tls": {"enabled": False},
+        }
+        directory = tempfile.mkdtemp(prefix="relay-cfg-")
+        try:
+            config = Config.from_dict(
+                dict(base, dataDir=directory, adminSessionIdleMinutes=0)
+            )
+            self.assertEqual(config.admin_session_idle_sec, 0)
+            with self.assertRaises(ValueError):
+                Config.from_dict(dict(base, dataDir=directory, adminSessionIdleMinutes=1441))
+            with self.assertRaises(ValueError):
+                Config.from_dict(dict(base, dataDir=directory, adminSessionIdleMinutes=-1))
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
 
     def test_invalid_admin_2fa_secret_rejected(self):
         config = self._base(admin_totp_secret="abc")
@@ -1018,12 +1140,18 @@ class ConfigTest(unittest.TestCase):
     def test_load_from_json(self):
         directory = tempfile.mkdtemp(prefix="relay-cfg-")
         path = os.path.join(directory, "relay.json")
+        # 用 json.dump 生成配置文件：Windows 路径里的反斜杠必须由序列化器转义，
+        # 手工拼字符串会在 C:\... 上写出非法 JSON（这正是本用例要覆盖的场景）
+        payload = {
+            "relayId": "r-9",
+            "listen": {"control": "127.0.0.1:1443"},
+            "tls": {"enabled": False},
+            "adminToken": "0123456789abcdef",
+            "dataDir": directory,
+            "limits": {"maxNodesPerJob": 8},
+        }
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write(
-                '{"relayId":"r-9","listen":{"control":"127.0.0.1:1443"},'
-                '"tls":{"enabled":false},"adminToken":"0123456789abcdef",'
-                '"dataDir":"%s","limits":{"maxNodesPerJob":8}}' % directory
-            )
+            json.dump(payload, handle, ensure_ascii=False)
         config = Config.load(path)
         self.assertEqual(config.relay_id, "r-9")
         self.assertEqual(config.control_addr, "127.0.0.1:1443")

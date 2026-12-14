@@ -91,10 +91,11 @@ TCP 连接（TLS 握手 10s 超时）
 服务端首帧响应：
 
 ```json
-{"type":"welcome","v":1,"relayId":"relay-01","serverTime":1760000000000,"limits":{"maxNodesPerJob":16}}
+{"type":"welcome","v":1,"relayId":"relay-01","serverTime":1760000000000,"tunnelPort":8443,"limits":{"maxNodesPerJob":64}}
 ```
 
 - `v` 与客户端不一致：客户端应提示升级并断开；relay 返回 `E_VERSION` 也可接受。
+- `tunnelPort` 是隧道面监听端口：客户端未显式配置（仍为默认 8443）时可直接采用，避免加入串里的端口与服务端不一致。
 - `limits` 至少含 `maxNodesPerJob`；当前实现还会带回 `maxOnlineAgentsPerOrg`、`maxConcurrentJobsPerOrg`、`controlMessagesPerSec`、`tunnelTicketTtlSec`。
 - `serverTime` 可用于粗略时钟校正；精确对齐仍走任务内 `TimeProbe/TimeAck`。
 
@@ -325,7 +326,7 @@ ticket: <tunnel_ticket>\r\n
 | 心跳间隔 / 过期 | 3 s / 10 s | 客户端约定 / 代码常量 |
 | 组织在线设备 | 200 | `limits.maxOnlineAgentsPerOrg` |
 | 组织并发任务 | 20 | `limits.maxConcurrentJobsPerOrg` |
-| 单任务节点 | 16 | `limits.maxNodesPerJob` |
+| 单任务节点 | 64 | `limits.maxNodesPerJob` |
 | 邀请频率 | 60 次/分钟/组织 | `limits.invitesPerMinutePerOrg` |
 | 组织日任务 | 200 | `limits.jobsPerDayPerOrg` |
 | 单设备邀请 | 10 次/小时 | 代码常量 |

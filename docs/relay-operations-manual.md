@@ -406,7 +406,7 @@ ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com
 
 安装时加 `--panel-public` 会监听 `0.0.0.0:9443` 并自动启用 HTTPS（自签证书）。
 
-**登录与会话**：页面登录需要 `relay.json` 的 `adminToken`；配置 `adminTotpSecret` 后还要输入认证器 App 的 6 位动态码。登录成功后浏览器只保存短期会话令牌（默认 12 小时，`adminSessionTtlHours` 可调），到期或 relay 重启后重新登录；顶栏徽标显示会话剩余时间，配置了二次因子时带 `2FA` 标记。`/metrics` 仍接受长期令牌，方便 Prometheus 抓取。
+**登录与会话**：页面登录需要 `relay.json` 的 `adminToken`；配置 `adminTotpSecret` 后还要输入认证器 App 的 6 位动态码。登录成功后浏览器只保存短期会话令牌（默认 12 小时，`adminSessionTtlHours` 可调；默认 30 分钟无请求自动失效，`adminSessionIdleMinutes` 可调，0 表示不启用空闲超时），到期、空闲过久、来源地址变化或 relay 重启后重新登录；顶栏徽标显示会话剩余时间，配置了二次因子时带 `2FA` 标记。`/metrics` 仍接受长期令牌，方便 Prometheus 抓取。
 
 **启用二次因子**：
 
@@ -633,7 +633,7 @@ sudo bash deploy/relay-ctl.sh uninstall --purge --yes
 | --- | --- |
 | 会话级端到端加密 | relay 可见隧道内容 |
 | 目标归属验证（DNS/文件） | 依赖授权流程与人工确认 |
-| 单任务 >16 节点 / 多 relay | 当前规模上限 |
+| 单任务 >64 节点 / 多 relay | 当前规模上限 |
 | 主控重启后的任务映射 | 仅内存保存，重启前请关闭公网任务 |
 | 应用退出后的后台重连 | 自动重连只在桌面端运行且停留在分布式压测页时生效 |
 

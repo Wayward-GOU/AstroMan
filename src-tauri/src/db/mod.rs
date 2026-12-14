@@ -105,6 +105,39 @@ pub fn compact_after_delete(state: &AppState) -> (u64, Option<String>) {
     }
 }
 
+/// 启动整理阈值：空闲页少于该值（约 8MB）时回收有限，跳过 VACUUM 缩短启动
+const STARTUP_COMPACT_FREE_PAGES: i64 = 2048;
+
+/// 启动阶段按需整理数据库
+///
+/// 按企业策略删除过期报告后只留下空闲页，文件本身不会缩小；持续累积会让库文件
+/// 只增不减。启动阶段还没有压测任务、也没有用户操作，是唯一能安全执行整库
+/// VACUUM 的时机：空闲页达到阈值才做，且复用 `compact_after_delete` 的重任务锁
+/// 与「压测运行中跳过」保护。
+pub fn compact_if_fragmented(state: &AppState) {
+    if !state.stress_jobs.is_empty() {
+        return;
+    }
+    let free_pages = {
+        let Ok(conn) = state.pool.get() else {
+            return;
+        };
+        conn.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0))
+            .unwrap_or(0)
+    };
+    if free_pages < STARTUP_COMPACT_FREE_PAGES {
+        return;
+    }
+    match compact_after_delete(state) {
+        (0, None) => {}
+        (freed, None) => log::info!(
+            "启动整理完成：空闲页 {free_pages}，回收 {:.1} MB",
+            freed as f64 / 1_048_576.0
+        ),
+        (_, Some(error)) => log::warn!("启动整理跳过：{error}"),
+    }
+}
+
 pub fn init(pool: &DbPool) -> Result<(), String> {
     {
         let conn = pool.get().map_err(err)?;

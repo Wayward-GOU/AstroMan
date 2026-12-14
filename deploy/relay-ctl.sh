@@ -23,12 +23,40 @@
 set -euo pipefail
 
 SERVICE_NAME="${ASTROMAN_RELAY_SERVICE:-astroman-relay}"
-INSTALL_DIR="${ASTROMAN_RELAY_DIR:-/app/astroman}"
+resolve_script_dir() {
+  local source="${BASH_SOURCE[0]}"
+  local directory
+  if [[ "${source}" != /* ]]; then
+    source="$(command -v "${source}" 2>/dev/null || echo "${source}")"
+  fi
+  while [[ -L "${source}" ]]; do
+    directory="$(cd -P "$(dirname "${source}")" && pwd)"
+    source="$(readlink "${source}")"
+    [[ "${source}" != /* ]] && source="${directory}/${source}"
+  done
+  cd -P "$(dirname "${source}")" && pwd
+}
+SCRIPT_DIR="$(resolve_script_dir)"
+# 安装目录优先 ASTROMAN_RELAY_DIR；未显式指定时，脚本所在目录有 relay.json 就用它，
+# 兼容 --dir /srv/astroman 这类自定义安装（/usr/local/bin/relay-ctl 是软链，需先解引用）。
+if [[ -n "${ASTROMAN_RELAY_DIR:-}" ]]; then
+  INSTALL_DIR="${ASTROMAN_RELAY_DIR}"
+elif [[ -f "${SCRIPT_DIR}/relay.json" ]]; then
+  INSTALL_DIR="${SCRIPT_DIR}"
+else
+  INSTALL_DIR="/app/astroman"
+fi
 DATA_DIR="${ASTROMAN_RELAY_DATA:-${INSTALL_DIR}/data}"
 BACKUP_DIR="${ASTROMAN_RELAY_BACKUP_DIR:-${INSTALL_DIR}/backup}"
 CONFIG_FILE="${INSTALL_DIR}/relay.json"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# 解释器：优先 PYTHON_BIN，其次安装时记录的 .python，最后 PATH 中的 python3。
+# CentOS / conda / pyenv 环境里系统 python3 可能低于 3.9，安装器会把实际解释器写入 .python。
+if [[ -z "${PYTHON_BIN:-}" && -f "${INSTALL_DIR}/.python" ]]; then
+  PYTHON_BIN="$(head -n 1 "${INSTALL_DIR}/.python" 2>/dev/null || true)"
+fi
+PYTHON_BIN="${PYTHON_BIN:-python3}"
 BACKUP_TEMP=""
 BACKUP_STOPPED=0
 RESTORE_TEMP=""
@@ -69,12 +97,12 @@ need_root() {
 
 need_systemd() {
   if ! command -v systemctl >/dev/null 2>&1; then
-    die "未检测到 systemd；请手动运行：cd ${INSTALL_DIR} && python3 -m relay --config relay.json"
+    die "未检测到 systemd；请手动运行：cd ${INSTALL_DIR} && ${PYTHON_BIN} -m relay --config relay.json"
   fi
 }
 
 run_relay() {
-  # 统一在安装目录执行：python3 -m relay 依赖 cwd 找到 relay 包。
+  # 统一在安装目录执行：模块导入依赖 cwd 找到 relay 包。
   # 以服务运行用户执行，保证生成/读取的密钥文件属主与systemd一致；
   # root 视同服务用户时直接执行，避免多余的 runuser。
   if [[ "${EUID}" -eq 0 && "${SERVICE_USER}" != "root" && "${SERVICE_USER}" != "$(id -un)" ]] \
@@ -129,31 +157,31 @@ cmd_upgrade() {
 
 cmd_check() {
   require_install
-  run_relay python3 -m relay --check --config "${CONFIG_FILE}"
+  run_relay "${PYTHON_BIN}" -m relay --check --config "${CONFIG_FILE}"
 }
 
 cmd_fingerprint() {
   require_install
-  run_relay python3 -m relay --config "${CONFIG_FILE}" --print-fingerprint
+  run_relay "${PYTHON_BIN}" -m relay --config "${CONFIG_FILE}" --print-fingerprint
 }
 
 cmd_info() {
   need_root
   require_install
   # 默认掩码输出；需要明文用 info --show-token 或直接 handoff
-  run_relay python3 -m relay --config "${CONFIG_FILE}" --info "$@"
+  run_relay "${PYTHON_BIN}" -m relay --config "${CONFIG_FILE}" --info "$@"
 }
 
 cmd_join() {
   need_root
   require_install
-  run_relay python3 -m relay --config "${CONFIG_FILE}" --issue-join "$@"
+  run_relay "${PYTHON_BIN}" -m relay --config "${CONFIG_FILE}" --issue-join "$@"
 }
 
 cmd_handoff() {
   need_root
   require_install
-  run_relay python3 -m relay --config "${CONFIG_FILE}" --handoff "$@"
+  run_relay "${PYTHON_BIN}" -m relay --config "${CONFIG_FILE}" --handoff "$@"
 }
 
 cmd_org_key() {
@@ -163,7 +191,7 @@ cmd_org_key() {
   if [[ "${1:-}" == "--rotate" ]]; then
     mode="rotate"
   fi
-  run_relay python3 -c 'import sys
+  run_relay "${PYTHON_BIN}" -c 'import sys
 from relay import auth
 from relay.ops import ensure_org_key, org_key_path
 force = sys.argv[1] == "rotate"
@@ -175,7 +203,7 @@ print("已写入：%s（0600，请妥善保管）" % org_key_path(sys.argv[2]))'
 
 cmd_panel() {
   require_install
-  run_relay python3 -c 'import sys
+  run_relay "${PYTHON_BIN}" -c 'import sys
 from relay.ops import collect_info
 info = collect_info(sys.argv[1])
 print("面板监听：%s" % info["admin"]["listen"])
@@ -186,10 +214,47 @@ print("查看令牌：sudo bash deploy/relay-ctl.sh info")' "${CONFIG_FILE}"
 
 cmd_2fa() {
   require_install
-  run_relay python3 -m relay --config "${CONFIG_FILE}" --gen-2fa "$@"
+  run_relay "${PYTHON_BIN}" -m relay --config "${CONFIG_FILE}" --gen-2fa "$@"
+}
+
+load_listen_ports() {
+  CONTROL_PORT=443
+  TUNNEL_PORT=8443
+  ADMIN_PORT=9443
+  if [[ -f "${CONFIG_FILE}" ]]; then
+    local parsed
+    parsed="$("${PYTHON_BIN}" - "${CONFIG_FILE}" <<'PY' 2>/dev/null || true
+import json
+import sys
+
+def port(value, default):
+    text = str(value or "").strip()
+    if text.startswith("[") and "]" in text:
+        text = text.split("]", 1)[1].lstrip(":")
+    elif ":" in text:
+        text = text.rsplit(":", 1)[1]
+    try:
+        return int(text)
+    except ValueError:
+        return default
+
+raw = json.load(open(sys.argv[1], encoding="utf-8"))
+listen = raw.get("listen") or {}
+print(
+    port(listen.get("control"), 443),
+    port(listen.get("tunnel"), 8443),
+    port(listen.get("admin"), 9443),
+)
+PY
+)"
+    if [[ -n "${parsed}" ]]; then
+      read -r CONTROL_PORT TUNNEL_PORT ADMIN_PORT <<< "${parsed}" || true
+    fi
+  fi
 }
 
 cmd_status() {
+  load_listen_ports
   echo "==> 服务状态"
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --no-pager --full status "${SERVICE_NAME}" || true
@@ -197,27 +262,31 @@ cmd_status() {
     echo "未检测到 systemd"
   fi
   echo
-  echo "==> 监听端口"
+  echo "==> 监听端口（取自 relay.json）"
   if command -v ss >/dev/null 2>&1; then
-    ss -lntp | grep -E ':(443|8443|9443)\b' || true
+    ss -lntp | grep -E ":(${CONTROL_PORT}|${TUNNEL_PORT}|${ADMIN_PORT})\b" || true
   else
-    echo "未检测到 ss；请在服务器上确认 443/8443/9443"
+    echo "未检测到 ss；请在服务器上确认 ${CONTROL_PORT}/${TUNNEL_PORT}/${ADMIN_PORT}"
   fi
   echo
   echo "==> 健康检查"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --max-time 3 http://127.0.0.1:9443/healthz 2>/dev/null \
-      || curl -fsS -k --max-time 3 https://127.0.0.1:9443/healthz 2>/dev/null \
-      || echo "健康检查失败（面板可能未启用或不在 9443）"
+    curl -fsS --max-time 3 "http://127.0.0.1:${ADMIN_PORT}/healthz" 2>/dev/null \
+      || curl -fsS -k --max-time 3 "https://127.0.0.1:${ADMIN_PORT}/healthz" 2>/dev/null \
+      || echo "健康检查失败（面板可能未启用或不在 ${ADMIN_PORT}）"
   else
-    python3 - <<'PY' || true
+    ADMIN_PORT="${ADMIN_PORT}" "${PYTHON_BIN}" - <<'PY' || true
+import os
 import ssl
 import urllib.request
+
+port = os.environ.get("ADMIN_PORT", "9443")
+last = None
 for scheme in ("http", "https"):
     try:
         context = ssl._create_unverified_context() if scheme == "https" else None
         print(urllib.request.urlopen(
-            f"{scheme}://127.0.0.1:9443/healthz", timeout=3, context=context
+            f"{scheme}://127.0.0.1:{port}/healthz", timeout=3, context=context
         ).read().decode())
         break
     except Exception as exc:
@@ -353,7 +422,7 @@ cmd_restore() {
   fi
 
   echo "==> 自检并启动"
-  run_relay python3 -m relay --check --config "${CONFIG_FILE}"
+  run_relay "${PYTHON_BIN}" -m relay --check --config "${CONFIG_FILE}"
   systemctl start "${SERVICE_NAME}"
   echo "恢复完成：${archive}"
 }

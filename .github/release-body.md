@@ -6,7 +6,7 @@ AstroMan v2.0.1 — 本地优先的 API 调试、抓包、压测、记事本与�
 - Windows 离线安装（断网 / 内网）：`AstroMan_*_x64-offline-setup.exe` / `AstroMan_*_x86-offline-setup.exe`（约 211MB，内置 WebView2）
 - Windows 10（32 位 x86）：`AstroMan_*_x86-setup.exe`
 - Windows 便携版（无需安装）：`AstroMan_*_x64-portable.zip` / `AstroMan_*_x86-portable.zip`，解压双击 `astroman.exe` 即用；安装器报错时优先用这个
-- Linux relay 服务端（最小离线包）：`astroman-relay.tar.gz`（一个压缩包，含 relay 代码、安装/卸载/运维脚本与 systemd 单元；上传后解压到 `/app/astroman`，执行 `sudo bash /app/astroman/deploy/install.sh` 一条命令装完并打印连接信息；卸载 `sudo bash /app/astroman/deploy/uninstall.sh --yes`。固定链接始终指向最新版，锁版本用 `astroman-relay-<版本号>.tar.gz`）
+- Linux relay 服务端（最小离线包）：`astroman-relay.tar.gz`（一个压缩包，含 relay 代码、安装 / 卸载 / 运维脚本、systemd 单元与五篇 relay 文档；上传解压后执行 `sudo bash deploy/install.sh` 一条命令装完并打印连接信息；Ubuntu 22.04+ / CentOS Stream 9+ 开箱可用，CentOS 7 需 `PYTHON_BIN` 指向 3.9+ 且控制面端口 >1024；端口可用 `--control-port / --tunnel-port / --admin-port` 自定义，默认 443 / 8443 / 9443。固定链接始终指向最新版，锁版本用 `astroman-relay-<版本号>.tar.gz`）
 
 > 系统要求：Windows 10 1809+ / Windows 11（ARM64 可直接运行 x64 包）；macOS 10.15+。Windows 7 / 8 / 8.1 与 macOS 10.14 及更早系统无法运行。
 > 标准安装包约 5MB，缺 WebView2 时安装过程联网补齐；断网、内网、LTSC / Server 机器请用带 offline 的安装包。
@@ -31,6 +31,12 @@ bash install-macos.sh v2.0.1
 
 ### 本次更新（v2.0.1）
 
+**relay 部署：自定义端口与 CentOS 兼容**
+- 安装脚本新增 `--control-port` / `--tunnel-port` / `--admin-port`（默认 443 / 8443 / 9443），初始化生成的 `publicUrl` 跟随控制面端口，加入串里的隧道端口跟随隧道面端口；`handoff` / `join` 未显式指定时读取 `relay.json` 的 `listen.tunnel`，自定义端口后不会再把客户端指回 443 / 8443
+- `relay-ctl status` 从 `relay.json` 读取三个实际端口做监听检查与健康检查，不再写死默认值；`relay-ctl` 支持 `--dir` 自定义安装目录（解析软链与脚本目录，不再固定 `/app/astroman`）
+- 安装器支持 `PYTHON_BIN` 指定 3.9+ 解释器，并把实际路径写入 systemd 单元与 `.python`，修复 CentOS 7 / conda / pyenv 环境因系统 `python3` 版本过低启动失败；证书生成改用临时 OpenSSL 配置写扩展项，兼容 CentOS 7 自带的 OpenSSL 1.0.2（不再依赖 `-addext`）
+- relay 离线包纳入部署、运维、联网、安全、协议五篇文档，服务器无外网也能查操作说明
+
 **公网 relay 运维面板**
 - 新增 Prometheus 文本指标 `GET /metrics`（`text/plain; version=0.0.4`），面板令牌或会话令牌均可抓取，附 `relay_uptime_seconds`
 - 审计改为服务端检索与游标分页（`limit / before / kind / org / device / job / q / since / until`），搜索覆盖全量历史；面板新增事件筛选与「加载更多」
@@ -53,12 +59,10 @@ bash install-macos.sh v2.0.1
 - 数据库升到 v27（`cluster_workers` 新增 `device_id / facts_json / transport / relay_id`，启动自动补列），旧任务、旧报告与旧节点保持可读
 
 **文档与流水线**
-- 四篇 relay 文档同步面板会话 / 2FA / 票据 / 指标 / 审计检索 / 升级回滚；联网指导新增「升级与回滚 relay」，安全基线新增退役与密钥销毁检查项
+- 四篇 relay 文档同步面板会话 / 2FA / 票据 / 指标 / 审计检索 / 升级回滚，并补充端口规划、自定义端口安装与 Ubuntu / CentOS 两套环境要求；联网指导新增「升级与回滚 relay」，安全基线新增退役与密钥销毁检查项
 - 压测文档新增「集群排障对照表」与节点身份说明；开发文档补 relay 门禁命令；skill 与首页 FAQ（32 条）同步
-- CI 的 relay 门禁覆盖编译、186 项单测、部署脚本语法与协议探针；发布流水线新增发布前校验：tag 与版本号一致、relay 编译与单测通过才进入构建
-
-### 历史版本
-v2.0.0 的公网 relay 服务端、公网集群治理、一条命令部署，以及 1.1.9 及更早版本的完整变更见 [v2.0.0 发布说明](https://github.com/Wayward-GOU/AstroMan/blob/main/docs/release-v2.0.0.md) 与 [CHANGELOG](https://github.com/Wayward-GOU/AstroMan/blob/main/CHANGELOG.md)。
+- README 的 relay 安装方式改为「本地下载离线包 → 上传服务器 → 解压安装」，明确没有域名时直接用公网 IP，并补充 CentOS 7 的 Python / systemd 限制
+- CI 的 relay 门禁覆盖编译、190 项单测、部署脚本语法与协议探针；发布流水线新增发布前校验：tag 与版本号一致、relay 编译与单测通过才进入构建
 
 ### 主要功能
 - 项目 / 集合 / 接口管理：cURL、Postman / Apifox、OpenAPI、HAR 导入，项目 JSON / OpenAPI 导出，接口全局搜索

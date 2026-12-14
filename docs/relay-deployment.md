@@ -13,17 +13,21 @@
 curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bootstrap-relay.sh | sudo bash
 ```
 
-生产建议固定版本与域名（`--ref` 填包含 relay 代码的分支或标签）：
+没有域名可以直接用公网 IP：`--domain` 传 IP 即可；不传时脚本会尝试自动探测公网 IP，服务器访问不了外网时探测会失败，务必显式传 IP。证书是 IP SAN 自签证书，客户端按 SHA-256 指纹信任，不依赖域名。
+
+生产建议固定版本（`--ref` 填包含 relay 代码的分支或标签）：
 
 ```bash
+SERVER_IP=203.0.113.10   # 换成你的公网 IP
 curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bootstrap-relay.sh \
-  | sudo bash -s -- --domain relay.example.com --ref develop-master-v2.0.1
+  | sudo bash -s -- --domain "${SERVER_IP}" --ref develop-master-v2.0.1
 ```
 
 **代码已经在服务器上**：
 
 ```bash
-sudo bash deploy/install-relay.sh --domain relay.example.com
+sudo bash deploy/install-relay.sh --domain "${SERVER_IP}"
+# 443 被 nginx 占用时：追加 --control-port 18443 --tunnel-port 18444 --admin-port 19443
 ```
 
 **内网 / 访问不了 GitHub**：从 Release 附件下载最小离线包 `astroman-relay.tar.gz`（内含 `relay/` 与安装所需的 `deploy/`），按下面的一行命令解压即装；下载、校验与固定版本用法见 [README 方式 A](../README.md#relay-服务端部署一个压缩包一条命令)。
@@ -31,13 +35,15 @@ sudo bash deploy/install-relay.sh --domain relay.example.com
 **一行解压即装（离线包最省事的用法）**：上传一个压缩包，直接解压到安装目录原地安装，之后所有文件与运维操作都在 `/app/astroman`：
 
 ```bash
-scp astroman-relay.tar.gz relay.example.com:/tmp/
-ssh relay.example.com 'sudo mkdir -p /app/astroman && \
+SERVER_IP=203.0.113.10   # 换成你的公网 IP
+SSH_USER=ubuntu          # 换成服务器的登录用户
+scp astroman-relay.tar.gz ${SSH_USER}@${SERVER_IP}:/tmp/
+ssh ${SSH_USER}@${SERVER_IP} "sudo mkdir -p /app/astroman && \
   sudo tar xzf /tmp/astroman-relay.tar.gz -C /app/astroman && \
-  sudo bash /app/astroman/deploy/install.sh'
+  sudo bash /app/astroman/deploy/install.sh --domain ${SERVER_IP}"
 ```
 
-`deploy/install.sh` 只是 `install-relay.sh` 的零参数封装：源码已解压在安装目录时自动跳过复制，参数照样可透传（`--domain`、`--dir`、`--open-firewall`、`--panel-public`），装完会把 `relay-ctl` 放进 PATH。
+`deploy/install.sh` 只是 `install-relay.sh` 的零参数封装：源码已解压在安装目录时自动跳过复制，参数照样可透传（`--domain`、`--dir`、`--control-port`、`--tunnel-port`、`--admin-port`、`--open-firewall`、`--panel-public`），装完会把 `relay-ctl` 放进 PATH。
 
 **日常运维统一入口**（安装、升级、状态、日志、备份、恢复、卸载）：
 
@@ -56,23 +62,55 @@ sudo bash deploy/relay-ctl.sh backup
 1. 准备 `/app/astroman` 与 `/app/astroman/data`（**不新建系统用户**，服务以执行 `sudo` 的登录用户运行）；
 2. 复制 relay 代码，生成 `relay.json`、自签证书与组织密钥 `org.key`；
 3. 安装 systemd 单元并启动服务；
-4. **默认不修改主机防火墙**；显式传 `--open-firewall` 才放行 443/8443；
+4. **默认不修改主机防火墙**；显式传 `--open-firewall` 才放行控制面与隧道面端口；
 5. 打印完整交付块：面板地址/令牌、证书指纹、组织密钥、组织 ID；
 6. 默认再签发 1 张 24 小时加入串，复制即可发给施压机（`--no-join` 可关闭）。
 
-> 安全默认：安装脚本不会替你改 ufw / firewalld，也不会动云安全组。首次部署请按 §3 与 [relay 安全基线](relay-security.md) 显式放行必要端口，9443 只给管理网。
+> 安全默认：安装脚本不会替你改 ufw / firewalld，也不会动云安全组。首次部署请按 §3 与 [relay 安全基线](relay-security.md) 显式放行必要端口，面板端口只给管理网。
 
 可选参数：
 
 | 参数 | 作用 |
 | --- | --- |
 | `--domain <域名/IP>` | 证书 SAN；不传时自动探测公网 IP，探测失败才用 `relay.local` |
+| `--control-port <端口>` | 控制面监听端口，默认 `443`；加入串里的中转地址跟随它 |
+| `--tunnel-port <端口>` | 隧道面监听端口，默认 `8443`；加入串里的 `tunnel` 跟随它 |
+| `--admin-port <端口>` | 面板监听端口，默认 `9443`，只监听回环 |
 | `--ref <分支/标签>` | 引导脚本下载的代码版本；生产建议固定标签 |
 | `--sha256 <hex>` | 校验下载包，防止传输篡改 |
-| `--open-firewall` / `--no-open-firewall` | 是否用 ufw / firewalld 放行 443、8443；**默认不放行**，`--no-open-firewall` 仅用于兼容旧脚本 |
-| `--panel-public` | 面板监听 `0.0.0.0:9443` 并启用 HTTPS；默认只监听回环 |
+| `--open-firewall` / `--no-open-firewall` | 是否用 ufw / firewalld 放行控制面与隧道面端口；**默认不放行**，`--no-open-firewall` 仅用于兼容旧脚本 |
+| `--panel-public` | 面板监听 `0.0.0.0:<admin-port>` 并启用 HTTPS；默认只监听回环 |
 | `--no-join` | 安装结束不自动签发加入串 |
 | `--force` | 覆盖已有 `relay.json` 与证书 |
+
+### 端口规划（避免和 nginx / 面板类软件冲突）
+
+relay 不要求固定使用 443/8443，三个端口都可以自定义；加入串里带端口，客户端不需要改配置。生产建议按机器规划一段专用端口：
+
+| 用途 | 默认 | 建议 | 是否公网 |
+| --- | --- | --- | --- |
+| 控制面 | 443 | 18443 | 是 |
+| 隧道面 | 8443 | 18444 | 是 |
+| 运维面板 | 9443 | 19443 | 否，仅回环 |
+
+- 优先选 **10000–30000**，避开 `32768–60999` 的 Linux 临时端口范围；
+- 同一台机器上多套 relay 按 `+10` 顺延；
+- 控制面改用大于 1024 的端口后，systemd 单元里的 `CAP_NET_BIND_SERVICE` 可以删除；
+- 客户侧网络如果只允许 443 出站，仍应让 relay 独占 443，而不是换端口。
+
+```bash
+# 例：443 已被 nginx 占用，改用 18443/18444/19443
+sudo bash deploy/install-relay.sh \
+  --domain relay.example.com \
+  --control-port 18443 \
+  --tunnel-port 18444 \
+  --admin-port 19443 \
+  --open-firewall
+```
+
+装完后 `relay-ctl status` 会按 `relay.json` 里实际的三个端口做监听检查与健康检查，`relay-ctl handoff` 生成的加入串也会带上自定义端口。
+
+> 升级已有安装时端口不会自动变化：安装脚本默认跳过已存在的 `relay.json`。要改端口请编辑 `relay.json` 的 `listen` 与 `publicUrl`，或加 `--force` 重新生成（会更换证书与令牌）。
 | `--no-start` | 只安装不启动，便于排障 |
 | `--dir` / `--data-dir` | 自定义安装/数据目录 |
 
@@ -101,21 +139,22 @@ python3 -m relay --init --dir /app/astroman \
 - 默认端口：**443 控制面、8443 隧道、9443 面板**（面板默认只监听 `127.0.0.1`）。
 - 证书方案：**固定域名 + 自签证书 + 指纹固定**，不使用 ACME，不依赖 80 端口。
 - **自签证书不豁免域名备案**。中国大陆云主机使用 443 对外提供服务，通常要求域名已完成 ICP 备案并与接入商一致；未备案时 443 可能被云厂商拦截或要求整改。部署前必须与云厂商/合规团队确认，必要时改用非 Web 端口、境外节点或已完成备案的域名。本文不构成合规承诺。
-- 运行环境：Debian 12 / Ubuntu 22.04+，Python 3.9+，**零第三方依赖**。
+- 运行环境：Ubuntu 22.04+ / CentOS Stream 9+ 直接可用；Ubuntu 20.04、CentOS 7 / 8 需另装 Python 3.9+，且 CentOS 7 的控制面端口必须大于 1024；**零第三方依赖**。
 - 规模目标：1 vCPU / 1 GB 目标承载约 100 在线 agent + 160 条隧道（**设计目标，尚未做容量压测**），出口带宽建议 ≥ 10 Mbps。
 
 ## 1. 前置条件
 
 | 项 | 要求 | 检查命令 |
 | --- | --- | --- |
-| 操作系统 | Debian 12 / Ubuntu 22.04+（其他 Linux 需自测） | `cat /etc/os-release` |
-| Python | ≥ 3.9，仅标准库 | `python3 -V` |
-| 固定域名 | 可解析到本机，用于证书 SAN 与 DNS 切换 | `dig +short relay.example.com` |
+| 操作系统 | Ubuntu 22.04+ / CentOS Stream 9+ 直接可用；Ubuntu 20.04、CentOS 7 / 8 需装 Python 3.9+（CentOS 7 systemd 219 不支持 `AmbientCapabilities`，控制面用 >1024 端口）；Rocky / Alma 按对应 CentOS 版本处理 | `cat /etc/os-release` |
+| Python | ≥ 3.9，仅标准库；系统版本不够时用 `PYTHON_BIN` 指定 | `python3 -V` |
+| OpenSSL | ≥ 1.0.2（CentOS 7 自带版本可用） | `openssl version` |
+| 域名 / IP | **域名可选**；只有公网 IP 也能部署，证书用 IP SAN | `curl -4 ifconfig.me` |
 | 公网 IP | 云主机弹性公网 IP 或固定 IP | `ip -4 addr` |
-| 端口 | 443、8443 可对外；9443 仅管理网 | 见 §3 |
+| 端口 | 控制面/隧道面可对外（默认 443/8443，可自定义）；面板默认 9443 仅管理网 | 见 §3 |
 | 系统时钟 | 开启 NTP/chrony，偏差 < 1 秒 | `timedatectl` |
 | 休眠 | 关闭系统休眠/挂起（会断长连接） | `systemctl mask sleep.target suspend.target` |
-| 合规 | 域名备案与云厂商政策已确认 | 见 §0 |
+| 合规 | 使用 80/443 且绑定域名时确认备案；纯 IP + 自定义高位端口按云厂商政策执行 | 见 §0 |
 | 数据目录 | 独立磁盘或足够空间（审计 180 天） | `df -h /app` |
 
 目录规划：
@@ -172,7 +211,9 @@ dig +short relay.example.com
 > 面板不直接暴露公网；需要远程访问时用 SSH 端口转发：
 > `ssh -N -L 9443:127.0.0.1:9443 ops@relay.example.com`，然后本机访问 `http://127.0.0.1:9443/`。
 
-ufw（Debian/Ubuntu）：
+以下以默认端口 443/8443/9443 为例；自定义端口时替换成 `relay.json` 里的实际值（`sudo relay-ctl status` 会显示）。
+
+ufw（Ubuntu）：
 
 ```bash
 sudo ufw default deny incoming
@@ -183,7 +224,7 @@ sudo ufw allow from 10.0.0.0/8 to any port 9443 proto tcp   # 管理网
 sudo ufw enable && sudo ufw status numbered
 ```
 
-firewalld：
+firewalld（CentOS）：
 
 ```bash
 sudo firewall-cmd --permanent --add-service=https

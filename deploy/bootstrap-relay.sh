@@ -6,15 +6,16 @@
 #
 # 用法：
 #   curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bootstrap-relay.sh \
-#     | sudo bash -s -- --domain relay.example.com --ref develop-master-v2.0.0
+#     | sudo bash -s -- --domain relay.example.com --ref develop-master-v2.0.1
 #
 # 参数：
 #   --repo OWNER/NAME   仓库（默认 Wayward-GOU/AstroMan）
-#   --ref REF           分支或标签（默认 main；当前 relay 在 develop-master-v2.0.0）
+#   --ref REF           分支或标签（默认 main；当前 relay 在 develop-master-v2.0.1）
 #   --archive URL       直接指定 tar.gz 地址，跳过 GitHub 下载
 #   --sha256 HEX        校验下载包 SHA-256（推荐生产使用）
 #   其余参数原样传给 deploy/install-relay.sh：
-#     --domain、--dir、--data-dir、--open-firewall、--no-open-firewall、
+#     --domain、--dir、--data-dir、--control-port、--tunnel-port、--admin-port、
+#     --open-firewall、--no-open-firewall、
 #     --panel-public、--no-join、--force、--no-start
 #
 # 零参数即可：未给 --domain 时自动探测本机公网 IP 作为证书 SAN，
@@ -57,7 +58,7 @@ AstroMan relay 全新服务器引导安装
   curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --domain relay.example.com --open-firewall
 
   # 固定版本并校验安装包
-  curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --ref v2.0.0 --sha256 <HEX>
+  curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --ref v2.0.1 --sha256 <HEX>
 EOF
 }
 
@@ -94,9 +95,10 @@ if [[ "${EUID}" -ne 0 ]]; then
   echo "请使用 sudo 运行本脚本" >&2
   exit 2
 fi
-for command in tar python3 openssl; do
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+for command in tar "${PYTHON_BIN}" openssl; do
   if ! command -v "${command}" >/dev/null 2>&1; then
-    echo "缺少 ${command}，请先安装后重试" >&2
+    echo "缺少 ${command}，请先安装后重试（可用 PYTHON_BIN 指定 3.9+ 解释器）" >&2
     exit 2
   fi
 done

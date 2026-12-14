@@ -228,35 +228,63 @@ AstroMan/
 
 公网 relay 是独立 Python 服务，运行期只用标准库：**不需要整仓代码，也不需要 Node / Rust / 构建**。服务器上只做三件事——上传一个压缩包、解压到 `/app/astroman`、跑一条安装命令，之后所有文件与运维操作都在 `/app/astroman` 里。
 
-前置条件：Linux + systemd（Debian / Ubuntu / CentOS 均可）、`python3 >= 3.9`、`openssl`。443 由 systemd 授予 `CAP_NET_BIND_SERVICE`，进程不以 root 常驻。
+前置条件：Linux + systemd，主要支持 Ubuntu 与 CentOS 两系：
 
-**方式 A（推荐）：Release 离线包，上传一个文件即可**
+| 系统 | 版本与额外动作 |
+| --- | --- |
+| Ubuntu | 22.04 / 24.04 直接可用；20.04 需另装 Python 3.9+ |
+| CentOS | Stream 9 / Rocky 9 直接可用；7 / 8 需装 Python 3.9+，且 CentOS 7 控制面用大于 1024 的端口 |
 
-每次发版都会把最小离线包挂到 Release 附件：`astroman-relay.tar.gz` 是固定链接、始终指向最新版，锁版本用 `astroman-relay-<版本号>.tar.gz`。包内自带服务端代码、安装 / 卸载 / 运维脚本与 systemd 单元，服务器不需要联网拉代码。
+`openssl >= 1.0.2`（CentOS 7 自带版本可用）。**没有域名不影响使用**：默认用公网 IP 作为证书 SAN 和加入串地址，证书指纹校验不依赖域名。控制面默认 443、隧道面默认 8443；被 nginx 等占用时可换自定义端口。低于 1024 的端口由 systemd 授予 `CAP_NET_BIND_SERVICE`，进程不以 root 常驻。Rocky / Alma 按对应 CentOS 版本处理。
+
+> CentOS 7 两个额外注意点：自带 Python 3.6 不满足要求，先装 3.9+ 并用 `PYTHON_BIN=/usr/local/bin/python3` 指定；自带 systemd 219 不支持 `AmbientCapabilities`，**控制面请用 18443 这类大于 1024 的端口**，不要用默认 443。
+
+**方式 A（推荐）：本地下载离线包 → 上传服务器 → 解压安装**
+
+每次发版都会把最小离线包挂到 Release 附件：`astroman-relay.tar.gz` 是固定链接、始终指向最新版，锁版本用 `astroman-relay-<版本号>.tar.gz`。包内自带服务端代码、安装 / 卸载 / 运维脚本、systemd 单元与离线文档，**服务器本身不需要联网**。
 
 ```bash
-# 1) 下载并校验（Linux 上把 shasum -a 256 -c 换成 sha256sum -c）
+# 1) 在本地电脑下载并校验（也可以直接在浏览器 Release 页面点附件）
 curl -fLO https://github.com/Wayward-GOU/AstroMan/releases/latest/download/astroman-relay.tar.gz
 curl -fLO https://github.com/Wayward-GOU/AstroMan/releases/latest/download/astroman-relay.tar.gz.sha256
-shasum -a 256 -c astroman-relay.tar.gz.sha256
+shasum -a 256 -c astroman-relay.tar.gz.sha256   # Linux 用 sha256sum -c
 
-# 2) 只上传这一个文件
-scp astroman-relay.tar.gz root@relay.example.com:/tmp/
+# 2) 只上传这一个压缩包（改成你的公网 IP 和登录用户）
+SERVER_IP=203.0.113.10
+SSH_USER=ubuntu
+scp astroman-relay.tar.gz ${SSH_USER}@${SERVER_IP}:/tmp/
 
-# 3) 解压到 /app/astroman 并安装（一条命令）
-ssh relay.example.com 'sudo mkdir -p /app/astroman && \
+# 3) 服务器上解压到 /app/astroman 并安装（一条命令；没有域名直接用 IP）
+ssh ${SSH_USER}@${SERVER_IP} "sudo mkdir -p /app/astroman && \
   sudo tar xzf /tmp/astroman-relay.tar.gz -C /app/astroman && \
-  sudo bash /app/astroman/deploy/install.sh'
+  sudo bash /app/astroman/deploy/install.sh --domain ${SERVER_IP}"
 ```
 
 装完直接打印：运维面板地址与令牌、证书指纹、组织密钥 / 组织 ID、一条 `astroman://` 加入串——整段复制发给施压机即可连接。
 
-不需要记参数：自动探测本机公网 IP 作为证书 SAN、默认装到 `/app/astroman`、服务以执行 `sudo` 的登录用户运行（不新建系统用户）。需要定制时参数原样透传：
+不需要记参数：不传 `--domain` 时自动探测本机公网 IP；装到 `/app/astroman`；服务以执行 `sudo` 的登录用户运行（不新建系统用户）。443/8443 被占用时直接换一段专用端口，加入串会自动带上端口：
+
+```bash
+# nginx 已占用 443 时的常见装法（SERVER_IP 换成你的公网 IP）
+SERVER_IP=203.0.113.10
+sudo bash /app/astroman/deploy/install.sh \
+  --domain ${SERVER_IP} \
+  --control-port 18443 \
+  --tunnel-port 18444 \
+  --admin-port 19443 \
+  --open-firewall
+```
+
+> `--control-port / --tunnel-port / --admin-port` 从 v2.0.1 离线包开始支持；v2.0.0 及更早的包没有这三个参数，安装后需手工改 `/app/astroman/relay.json` 的 `listen` 与 `publicUrl`，再执行 `relay-ctl handoff --tunnel-port <隧道端口>`。升级已有部署时保持端口不变即可，`relay.json` 不会被覆盖。
+
+需要其它定制时参数原样透传：
 
 ```bash
 sudo bash /app/astroman/deploy/install.sh --domain relay.example.com --open-firewall
 sudo bash /app/astroman/deploy/install.sh --dir /srv/astroman   # 解压目录也用 /srv/astroman
 ```
+
+> 没有域名、只有 IP 时，证书是 IP SAN 的自签证书，客户端按 SHA-256 指纹信任即可；`--domain` 可以传公网 IP，也可以交给脚本自动探测。服务器无法访问外网时自动探测会失败，请显式传 `--domain <公网IP>`。
 
 **装完 `/app/astroman` 里是什么**
 
@@ -269,6 +297,7 @@ sudo bash /app/astroman/deploy/install.sh --dir /srv/astroman   # 解压目录�
 | `data/` | SQLite 数据（0700） |
 | `backup/` | 备份（`relay-ctl backup` 产出） |
 | `deploy/` | 安装 / 卸载 / 运维脚本，离线包原样保留，升级与卸载都靠它 |
+| `docs/` | 离线部署、运维、联网、安全与协议文档（离线包自带） |
 | `relay-ctl.sh` | 运维入口（同时软链到 `/usr/local/bin/relay-ctl`） |
 
 全机只有两处不在 `/app/astroman`：systemd 单元 `/etc/systemd/system/astroman-relay.service`（系统要求）与 `/usr/local/bin/relay-ctl` 软链（卸载会自动清掉）。
@@ -286,7 +315,7 @@ curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bo
 
 - 仓库要能被服务器访问：public 仓库直接可用；私有仓库或不联网的环境请用方式 A。
 - 固定版本并防篡改：追加 `--ref vX.Y.Z --sha256 <安装包SHA-256>`。
-- `--open-firewall` 只处理服务器上的 ufw/firewalld，云厂商安全组仍需在控制台放行 443/8443。
+- `--open-firewall` 只处理服务器上的 ufw/firewalld，云厂商安全组仍需在控制台放行控制面与隧道面端口（默认 443/8443）。
 
 **方式 C：已有源码目录（rsync 到服务器）**
 
@@ -329,7 +358,7 @@ COPYFILE_DISABLE=1 tar czf astroman-relay.tar.gz \
 
 **方式 D：本地模拟部署（macOS + OrbStack）**
 
-不想先买服务器时，可在本机用 OrbStack 起一个带 systemd 的 Debian 容器，完整走一遍真实安装流程，并把 443/8443/9443 发布到本机，装完即可用桌面端直接连接：
+不想先买服务器时，可在本机用 OrbStack 起一个带 systemd 的 Linux 容器（示例用 Debian 12，仅本地模拟）完整走一遍真实安装流程，并把 443/8443/9443 发布到本机，装完即可用桌面端直接连接：
 
 ```bash
 bash deploy/local-sim.sh          # 一键创建 + 安装 + 输出完整交付块（面板/令牌/组织密钥/加入串）
@@ -421,7 +450,7 @@ v1.1.9 让分布式压测开箱即用：Cookie 随加密环境包跨节点下发
 
 v2.0.0 把分布式压测扩到公网：新增独立 relay 服务端（TLS 控制面、隧道、运维面板）与桌面端公网接入，配套目标白名单（默认拒绝）、主控仅调度、调度审计与 relay 证书指纹信任、任务 journal、15 秒断线宽限与引擎级采样补发，报告写入 `transport / relayId / clockQuality` 并支持一键复制诊断；部署收敛为一条命令装到 `/app/astroman`、以执行 `sudo` 的登录用户运行且不再新建系统用户，每次发版附带 relay 最小离线包；抓包在 Windows 上补齐 PAC 按域名分流，CI 增加 macOS Rust 门禁。数据库升到 v26（新增集群审计 / 信任 relay / 任务 journal 三表），旧报告与旧计划保持可读。
 
-v2.0.1 把 relay 运维面板补到企业可用，并给分布式压测补上节点身份：面板新增 Prometheus 文本指标、审计服务端检索与游标分页、票据页与批量撤销、设备 / 票据 CSV 导出、在线主控来源 IP、数据目录磁盘告警，登录改为默认 12 小时的会话令牌并支持 TOTP 二次因子与长期令牌过期；修复面板破坏性操作协程未执行、注册表并发读取崩溃与搜索框失焦。分布式侧从节点上报 `NodeFacts`（系统 / 版本 / 架构 / 内网 IP / 设备指纹），新增节点详情抽屉、卡片与表格「系统 / 版本」「链路」列，历史任务、报告、HTML / Excel 导出与诊断包同口径，数据库升到 v27；旧任务、旧报告与旧节点显示「未上报」。发布说明见 [v2.0.1](docs/release-v2.0.1.md)。
+v2.0.1 把 relay 运维面板补到企业可用，并给分布式压测补上节点身份：面板新增 Prometheus 文本指标、审计服务端检索与游标分页、票据页与批量撤销、设备 / 票据 CSV 导出、在线主控来源 IP、数据目录磁盘告警，登录改为默认 12 小时的会话令牌并支持 TOTP 二次因子与长期令牌过期；修复面板破坏性操作协程未执行、注册表并发读取崩溃与搜索框失焦。分布式侧从节点上报 `NodeFacts`（系统 / 版本 / 架构 / 内网 IP / 设备指纹），新增节点详情抽屉、卡片与表格「系统 / 版本」「链路」列，历史任务、报告、HTML / Excel 导出与诊断包同口径，数据库升到 v27；旧任务、旧报告与旧节点显示「未上报」。relay 部署同时适配自定义端口与 CentOS 7：控制面 / 隧道面 / 面板三端口可用 `--control-port / --tunnel-port / --admin-port` 指定，加入串与 `relay-ctl` 跟随实际端口，`PYTHON_BIN` 可指定 3.9+ 解释器，证书生成兼容 OpenSSL 1.0.2；离线包内置五篇 relay 文档。发布说明见 [v2.0.1](docs/release-v2.0.1.md)。
 
 规划中：链路编排 Flow、定时巡检与告警、分布式压测三期（计划级编排 / 断线重连 / 跨网段）、团队同步、Linux 桌面端。完整说明见 [路线图](docs/roadmap.md)。
 

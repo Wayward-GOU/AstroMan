@@ -53,7 +53,7 @@ master ⇄ agent：relay 8443 一次性票据配对 + 双向字节拼接
 
 | 项 | 要求 | 检查 |
 | --- | --- | --- |
-| 系统 | Debian 12 / Ubuntu 22.04+ | `cat /etc/os-release` |
+| 系统 | Ubuntu 22.04+ / CentOS Stream 9+ 直接可用；Ubuntu 20.04、CentOS 7 / 8 需装 Python 3.9+（CentOS 7 控制面用 >1024 端口） | `cat /etc/os-release` |
 | Python | ≥ 3.9，仅标准库 | `python3 -V` |
 | 域名/IP | 固定域名最佳，IP 也可 | `dig +short relay.example.com` |
 | 公网 IP | 云主机弹性 IP 或固定 IP | `ip -4 addr` |
@@ -106,9 +106,22 @@ sudo bash deploy/install-relay.sh --domain relay.example.com --open-firewall
 1. 准备 `/app/astroman` 与 `/app/astroman/data`（**不新建系统用户**：服务以执行 `sudo` 的登录用户运行）；
 2. 复制 relay 代码；
 3. 生成 `relay.json`、自签证书 `relay.crt/relay.key` 与组织密钥 `org.key`（未指定 `--domain` 时自动探测公网 IP 作为证书 SAN）；
-4. 安装 systemd 单元并启动（443 由 `CAP_NET_BIND_SERVICE` 授予，进程不提升为 root）；**默认不修改主机防火墙**，显式 `--open-firewall` 才放行 443/8443；
+4. 安装 systemd 单元并启动（控制面低于 1024 时由 `CAP_NET_BIND_SERVICE` 授予绑定能力，进程不提升为 root）；**默认不修改主机防火墙**，显式 `--open-firewall` 才放行控制面与隧道面端口；
 5. 打印完整交付块：中转地址、组织密钥、证书指纹、面板地址/令牌、组织 ID 与一条加入串；
 6. 交付块整段复制即可转发；`relay-ctl start/restart` 也会在启动后打印面板与组织信息，需要加入串再执行 `relay-ctl handoff`。
+
+端口冲突时不需要改代码，安装时直接指定：
+
+```bash
+sudo bash deploy/relay-ctl.sh install \
+  --domain relay.example.com \
+  --control-port 18443 \
+  --tunnel-port 18444 \
+  --admin-port 19443 \
+  --open-firewall
+```
+
+`relay-ctl status` 与 `handoff` 都会读取 `relay.json` 的实际端口，不再假设 443/8443/9443。
 
 装完随时可重新查看与补发：
 

@@ -19,7 +19,7 @@
 
 | 角色 | 在哪里 | 作用 | 是否需要对公网开放 |
 | --- | --- | --- | --- |
-| relay（中转） | 一台有公网 IP 的 Linux 服务器 | 组织、设备池、邀请、隧道会合；转发字节，不保存报告 | 是，443/8443 |
+| relay（中转） | 一台有公网 IP 的 Linux 服务器 | 组织、设备池、邀请、隧道会合；转发字节，不保存报告 | 是，默认 443/8443（可自定义） |
 | 主控（master） | 压测负责人电脑 | 创建任务、调度并发、合并采样、产出报告 | 否 |
 | 施压机（agent） | 被邀请的电脑 | 接受邀请后本机施压并回传采样 | 否 |
 
@@ -62,9 +62,9 @@
 
 | 项 | 要求 | 说明 |
 | --- | --- | --- |
-| relay 服务器 | Debian 12 / Ubuntu 22.04+，1 vCPU / 1 GB 起 | Python 3.9+，零第三方依赖 |
+| relay 服务器 | Ubuntu 22.04+ / CentOS Stream 9+，1 vCPU / 1 GB 起；Ubuntu 20.04、CentOS 7 / 8 需 Python 3.9+，CentOS 7 控制面用 >1024 端口 | Python 3.9+，零第三方依赖 |
 | relay 域名/IP | 固定域名最佳；IP 也可 | 自签证书需在客户端填指纹 |
-| 端口 | 443/tcp、8443/tcp 公网可达 | 9443 面板只给管理网 |
+| 端口 | 控制面 / 隧道面公网可达（默认 443/8443，可自定义） | 面板端口只给管理网 |
 | 系统时间 | NTP 已开启，偏差 < 1 秒 | 票据与心跳依赖时间 |
 | 组织密钥 | 32 字节随机值（64 位 hex 或 base64） | 只在主控使用，不下发给施压机 |
 | 目标授权 | 已取得压测授权，明确目标、时间窗、并发上限 | 见 §12 合规 |
@@ -151,24 +151,31 @@ SHA-256(证书DER) = AB:CD:EF:...
 ### 3.3 端口与防火墙
 
 ```bash
-sudo ufw allow 443/tcp
-sudo ufw allow 8443/tcp
-# 9443 只允许管理网，例如：
-sudo ufw allow from 10.0.0.0/8 to any port 9443 proto tcp
+# 默认端口；自定义时改成安装时的 --control-port / --tunnel-port / --admin-port
+CONTROL_PORT=443
+TUNNEL_PORT=8443
+ADMIN_PORT=9443
+
+sudo ufw allow "${CONTROL_PORT}/tcp"
+sudo ufw allow "${TUNNEL_PORT}/tcp"
+# 面板只允许管理网，例如：
+sudo ufw allow from 10.0.0.0/8 to any port "${ADMIN_PORT}" proto tcp
 sudo ufw status numbered
 ```
 
-云主机还要在安全组放行 443/8443。检查监听：
+云主机还要在安全组放行控制面与隧道面端口（默认 443/8443）。检查监听：
 
 ```bash
-ss -lntp | grep -E ':(443|8443|9443)\b'
+ss -lntp | grep -E ":(${CONTROL_PORT}|${TUNNEL_PORT}|${ADMIN_PORT})\b"
+# 或直接看 relay.json 的实际端口：
+sudo bash deploy/relay-ctl.sh status
 ```
 
 ### 3.4 健康检查
 
 ```bash
 sudo systemctl status astroman-relay --no-pager
-curl -ksS https://127.0.0.1:9443/healthz   # 面板改公网监听时走 HTTPS；回环默认 HTTP
+curl -ksS "https://127.0.0.1:${ADMIN_PORT}/healthz"   # 面板改公网监听时走 HTTPS；回环默认 HTTP
 python3 -m relay --check --config /app/astroman/relay.json
 sudo bash deploy/relay-ctl.sh info          # 面板地址/令牌/指纹/组织密钥
 ```
@@ -458,7 +465,7 @@ astroman://relay?url=relay.example.com%3A443&org=<orgId>&ticket=<ticket>&tunnel=
 1. 先结束或关闭全部公网任务，确认面板「设备 / 隧道」没有活跃连接；
 2. 备份：`sudo relay-ctl backup`（含 `relay.db`、`relay.json`、证书与 `org.key`）；
 3. 升级：用新离线包执行 `sudo relay-ctl upgrade`（保留配置、证书与数据），或替换 `relay/` 目录后 `sudo systemctl restart astroman-relay`；
-4. 升级后自检：`sudo relay-ctl check`、`sudo relay-ctl status`、`curl -sS http://127.0.0.1:9443/healthz`，再用一台施压机做一次接入冒烟；
+4. 升级后自检：`sudo relay-ctl check`、`sudo relay-ctl status`（按 `relay.json` 实际端口做监听与健康检查），再用一台施压机做一次接入冒烟；
 5. 回滚：停服后用 `sudo relay-ctl restore <备份包> --yes` 还原数据，再换回旧版 `relay/` 代码并启动，确认证书指纹、组织密钥与面板令牌未变；
 6. relay 数据目录的升级由启动迁移自动完成，不要手工改表；桌面端与 relay 按发布说明配套升级，主从协议为 v3。
 

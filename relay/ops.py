@@ -90,19 +90,32 @@ def _admin_display(config: Config, public_addr: str = "") -> Dict[str, Any]:
     return {"listen": config.admin_addr, "scheme": scheme, "url": url, "hint": hint}
 
 
-def _split_addr(addr: str) -> Any:
+def _split_addr(addr: str, fallback: int = 9443) -> Any:
     text = (addr or "").strip()
     if text.startswith("["):
         end = text.find("]")
         if end > 0:
-            return text[1:end], int(text[end + 1 :].lstrip(":") or 9443)
+            return text[1:end], int(text[end + 1 :].lstrip(":") or fallback)
     if ":" in text:
         host, _, port = text.rpartition(":")
         try:
             return host, int(port)
         except ValueError:
-            return text, 9443
-    return text, 9443
+            return text, fallback
+    return text, fallback
+
+
+def default_tunnel_port(config_path: str) -> int:
+    """配置里的隧道端口；配置缺失时退回 8443。
+
+    ``handoff`` / ``join`` 不显式传 ``--tunnel-port`` 时用它，避免自定义端口后
+    加入串仍写死 8443。
+    """
+    try:
+        return _split_addr(Config.load(config_path).tunnel_addr, DEFAULT_TUNNEL_PORT)[1]
+    except Exception:  # noqa: BLE001 - 配置损坏时交给上层报错，这里只提供默认值
+        return DEFAULT_TUNNEL_PORT
+
 
 
 def collect_info(config_path: str, show_token: bool = False) -> Dict[str, Any]:
@@ -202,12 +215,15 @@ def issue_join(
     ttl_hours: float = 24,
     max_uses: int = 1,
     url: Optional[str] = None,
-    tunnel_port: int = DEFAULT_TUNNEL_PORT,
+    tunnel_port: Optional[int] = None,
     fingerprint: Optional[str] = None,
     org_key: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """预置组织并签发登记票据，返回含加入串的列表（票据明文只出现这一次）。"""
     config = Config.load(config_path)
+    if tunnel_port is None:
+        # 未显式指定时跟随配置，避免自定义端口后加入串仍指向 8443
+        tunnel_port = _split_addr(config.tunnel_addr, DEFAULT_TUNNEL_PORT)[1]
     install_dir = os.path.dirname(os.path.abspath(config_path))
     key_text = (org_key or read_org_key(install_dir) or "").strip()
     if not key_text:
@@ -307,6 +323,9 @@ def run_issue_join(args: Any) -> int:
 
 def run_handoff(args: Any) -> int:
     """一次性输出主控 / 施压机 / 运维所需的全部参数，方便整段复制转发。"""
+    tunnel_port = getattr(args, "tunnel_port", None)
+    if tunnel_port is None:
+        tunnel_port = default_tunnel_port(args.config)
     try:
         info = collect_info(args.config, show_token=True)
         url = args.url or info.get("publicUrl") or None
@@ -316,7 +335,7 @@ def run_handoff(args: Any) -> int:
             ttl_hours=float(args.ttl_hours),
             max_uses=int(args.max_uses),
             url=url,
-            tunnel_port=int(args.tunnel_port),
+            tunnel_port=int(tunnel_port),
         )
     except Exception as exc:  # noqa: BLE001
         print("生成交付信息失败: %s" % exc, file=sys.stderr)
@@ -339,7 +358,7 @@ def run_handoff(args: Any) -> int:
     print("组织密钥   : %s" % (info.get("orgKey") or "（未生成）"))
     print("组织 ID    : %s" % (info.get("orgId") or "—"))
     print("证书指纹   : %s" % (info.get("fingerprint") or "（TLS 未启用）"))
-    print("隧道端口   : %d" % int(args.tunnel_port))
+    print("隧道端口   : %d" % int(tunnel_port))
     print("面板地址   : %s" % info["admin"]["url"])
     print("面板令牌   : %s" % info["adminToken"])
     print("面板二次因子: %s" % ("已启用（登录另需 6 位动态码）" if info.get("adminTotpEnabled") else "未启用"))

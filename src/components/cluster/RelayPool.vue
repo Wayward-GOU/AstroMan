@@ -513,13 +513,19 @@ async function quickStart() {
       session.name,
     )
     selectedJobId.value = job.relayJobId
+    // 一键开局连自动开始一起交给主控：设备就绪后由主控 watchdog 自动下发并开跑
+    try {
+      await api.clusterMasterAutoStart(job.localJobId, true, 'auto')
+    } catch (error) {
+      message.warning(`公网任务已创建，但开启自动开始失败：${String(error)}`)
+    }
     await refreshStatus()
     await loadSessions(true)
     const ids = invitableIds.value
     if (ids.length) {
       await inviteDevices(ids, 'all')
     } else {
-      message.success('公网任务已创建；设备上线后点击「邀请全部空闲」即可')
+      message.success('公网任务已创建并开启自动开始；设备上线后点击「邀请全部空闲」即可')
     }
   } catch (error) {
     message.error(`一键开局失败：${String(error)}`)
@@ -750,6 +756,14 @@ function handleRelayEvent(payload: RelayEvent) {
     case 'inviteTimeout':
       message.warning(`${device}的邀请已超时`)
       break
+    case 'tunnelClosed':
+      // 对端接受了邀请但隧道没接通：明确提示并刷新设备池，便于立刻重新邀请
+      message.warning(
+        `${device}的公网隧道未能建立${
+          payload.reason === 'not_spliced' ? '（对端未接入）' : ''
+        }，可在设备池重新邀请`,
+      )
+      break
     case 'invitesCancelled':
       message.info('待处理邀请已取消')
       break
@@ -977,7 +991,7 @@ onBeforeUnmount(() => {
               ? '先连接中转服务'
               : !pairingSessions.length
                 ? '先在「主节点」页创建任务并保持配对阶段'
-                : '用首个配对任务创建公网任务，并邀请全部空闲设备'
+                : '用首个配对任务创建公网任务，邀请全部空闲设备，并开启「从机就绪后自动开始」'
           "
         >
           <a-button
@@ -1054,6 +1068,9 @@ onBeforeUnmount(() => {
             <i>目标</i><b class="mono">{{ selectedJob.target || '—' }}</b>
           </span>
           <span class="meta-item"><i>总并发</i><b>{{ selectedJob.concurrency }}</b></span>
+          <span class="meta-item" title="由 relay welcome.limits.maxNodesPerJob 下发">
+            <i>单任务上限</i><b>{{ status?.maxNodesPerJob ?? '—' }}</b> 台
+          </span>
           <span v-if="selectedJob.durationSec" class="meta-item">
             <i>时长</i><b>{{ selectedJob.durationSec }}s</b>
           </span>

@@ -219,6 +219,52 @@ pub fn cluster_master_launch(
     Ok(snapshot)
 }
 
+/// 开启/关闭自动开始：全部从机就绪后由主控自动下发配置并开跑
+#[tauri::command]
+pub fn cluster_master_auto_start(
+    state: State<'_, AppState>,
+    job_id: i64,
+    enabled: bool,
+    mode: Option<String>,
+) -> Result<ClusterMasterSnapshot, String> {
+    let snapshot = state.cluster.set_auto_start(job_id, enabled, mode)?;
+    cluster_audit(
+        &state,
+        Some(job_id),
+        if enabled {
+            "job.auto-start.on"
+        } else {
+            "job.auto-start.off"
+        },
+        None,
+    );
+    Ok(snapshot)
+}
+
+/// 关闭本地主控任务对应的公网任务。
+///
+/// 与 `cluster_relay_job_close` 保持同一套收尾：恢复创建前的自动接受开关、
+/// 清空本次邀请设备集合，再异步关闭 relay 任务。同步部分先做，避免任务已进入
+/// 终态后本地会话已被删除、状态无从恢复。
+fn close_relay_job_for_local(state: &AppState, local_job_id: i64) {
+    let Some(info) = state
+        .cluster_relay
+        .jobs()
+        .into_iter()
+        .find(|item| item.local_job_id == local_job_id)
+    else {
+        return;
+    };
+    let _ = state
+        .cluster
+        .set_auto_accept(local_job_id, info.previous_auto_accept);
+    let _ = state.cluster.clear_relay_invited(local_job_id);
+    let relay = state.cluster_relay.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = relay.job_close(&info.relay_job_id).await;
+    });
+}
+
 /// 中止任务：准备阶段直接失败，运行阶段保留已收到数据并标记不完整
 #[tauri::command]
 pub fn cluster_master_abort(
@@ -234,17 +280,7 @@ pub fn cluster_master_abort(
         Some(serde_json::json!({ "reason": reason })),
     );
     // 中止后任务已进入终态，同步关闭公网任务，避免遗留隧道
-    if let Some(job) = state
-        .cluster_relay
-        .jobs()
-        .into_iter()
-        .find(|item| item.local_job_id == job_id)
-    {
-        let relay = state.cluster_relay.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = relay.job_close(&job.relay_job_id).await;
-        });
-    }
+    close_relay_job_for_local(&state, job_id);
     Ok(snapshot)
 }
 
@@ -252,17 +288,7 @@ pub fn cluster_master_abort(
 #[tauri::command]
 pub fn cluster_master_close(state: State<'_, AppState>, job_id: i64) -> Result<(), String> {
     // 本地主控任务关闭时同步关闭对应公网任务，避免隧道继续指向已释放的端口
-    if let Some(job) = state
-        .cluster_relay
-        .jobs()
-        .into_iter()
-        .find(|item| item.local_job_id == job_id)
-    {
-        let relay = state.cluster_relay.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = relay.job_close(&job.relay_job_id).await;
-        });
-    }
+    close_relay_job_for_local(&state, job_id);
     let result = state.cluster.close(job_id);
     if result.is_ok() {
         cluster_audit(&state, Some(job_id), "job.close", None);
@@ -572,6 +598,11 @@ pub fn cluster_relay_settings_set(
 pub async fn cluster_relay_disconnect(state: State<'_, AppState>) -> Result<RelayStatus, String> {
     for job in state.cluster_relay.jobs() {
         let _ = state.cluster_relay.job_close(&job.relay_job_id).await;
+        // 与关闭单个公网任务保持一致：恢复用户原来的自动接受开关
+        let _ = state
+            .cluster
+            .set_auto_accept(job.local_job_id, job.previous_auto_accept);
+        let _ = state.cluster.clear_relay_invited(job.local_job_id);
     }
     Ok(state.cluster_relay.disconnect().await)
 }
@@ -727,16 +758,23 @@ pub async fn cluster_relay_job_invite(
         if snapshot.status != "pairing" {
             return Err("主控任务已离开配对阶段，不能再邀请新设备".to_string());
         }
-        state.cluster.set_auto_accept(info.local_job_id, true)?;
         local_job_id = Some(info.local_job_id);
     }
+    // 没有本地任务映射时不能继续：relay 加入需要按设备号授权，否则设备接受后必被拒绝
+    let Some(local_job_id) = local_job_id else {
+        return Err("公网任务与本地主控任务的映射已丢失，请重新创建公网任务".to_string());
+    };
+    state.cluster.set_auto_accept(local_job_id, true)?;
+    // 先把待邀请设备登记到主控会话：relay 隧道回到主控时只有 127.0.0.1，
+    // 必须按设备号放行，不能等邀请结果回来再登记（自动接受可能先到）
+    state.cluster.add_relay_invited(local_job_id, &device_ids)?;
     let outcomes = state
         .cluster_relay
         .job_invite(&job_id, device_ids.clone())
         .await?;
     cluster_audit(
         &state,
-        local_job_id,
+        Some(local_job_id),
         "relay.invite",
         Some(serde_json::json!({
             "relayJobId": job_id,
@@ -775,6 +813,7 @@ pub async fn cluster_relay_job_close(
         let _ = state
             .cluster
             .set_auto_accept(info.local_job_id, info.previous_auto_accept);
+        let _ = state.cluster.clear_relay_invited(info.local_job_id);
         cluster_audit(
             &state,
             Some(info.local_job_id),

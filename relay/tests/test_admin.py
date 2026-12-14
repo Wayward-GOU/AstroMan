@@ -543,5 +543,70 @@ class AdminTwoFactorTest(_AdminServerMixin, unittest.TestCase):
         self.assertEqual(payload["error"], "code_invalid")
 
 
+class AdminSessionHardeningTest(unittest.TestCase):
+    """会话来源绑定与失败限速表的容量控制（直接测模块级函数）。"""
+
+    def setUp(self):
+        from relay import admin
+
+        self.admin = admin
+        admin._SESSIONS.clear()
+        admin._AUTH_FAILURES.clear()
+
+    def tearDown(self):
+        self.admin._SESSIONS.clear()
+        self.admin._AUTH_FAILURES.clear()
+
+    def test_session_token_is_bound_to_issuing_address(self):
+        session = self.admin._session_create(3600, "192.0.2.10")
+        now = int(time.time() * 1000)
+        record = self.admin._session_lookup(session["token"], now, "192.0.2.10")
+        self.assertIsInstance(record, dict)
+        self.assertEqual(record["remote"], "192.0.2.10")
+        self.assertEqual(
+            self.admin._session_lookup(session["token"], now, "198.51.100.7"),
+            "remote_changed",
+            "会话令牌被复制到其他来源时必须要求重新登录",
+        )
+        # 不传来源（内部调用）时只校验过期，不做绑定
+        self.assertIsInstance(self.admin._session_lookup(session["token"], now), dict)
+
+    def test_idle_session_expires_and_activity_refreshes_it(self):
+        session = self.admin._session_create(3600, "192.0.2.10", idle_sec=60)
+        key = self.admin._token_digest(session["token"])
+        now = int(time.time() * 1000)
+        self.assertIsInstance(
+            self.admin._session_lookup(session["token"], now, "192.0.2.10"), dict
+        )
+        # 61 秒无请求：空闲超时生效
+        with self.admin._SESSION_LOCK:
+            self.admin._SESSIONS[key]["lastSeenAt"] = now - 61_000
+        self.assertEqual(
+            self.admin._session_lookup(session["token"], now, "192.0.2.10"), "idle"
+        )
+        # 正常访问会刷新活跃时间，不会误杀正在使用的会话
+        with self.admin._SESSION_LOCK:
+            self.admin._SESSIONS[key]["lastSeenAt"] = now - 1_000
+        self.assertIsInstance(
+            self.admin._session_lookup(session["token"], now, "192.0.2.10"), dict
+        )
+        with self.admin._SESSION_LOCK:
+            self.assertEqual(self.admin._SESSIONS[key]["lastSeenAt"], now)
+
+    def test_failure_table_evicts_oldest_without_clearing_active_limits(self):
+        window = self.admin._AUTH_MAX_FAILURES
+        for _ in range(window):
+            self.admin._auth_record_failure("203.0.113.50")
+        self.assertTrue(self.admin._auth_blocked("203.0.113.50"))
+
+        # 大量随机来源刷失败表：不能整表清空，最新来源必须仍在表内
+        total = self.admin._AUTH_MAX_IPS + 50
+        for index in range(total):
+            self.admin._auth_record_failure("198.51.%d.%d" % (index // 200, index % 200))
+        self.assertLessEqual(len(self.admin._AUTH_FAILURES), self.admin._AUTH_MAX_IPS)
+        newest = "198.51.%d.%d" % ((total - 1) // 200, (total - 1) % 200)
+        self.assertIn(newest, self.admin._AUTH_FAILURES, "最新来源必须仍在表内")
+
+
 if __name__ == "__main__":
     unittest.main()

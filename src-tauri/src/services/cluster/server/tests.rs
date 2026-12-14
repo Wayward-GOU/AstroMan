@@ -35,6 +35,73 @@ fn pool_slice_size_limit_rejects_oversized() {
     assert!(message.contains("缩小池条目或增加节点"));
 }
 
+/// 构造一条运行期采样：桶里只放一个 10ms 桶，便于校验合并口径
+fn live_sample(sec: u64, success: u64, errors: u64, qps: f64, avg_rt: f64) -> SamplePayload {
+    SamplePayload {
+        elapsed_sec: sec,
+        concurrent: 3,
+        qps,
+        avg_rt,
+        ttfb_avg: avg_rt / 2.0,
+        body_avg: avg_rt / 2.0,
+        bytes: 100,
+        success_count: success,
+        error_count: errors,
+        response_count: success,
+        sum_rt_ms: (avg_rt as u64) * success,
+        sum_ttfb_ms: (avg_rt as u64) * success / 2,
+        sum_body_ms: (avg_rt as u64) * success / 2,
+        latency_buckets: vec![(10, success)],
+        body_buckets: Vec::new(),
+        interfaces: Vec::new(),
+        host: None,
+        error_types: Vec::new(),
+    }
+}
+
+/// 超过上限后合并最旧两秒：总量与直方图相加、QPS 取均值、平均耗时按请求数加权
+#[test]
+fn live_samples_compact_oldest_pair() {
+    let first = live_sample(1, 2, 0, 100.0, 5.0);
+    let second = live_sample(2, 8, 2, 300.0, 10.0);
+    let mut samples = vec![first, second];
+
+    compact_oldest_samples(&mut samples);
+
+    assert_eq!(samples.len(), 1);
+    let merged = &samples[0];
+    assert_eq!(merged.elapsed_sec, 1);
+    assert_eq!(merged.success_count, 10);
+    assert_eq!(merged.error_count, 2);
+    assert_eq!(merged.response_count, 10);
+    assert!((merged.qps - 200.0).abs() < 1e-9);
+    // (5 × 2 + 10 × 10) / 12 = 9.166…
+    assert!((merged.avg_rt - 110.0 / 12.0).abs() < 1e-9);
+    assert_eq!(merged.sum_rt_ms, 10 + 80);
+    assert_eq!(merged.latency_buckets, vec![(10, 10)]);
+}
+
+/// 合并后条数不随秒数增长：上限内按 1 秒保留，到达上限后每条新采样只做一次合并
+#[test]
+fn live_samples_stay_within_cap() {
+    let mut samples: Vec<SamplePayload> = Vec::new();
+    for sec in 0..(MAX_LIVE_SAMPLES as u64 * 3) {
+        if samples.len() >= MAX_LIVE_SAMPLES {
+            compact_oldest_samples(&mut samples);
+        }
+        samples.push(live_sample(sec, 1, 0, 1.0, 10.0));
+        assert!(samples.len() <= MAX_LIVE_SAMPLES);
+    }
+    // 总量不丢：合并只改变分辨率
+    assert_eq!(
+        samples
+            .iter()
+            .map(|sample| sample.success_count)
+            .sum::<u64>(),
+        MAX_LIVE_SAMPLES as u64 * 3
+    );
+}
+
 fn pool_items(range: std::ops::RangeInclusive<i64>) -> Vec<PoolItem> {
     range
         .map(|id| PoolItem {
@@ -458,6 +525,9 @@ fn nodes_settled_requires_master_done() {
         pair_failures: HashMap::new(),
         pair_fail_total: 0,
         master_participates: true,
+        auto_stage: String::new(),
+        auto_deadline_ms: None,
+        auto_signature: String::new(),
     };
     assert!(!nodes_settled(&state));
     state.nodes[0].status = "done".to_string();
@@ -495,10 +565,32 @@ fn master_only_scheduling_settles_without_master_done() {
         pair_fail_total: 0,
         // 仅调度：主节点永远停在 ready，不能让任务等它
         master_participates: false,
+        auto_stage: String::new(),
+        auto_deadline_ms: None,
+        auto_signature: String::new(),
     };
     assert!(nodes_settled(&state), "仅调度时主节点不应阻塞结算");
     state.master_participates = true;
     assert!(!nodes_settled(&state), "参与施压时主节点必须结算");
+}
+
+#[test]
+fn relay_join_requires_invited_device() {
+    use std::collections::HashSet;
+
+    let mut invited = HashSet::new();
+    invited.insert("dev-1".to_string());
+    assert!(relay_join_authorized(&invited, Some("dev-1")).is_ok());
+
+    let error = relay_join_authorized(&invited, Some("dev-2")).unwrap_err();
+    assert!(error.contains("邀请列表"), "{error}");
+
+    let error = relay_join_authorized(&invited, None).unwrap_err();
+    assert!(error.contains("缺少设备号"), "{error}");
+
+    // 没有登记任何邀请时一律拒绝，避免公网任务被未邀请设备混入
+    let error = relay_join_authorized(&HashSet::new(), Some("dev-1")).unwrap_err();
+    assert!(error.contains("邀请列表"), "{error}");
 }
 
 #[test]
@@ -520,6 +612,9 @@ fn pair_failures_rate_limit_and_rotate_code() {
         pair_failures: HashMap::new(),
         pair_fail_total: 0,
         master_participates: true,
+        auto_stage: String::new(),
+        auto_deadline_ms: None,
+        auto_signature: String::new(),
     };
     // 同一来源连续失败：前 4 次正常提示，第 5 次触发窗口限速
     for _ in 0..4 {

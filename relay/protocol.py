@@ -165,7 +165,8 @@ class RequestCache:
         if item is None:
             return None
         stored_at, response = item
-        if time.monotonic() - stored_at > self.ttl_sec:
+        # 到期即失效（>=）：ttl=0 表示不缓存，避免依赖时钟粒度导致「立即取回」偶发命中
+        if time.monotonic() - stored_at >= self.ttl_sec:
             self._items.pop(req_id, None)
             return None
         return response
@@ -183,7 +184,8 @@ class RequestCache:
 
     def prune(self) -> None:
         now = time.monotonic()
-        for key in [k for k, v in self._items.items() if now - v[0] > self.ttl_sec]:
+        # 与 get 保持同一到期口径（>=），ttl=0 时 put 进来的条目会被立即清掉
+        for key in [k for k, v in self._items.items() if now - v[0] >= self.ttl_sec]:
             self._items.pop(key, None)
 
     def __len__(self) -> int:

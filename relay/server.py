@@ -21,7 +21,13 @@ from .auth import (
 from .config import Config, format_peer, parse_addr
 from .hoststats import HostStats
 from .registry import DeviceConn, DeviceRegistry, InviteManager, JobManager
-from .store import Store, now_ms
+from .store import (
+    AUDIT_RETENTION_DAYS,
+    INVITE_RETENTION_DAYS,
+    JOB_RETENTION_DAYS,
+    Store,
+    now_ms,
+)
 
 logger = logging.getLogger("relay.server")
 
@@ -131,7 +137,9 @@ class RelayServer:
         self.store = store
         self.registry = registry
         self.invites = invites
-        self.jobs = jobs
+        # 注意：任务管理器存私有命名的属性，避免与面板 provider 的 jobs() 方法重名
+        # （同名会让 /api/jobs 拿到管理器实例而不是方法，面板任务页永远为空）
+        self.job_manager = jobs
         self.tunnel_manager = tunnel_manager
         self.admin_server = admin_server
         self.metrics = metrics
@@ -149,11 +157,17 @@ class RelayServer:
         self._tunnel_states = {}  # type: Dict[str, str]
         self._resume_counts = {}  # type: Dict[tuple, int]
         self._resume_tasks = set()  # type: Set[Any]
+        # 自动续传签出的隧道：未接通时多为任务已结束，不再当成加入失败提示
+        self._auto_tunnels = set()  # type: Set[str]
         self._auth_failures = {}  # type: Dict[str, List[int]]
+        # 新建组织的来源限速窗口：匿名建组织昂贵，不能无限调用
+        self._org_creates = {}  # type: Dict[str, List[int]]
         self._tunnel_conns = 0
         self._req_cache = protocol.RequestCache(ttl_sec=protocol.REQ_CACHE_TTL_SEC)
         # 任务 TTL 清理节流：每 60 秒最多扫一次
         self._last_job_sweep = 0
+        # 历史数据保留清理节流：每小时最多扫一次
+        self._last_retention_sweep = 0
         # org_id → 最后一个 master 控制连接断开的时间（宽限期后回收任务）
         self._master_offline_at = {}  # type: Dict[str, int]
         self._janitor_task = None  # type: Optional[asyncio.Task]
@@ -500,6 +514,8 @@ class RelayServer:
             "v": protocol.PROTOCOL_VERSION,
             "relayId": self.config.relay_id,
             "serverTime": now_ms(),
+            # 隧道面端口：客户端未显式配置时可直接采用，避免加入串里的端口与服务端不一致
+            "tunnelPort": parse_addr(self.config.tunnel_addr)[1],
             "limits": {
                 "maxNodesPerJob": limits.max_nodes_per_job,
                 "maxOnlineAgentsPerOrg": limits.max_online_agents_per_org,
@@ -601,6 +617,19 @@ class RelayServer:
                 protocol.CODE_LIMIT, "认证失败次数过多，请稍后再试", retryable=True
             )
 
+    def _guard_org_create(self, conn: _ControlConn) -> None:
+        """同一来源新建组织的频率限制：PBKDF2 与落库都很贵，不能匿名无限调用。"""
+        now = now_ms()
+        key = self._auth_ip(conn)
+        hits = [stamp for stamp in self._org_creates.get(key, []) if now - stamp <= 60_000]
+        self._org_creates[key] = hits
+        if len(hits) >= self.config.limits.max_org_creates_per_minute:
+            self._inc("relay_org_create_ratelimited_total")
+            raise protocol.ProtocolError(
+                protocol.CODE_LIMIT, "新建组织过于频繁，请稍后再试", retryable=True
+            )
+        hits.append(now)
+
     def _auth_failed(self, conn: _ControlConn) -> None:
         key = self._auth_ip(conn)
         self._auth_failures.setdefault(key, []).append(now_ms())
@@ -615,7 +644,7 @@ class RelayServer:
             raise protocol.ProtocolError(protocol.CODE_AUTH, "该命令需要已登记的 agent 身份")
 
     def _require_job(self, conn: _ControlConn, job_id: str) -> dict:
-        job = self.jobs.get(job_id)
+        job = self.job_manager.get(job_id)
         if job is None or job["orgId"] != conn.org_id:
             raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "任务不存在")
         return job
@@ -644,14 +673,20 @@ class RelayServer:
         org = self.store.get_org(org_id)
         created = False
         if org is None:
-            auth_hash, salt = hash_secret(org_auth)
+            # 匿名即可建组织：PBKDF2（数十万次迭代）放线程池，并按来源限速，
+            # 避免少量连接就把事件循环与磁盘打满
+            self._guard_org_create(conn)
+            auth_hash, salt = await asyncio.to_thread(hash_secret, org_auth)
             self.store.upsert_org(org_id, auth_hash, salt, master_name)
             created = True
             self._write_audit("org.registered", org_id=org_id, detail={"masterName": master_name})
         else:
             if org["status"] != "active":
                 raise protocol.ProtocolError(protocol.CODE_ORG_DISABLED, "组织已被停用")
-            if not verify_secret(org_auth, org["authHash"], org["salt"]):
+            ok = await asyncio.to_thread(
+                verify_secret, org_auth, org["authHash"], org["salt"]
+            )
+            if not ok:
                 self._auth_failed(conn)
                 self._write_audit("org.auth_failed", org_id=org_id, detail={"peer": conn.peer})
                 self._inc("relay_auth_failed_total")
@@ -741,7 +776,9 @@ class RelayServer:
             org_auth = parse_secret_text(auth_text)
         except ValueError:
             raise protocol.ProtocolError(protocol.CODE_AUTH, "orgAuth 编码非法")
-        auth_hash, salt = hash_secret(org_auth)
+        # PBKDF2 是 CPU 密集调用（数十万次迭代），放线程池避免卡住事件循环，
+        # 否则一次轮换就会让 64 个节点的转发与心跳同时顿住数百毫秒
+        auth_hash, salt = await asyncio.to_thread(hash_secret, org_auth)
         self.store.update_org_auth(conn.org_id, auth_hash, salt)
         # 旧 master token 失效；当前连接也要求重新注册，避免继续保留权限
         for key, info in list(self._master_tokens.items()):
@@ -794,7 +831,7 @@ class RelayServer:
             group.close()
         self._masters.pop(org_id, None)
         for job_id in list(self._job_tunnels.keys()):
-            job = self.jobs.get(job_id)
+            job = self.job_manager.get(job_id)
             if job is not None and job.get("orgId") == org_id:
                 self._close_tunnels(self._job_tunnels.pop(job_id, set()))
         # 熔断组织时关闭全部 open 任务，组织恢复后不会继续占用并发配额
@@ -898,7 +935,7 @@ class RelayServer:
 
     async def _cmd_agent_heartbeat(self, conn: _ControlConn, message: dict) -> Optional[dict]:
         self._require_agent(conn)
-        self.registry.heartbeat(conn.device_id, message)
+        self.registry.heartbeat(conn.org_id, conn.device_id, message)
         at = now_ms()
         if at - conn.last_persist_ms >= HEARTBEAT_PERSIST_MS:
             conn.last_persist_ms = at
@@ -954,7 +991,7 @@ class RelayServer:
         if not isinstance(summary, dict):
             summary = {}
         try:
-            job_id, job_token = self.jobs.create(conn.org_id, summary)
+            job_id, job_token = self.job_manager.create(conn.org_id, summary)
         except ValueError as exc:
             raise protocol.ProtocolError(protocol.CODE_LIMIT, str(exc))
         self._write_audit("job.created", org_id=conn.org_id, job_id=job_id,
@@ -965,7 +1002,7 @@ class RelayServer:
             {
                 "jobId": job_id,
                 "jobToken": job_token,
-                "expiresAt": now_ms() + self.jobs.job_ttl_ms,
+                "expiresAt": now_ms() + self.job_manager.job_ttl_ms,
                 "limits": {"maxNodesPerJob": self.config.limits.max_nodes_per_job},
             },
         )
@@ -978,6 +1015,10 @@ class RelayServer:
             raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "jobId 不能为空")
         if not isinstance(raw_ids, list) or not raw_ids:
             raise protocol.ProtocolError(protocol.CODE_PROTOCOL, "deviceIds 必须是非空数组")
+        # 去重：同一设备在一次请求里出现多次只算一台
+        device_ids = [item for item in dict.fromkeys(_text(raw).strip() for raw in raw_ids) if item]
+        if not device_ids:
+            raise protocol.ProtocolError(protocol.CODE_PROTOCOL, "deviceIds 必须是非空数组")
         job = self._require_job(conn, job_id)
         if job.get("status") != "open":
             raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "任务已关闭，不能继续邀请")
@@ -988,7 +1029,12 @@ class RelayServer:
             for invite in self.store.list_invites(job_id)
             if invite["status"] in ("pending", "accepted")
         ]
-        if len(active) + len(raw_ids) > max_nodes:
+        # 名额按「设备集合」统计：失败后重新邀请同一台设备，历史 accepted 记录
+        # 不应再吃一个名额，否则重试几次就会误报「节点数超过上限」
+        active_devices = {
+            _text(invite.get("deviceId")).strip() for invite in active if invite.get("deviceId")
+        }
+        if len(active_devices | set(device_ids)) > max_nodes:
             raise protocol.ProtocolError(
                 protocol.CODE_LIMIT, "单任务节点数超过上限 %d" % max_nodes
             )
@@ -1004,9 +1050,8 @@ class RelayServer:
             "durationSec": summary.get("durationSec"),
             "sensitivePool": bool(summary.get("sensitivePool")),
             "expiresAt": now_ms() + 120000,
-            "inviteToken": new_token(16),
         }
-        results = await self.invites.create(job_id, conn.org_id, [_text(item) for item in raw_ids], payload)
+        results = await self.invites.create(job_id, conn.org_id, device_ids, payload)
         return protocol.ok(
             message.get("reqId"), "invite.result", {"jobId": job_id, "results": results}
         )
@@ -1059,7 +1104,7 @@ class RelayServer:
         if not job_id:
             raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "jobId 不能为空")
         self._require_job(conn, job_id)
-        self.jobs.close(job_id)
+        self.job_manager.close(job_id)
         await self.invites.cancel_job(job_id)
         self._close_tunnels(self._job_tunnels.pop(job_id, set()))
         self._write_audit("job.closed", org_id=conn.org_id, job_id=job_id)
@@ -1076,7 +1121,7 @@ class RelayServer:
             raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "inviteId 不能为空")
         pending = self.store.get_invite(invite_id)
         if pending is not None and pending["orgId"] == conn.org_id:
-            job = self.jobs.get(pending["jobId"])
+            job = self.job_manager.get(pending["jobId"])
             if job is None or job.get("status") != "open":
                 raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "任务已关闭，邀请失效")
         try:
@@ -1091,6 +1136,27 @@ class RelayServer:
             raise protocol.ProtocolError(code, "邀请处理失败: %s" % exc, retryable=str(exc) == "invite_expired")
 
         job_id = invite["jobId"]
+        payload = {
+            "inviteId": invite_id,
+            "jobId": job_id,
+            "deviceId": conn.device_id,
+            "status": invite["status"],
+            "accepted": bool(accept),
+        }
+        if accept:
+            try:
+                issued = await self._issue_tunnel(conn.org_id, job_id, conn.device_id)
+            except protocol.ProtocolError:
+                # 票据发放失败（多为隧道配额打满）时把邀请退回待响应：
+                # 否则会留下「已接受但没有隧道」的节点，既占名额又让主控一直干等
+                self.store.update_invite(invite_id, "pending")
+                self.invites.release_device(conn.org_id, conn.device_id)
+                raise
+            if issued is not None:
+                payload["tunnelId"] = issued["tunnelId"]
+                payload["expiresAt"] = issued["expiresAt"]
+                payload["role"] = "agent"
+        # 票据确认后才通知主控接受，避免主控收到「已接受」却永远等不到隧道
         await self._notify_masters(
             conn.org_id,
             {
@@ -1102,19 +1168,6 @@ class RelayServer:
                 "ts": now_ms(),
             },
         )
-        payload = {
-            "inviteId": invite_id,
-            "jobId": job_id,
-            "deviceId": conn.device_id,
-            "status": invite["status"],
-            "accepted": bool(accept),
-        }
-        if accept:
-            issued = await self._issue_tunnel(conn.org_id, job_id, conn.device_id)
-            if issued is not None:
-                payload["tunnelId"] = issued["tunnelId"]
-                payload["expiresAt"] = issued["expiresAt"]
-                payload["role"] = "agent"
         return protocol.ok(message.get("reqId"), "invite.responded", payload)
 
     async def _cmd_ping(self, conn: _ControlConn, message: dict) -> Optional[dict]:
@@ -1134,6 +1187,7 @@ class RelayServer:
         close = getattr(self.tunnel_manager, "close", None)
         for tunnel_id in list(tunnel_ids):
             self._tunnel_devices.pop(tunnel_id, None)
+            self._auto_tunnels.discard(tunnel_id)
             if close is not None:
                 with contextlib.suppress(Exception):
                     close(tunnel_id)
@@ -1235,13 +1289,18 @@ class RelayServer:
         await asyncio.sleep(0.8)
         if self._stopping:
             return
-        job = self.jobs.get(job_id)
+        job = self.job_manager.get(job_id)
         if job is None or job.get("status") != "open":
             return
         # 主控不在了就没必要续签：避免施压机反复等待一张无人接的票据
         if not self._masters.get(org_id):
             return
-        if self.registry.get(org_id, device_id) is None:
+        conn = self.registry.get(org_id, device_id)
+        if conn is None:
+            return
+        # 任务正常结束后设备心跳会把 currentJobId 清空：此时不要再签发票据，
+        # 否则主控会去连已释放的本地端口并弹出「隧道建立失败」
+        if conn.current_job_id != job_id:
             return
         try:
             issued = await self._issue_tunnel(org_id, job_id, device_id, auto=True)
@@ -1255,6 +1314,7 @@ class RelayServer:
             return
         if issued is None:
             return
+        self._auto_tunnels.add(issued["tunnelId"])
         self._write_audit(
             "tunnel.resumed",
             org_id=org_id,
@@ -1378,7 +1438,7 @@ class RelayServer:
         # 主控崩溃可能留下大量 open 任务，超过 TTL 后自动关闭并释放隧道
         if at - self._last_job_sweep >= 60_000:
             self._last_job_sweep = at
-            for job in self.jobs.expire(at):
+            for job in self.job_manager.expire(at):
                 job_id = job["jobId"]
                 org_id = job["orgId"]
                 await self.invites.cancel_job(job_id)
@@ -1428,7 +1488,7 @@ class RelayServer:
                     state = (stats.get(tunnel_id) or {}).get("state")
                     if state:
                         self._tunnel_states[tunnel_id] = state
-                # 本轮消失的隧道：只在「曾接通」时尝试自动续传
+                # 本轮消失的隧道：曾接通才自动续传；没接通则把失败原因回报主控
                 closed = [
                     tunnel_id
                     for tunnel_id in self._tunnel_states
@@ -1445,12 +1505,37 @@ class RelayServer:
                             if not tunnels:
                                 self._job_tunnels.pop(candidate, None)
                             break
-                    if last_state != "splicing" or job_id is None or device_id is None:
+                    if job_id is None or device_id is None:
                         continue
-                    job = self.jobs.get(job_id)
+                    job = self.job_manager.get(job_id)
                     if job is None or job.get("status") != "open":
                         continue
-                    self._schedule_resume(job.get("orgId"), job_id, device_id)
+                    org_id = job.get("orgId")
+                    if not org_id:
+                        continue
+                    if last_state != "splicing":
+                        # 自动续传签出的票据没接通：多半是任务已自然结束，静默回收
+                        auto_resumed = tunnel_id in self._auto_tunnels
+                        self._auto_tunnels.discard(tunnel_id)
+                        if auto_resumed:
+                            continue
+                        # 设备已接受但两端隧道没接通：主控收不到任何反馈会一直干等，
+                        # 这里显式回报，前端可提示失败原因并让用户重新邀请
+                        await self._notify_masters(
+                            org_id,
+                            {
+                                "type": "master.events",
+                                "event": "tunnelClosed",
+                                "jobId": job_id,
+                                "deviceId": device_id,
+                                "tunnelId": tunnel_id,
+                                "reason": "not_spliced",
+                                "ts": now_ms(),
+                            },
+                        )
+                        continue
+                    self._auto_tunnels.discard(tunnel_id)
+                    self._schedule_resume(org_id, job_id, device_id)
                 # 清理已经不在活跃集合里的设备映射（防止残留）
                 self._tunnel_devices = {
                     tunnel_id: owner
@@ -1465,6 +1550,25 @@ class RelayServer:
                 self._auth_failures[key] = kept
             else:
                 self._auth_failures.pop(key, None)
+        for key in list(self._org_creates):
+            kept = [stamp for stamp in self._org_creates[key] if stamp >= cutoff]
+            if kept:
+                self._org_creates[key] = kept
+            else:
+                self._org_creates.pop(key, None)
+
+        # 历史数据保留：每小时分批清理过期任务 / 邀请 / 审计，避免库无限增长
+        if at - self._last_retention_sweep >= 3_600_000:
+            self._last_retention_sweep = at
+            day_ms = 86_400_000
+            with contextlib.suppress(Exception):
+                removed = self.store.purge_expired(
+                    jobs_before_ms=at - JOB_RETENTION_DAYS * day_ms,
+                    invites_before_ms=at - INVITE_RETENTION_DAYS * day_ms,
+                    audit_before_ms=at - AUDIT_RETENTION_DAYS * day_ms,
+                )
+                if any(removed.values()):
+                    logger.info("历史数据清理：%s", removed)
 
         for conn in self.registry.stale(OFFLINE_TTL_MS):
             if self.registry.unregister(conn.conn_id) is None:
@@ -1827,7 +1931,7 @@ class RelayServer:
         job = self.store.get_job(job_id)
         if job is None:
             return False
-        self.jobs.close(job_id)
+        self.job_manager.close(job_id)
         await self.invites.cancel_job(job_id)
         self._close_tunnels(self._job_tunnels.pop(job_id, set()))
         self._write_audit("job.killed", org_id=job["orgId"], job_id=job_id, detail={"source": "admin"})
@@ -1844,7 +1948,7 @@ class RelayServer:
         self._write_audit("org.revoked", org_id=org_id, detail={"source": "admin"})
         # 组织被吊销时同步关闭该组织全部隧道，避免已停用组织继续传输数据
         for job_id in list(self._job_tunnels.keys()):
-            job = self.jobs.get(job_id)
+            job = self.job_manager.get(job_id)
             if job is not None and job.get("orgId") == org_id:
                 self._close_tunnels(self._job_tunnels.pop(job_id, set()))
         for job in self.store.close_org_open_jobs(org_id):

@@ -264,6 +264,43 @@ class StoreTestCase(unittest.TestCase):
         items, _cursor = self.store.query_audit(keyword="100%_done")
         self.assertEqual(items, [], "关键字里的 % 与 _ 必须按字面匹配")
 
+    # ---- 保留策略 ----
+
+    def test_purge_expired_only_removes_old_terminal_rows(self):
+        """保留清理只删过期终态行：open 任务与 pending 邀请必须保留。"""
+        self._seed_org()
+        self.store.create_job("job-old", self.org_id, b"h" * 32, {})
+        self.store.create_job("job-open", self.org_id, b"h" * 32, {})
+        self.store.close_job("job-old")
+        self.store.create_invite("iv-old", "job-old", self.org_id, "dev-1", 1)
+        self.store.create_invite("iv-pending", "job-open", self.org_id, "dev-2", 9_999_999_999_999)
+        self.store.expire_invites()
+        self.store.audit("keep", org_id=self.org_id)
+
+        # 阈值取未来时刻：所有历史行都算过期，用来验证筛选条件本身
+        future = now_ms() + 86_400_000
+        removed = self.store.purge_expired(
+            jobs_before_ms=future, invites_before_ms=future, audit_before_ms=future
+        )
+        self.assertEqual(removed["jobs"], 1)
+        self.assertEqual(removed["invites"], 1)
+        self.assertEqual(removed["audit"], 1)
+        self.assertIsNone(self.store.get_job("job-old"))
+        self.assertIsNotNone(self.store.get_job("job-open"))
+        self.assertIsNotNone(self.store.get_invite("iv-pending"))
+        self.assertEqual(self.store.list_audit(10), [])
+
+    def test_purge_expired_respects_batch_limit(self):
+        """单次清理按批上限返回，剩余行下一轮继续，避免长事务卡住写入。"""
+        for index in range(5):
+            self.store.audit("bulk", detail={"i": index})
+        removed = self.store.purge_expired(audit_before_ms=now_ms() + 86_400_000, limit=2)
+        self.assertEqual(removed["audit"], 2)
+        self.assertEqual(len(self.store.list_audit(10)), 3)
+        removed = self.store.purge_expired(audit_before_ms=now_ms() + 86_400_000, limit=10)
+        self.assertEqual(removed["audit"], 3)
+        self.assertEqual(self.store.list_audit(10), [])
+
 
 class StoreSchemaTest(unittest.TestCase):
     def test_required_tables_exist(self):

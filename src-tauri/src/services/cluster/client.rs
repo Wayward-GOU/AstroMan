@@ -29,7 +29,8 @@ use super::protocol::{
     HostSample, NodeFacts, PingPayload, PongPayload, PoolRefreshRequestPayload,
     PoolRefreshResultPayload, PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload,
     SlaveRequestInfo, StartPayload, TimeAckPayload, TimeProbePayload, DEFAULT_PORT,
-    ENV_BUNDLE_VERSION, HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
+    DONE_KEEP_ERROR_SAMPLES, DONE_PAYLOAD_BUDGET_BYTES, ENV_BUNDLE_VERSION, HEARTBEAT_MISSES,
+    HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
 };
 use super::server::local_node_name;
 use crate::commands::stress::{
@@ -521,7 +522,7 @@ impl ClusterSlave {
             .join_mode
             .as_deref()
             .map(|value| value.trim().to_ascii_lowercase())
-            .filter(|value| matches!(value.as_str(), "request" | "invite"))
+            .filter(|value| matches!(value.as_str(), "request" | "invite" | "relay"))
             .unwrap_or_else(|| "code".to_string());
         let pair_code = payload.pair_code.trim().to_string();
         let invite_token = payload
@@ -815,7 +816,7 @@ async fn run_slave(
     // 主节点是否支持统一刷新 token：旧主节点为 false，退回本地单飞
     let mut relay_supported = false;
     let mut relay_handle: Option<Arc<WsPoolRefreshRelay>> = None;
-    let request_mode = join_mode == "request";
+    let request_mode = matches!(join_mode.as_str(), "request" | "relay");
     // 审批模式要等主节点用户操作，放宽到 120 秒；配对码模式仍为 10 秒
     let mut hello_deadline = Instant::now()
         + if request_mode {
@@ -2382,7 +2383,7 @@ fn done_payload(outcome: &EngineOutcome, offset_ms: f64) -> DonePayload {
     let snapshot: serde_json::Value =
         serde_json::from_str(&outcome.config_snapshot).unwrap_or(serde_json::Value::Null);
     let (errors, errors_omitted) = take_error_samples(&outcome.errors);
-    DonePayload {
+    let mut payload = DonePayload {
         start_ms,
         end_ms,
         total: outcome.sparse.total,
@@ -2426,7 +2427,75 @@ fn done_payload(outcome: &EngineOutcome, offset_ms: f64) -> DonePayload {
         interface_stats: outcome.interface_stats.clone(),
         error_samples: errors,
         errors_omitted,
+    };
+    fit_done_payload(&mut payload);
+    payload
+}
+
+/// 把 done 帧压进单消息预算
+///
+/// 裁剪顺序按「体积大且可重建」排列：错误明细 → URL 统计（按请求量保留头部，
+/// 并标记 `urlStatsComplete=false`）→ 池统计。直方图与计数是报告的核心，
+/// 任何情况下都不裁剪；裁剪后仍超限只可能是直方图本身过大，记错误日志便于定位。
+fn fit_done_payload(payload: &mut DonePayload) {
+    let size_of = |payload: &DonePayload| {
+        serde_json::to_vec(payload)
+            .map(|buf| buf.len())
+            .unwrap_or(0)
+    };
+    let mut current = size_of(payload);
+    if current == 0 || current <= DONE_PAYLOAD_BUDGET_BYTES {
+        return;
     }
+    // 1) 错误样例：保留前 N 条，其余计入 errorsOmitted，错误类型分布不受影响
+    if payload.error_samples.len() > DONE_KEEP_ERROR_SAMPLES {
+        let dropped = payload.error_samples.len() - DONE_KEEP_ERROR_SAMPLES;
+        payload.error_samples.truncate(DONE_KEEP_ERROR_SAMPLES);
+        payload.errors_omitted = payload.errors_omitted.saturating_add(dropped as u64);
+        current = size_of(payload);
+        log::warn!(
+            "done 帧超过 {DONE_PAYLOAD_BUDGET_BYTES} 字节，错误样例裁剪至 {DONE_KEEP_ERROR_SAMPLES} 条（省略 {dropped} 条）"
+        );
+        if current <= DONE_PAYLOAD_BUDGET_BYTES {
+            return;
+        }
+    }
+    // 2) URL 统计：按请求量保留头部，其余丢弃并标记不完整
+    if !payload.url_stats.is_empty() {
+        payload.url_stats.sort_by(|a, b| {
+            b.requests
+                .cmp(&a.requests)
+                .then_with(|| b.sum_ms.total_cmp(&a.sum_ms))
+        });
+        let mut excess = current.saturating_sub(DONE_PAYLOAD_BUDGET_BYTES);
+        let mut keep = payload.url_stats.len();
+        while keep > 0 && excess > 0 {
+            let row_size = serde_json::to_vec(&payload.url_stats[keep - 1])
+                .map(|buf| buf.len() + 1)
+                .unwrap_or(256);
+            excess = excess.saturating_sub(row_size);
+            keep -= 1;
+        }
+        let dropped = payload.url_stats.len() - keep;
+        if dropped > 0 {
+            payload.url_stats.truncate(keep);
+            payload.url_stats_complete = false;
+            current = size_of(payload);
+            log::warn!("done 帧超过预算，裁剪 {dropped} 行 URL 统计并标记统计不完整");
+            if current <= DONE_PAYLOAD_BUDGET_BYTES {
+                return;
+            }
+        }
+    }
+    // 3) 池统计：只用于展示，可整段丢弃
+    if !payload.pools.is_empty() {
+        payload.pools.clear();
+        current = size_of(payload);
+        if current <= DONE_PAYLOAD_BUDGET_BYTES {
+            return;
+        }
+    }
+    log::error!("done 帧裁剪后仍为 {current} 字节，超过单消息预算，报告可能不完整");
 }
 
 /// 本机时钟 → 主节点时钟：偏移为正表示本机更快，done 里的窗口要减回去
@@ -2630,6 +2699,142 @@ mod tests {
         state.start_at_ms = Some(now_ms() - 3_000);
         let snapshot = state.snapshot();
         assert!(snapshot.elapsed_sec >= 2, "{}", snapshot.elapsed_sec);
+    }
+
+    fn big_url_row(index: usize) -> crate::models::UrlStatRow {
+        crate::models::UrlStatRow {
+            method: "GET".to_string(),
+            url: format!("https://a.test/{index}/{}", "x".repeat(2_000)),
+            status_code: 200,
+            requests: index as i64 + 1,
+            success_count: index as i64 + 1,
+            ..Default::default()
+        }
+    }
+
+    fn big_error(index: i64) -> crate::models::ReportError {
+        crate::models::ReportError {
+            elapsed_sec: index,
+            error_type: "timeout".to_string(),
+            error_message: "e".repeat(400),
+            request_url: format!("https://a.test/{}", "y".repeat(1_000)),
+            response_status: None,
+            response_body: String::new(),
+            node: None,
+        }
+    }
+
+    /// done 超出单消息预算时按序裁剪：错误样例 → URL 统计 → 池统计，核心计数不丢
+    #[test]
+    fn oversized_done_payload_is_trimmed_to_budget() {
+        let mut payload = DonePayload {
+            start_ms: 1,
+            end_ms: 2,
+            total: 10,
+            success: 9,
+            errors: 1,
+            responses: 10,
+            bytes: 4,
+            bytes_sent: 5,
+            sum_rt_ms: 6,
+            sum_ttfb_ms: 7,
+            sum_body_ms: 2,
+            metrics_version: 2,
+            apdex_satisfied: 9,
+            apdex_tolerating: 0,
+            min_rt: 1.0,
+            max_rt: 9.0,
+            latency_buckets: vec![(1, 9), (9, 1)],
+            ttfb_buckets: vec![(0, 10)],
+            body_buckets: vec![(2, 10)],
+            status_codes: vec![(200, 9), (500, 1)],
+            error_types: vec![("timeout".to_string(), 1)],
+            cpu_peak: 0.5,
+            mem_peak_mb: 128,
+            stopped: false,
+            errors_dropped: 0,
+            records_dropped: 0,
+            dropped_samples: 0,
+            pools: vec![serde_json::json!({"name": "pool", "note": "z".repeat(2_000)})],
+            url_stats: (0..5_000).map(big_url_row).collect(),
+            url_stats_complete: true,
+            interface_stats: Vec::new(),
+            error_samples: (0..200).map(big_error).collect(),
+            errors_omitted: 7,
+        };
+        let before = serde_json::to_vec(&payload).unwrap().len();
+        assert!(
+            before > DONE_PAYLOAD_BUDGET_BYTES,
+            "构造的 done 必须超预算，实际 {before}"
+        );
+
+        fit_done_payload(&mut payload);
+
+        let after = serde_json::to_vec(&payload).unwrap().len();
+        assert!(
+            after <= DONE_PAYLOAD_BUDGET_BYTES,
+            "裁剪后仍超预算：{after}"
+        );
+        assert_eq!(payload.error_samples.len(), DONE_KEEP_ERROR_SAMPLES);
+        assert_eq!(
+            payload.errors_omitted,
+            7 + (200 - DONE_KEEP_ERROR_SAMPLES as u64)
+        );
+        assert!(!payload.url_stats_complete, "裁剪 URL 统计后必须标记不完整");
+        assert!(payload.url_stats.len() < 5_000);
+        // URL 统计按请求量降序保留头部
+        assert_eq!(
+            payload.url_stats.first().map(|row| row.requests),
+            Some(5_000)
+        );
+        // 核心计数与直方图不被裁剪
+        assert_eq!(payload.total, 10);
+        assert_eq!(payload.latency_buckets, vec![(1, 9), (9, 1)]);
+    }
+
+    /// 预算内的小 done 原样返回，不产生任何裁剪副作用
+    #[test]
+    fn small_done_payload_is_untouched() {
+        let mut payload = DonePayload {
+            start_ms: 1,
+            end_ms: 2,
+            total: 3,
+            success: 2,
+            errors: 1,
+            responses: 3,
+            bytes: 4,
+            bytes_sent: 5,
+            sum_rt_ms: 6,
+            sum_ttfb_ms: 7,
+            sum_body_ms: 2,
+            metrics_version: 2,
+            apdex_satisfied: 2,
+            apdex_tolerating: 0,
+            min_rt: 1.0,
+            max_rt: 9.0,
+            latency_buckets: vec![(1, 2), (9, 1)],
+            ttfb_buckets: vec![(0, 3)],
+            body_buckets: vec![(2, 1)],
+            status_codes: vec![(200, 2)],
+            error_types: vec![("timeout".to_string(), 1)],
+            cpu_peak: 0.5,
+            mem_peak_mb: 128,
+            stopped: false,
+            errors_dropped: 0,
+            records_dropped: 0,
+            dropped_samples: 0,
+            pools: Vec::new(),
+            url_stats: vec![big_url_row(0)],
+            url_stats_complete: true,
+            interface_stats: Vec::new(),
+            error_samples: vec![big_error(1)],
+            errors_omitted: 0,
+        };
+        fit_done_payload(&mut payload);
+        assert_eq!(payload.url_stats.len(), 1);
+        assert!(payload.url_stats_complete);
+        assert_eq!(payload.error_samples.len(), 1);
+        assert_eq!(payload.errors_omitted, 0);
     }
 
     #[test]

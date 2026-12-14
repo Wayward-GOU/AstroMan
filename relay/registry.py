@@ -98,13 +98,17 @@ class DeviceRegistry:
                 self._by_device.pop(key, None)
             return conn
 
-    def heartbeat(self, device_id: str, payload: dict) -> None:
-        """按 device_id 刷新心跳字段。"""
+    def heartbeat(self, org_id: str, device_id: str, payload: dict) -> None:
+        """按 (org_id, device_id) 刷新心跳字段。
+
+        deviceId 只保证组织内唯一，必须带上组织一起定位，
+        否则同名设备会互相覆盖状态，甚至跨组织伪造心跳。
+        """
         payload = payload or {}
         with self._lock:
             conn = None
             for item in self._by_conn.values():
-                if item.device_id == device_id:
+                if item.org_id == org_id and item.device_id == device_id:
                     conn = item
                     break
             if conn is None:
@@ -399,6 +403,10 @@ class InviteManager:
         if conn.state in ("invited", "consent_pending"):
             conn.state = "idle"
             conn.current_job_id = None
+
+    def release_device(self, org_id: str, device_id: str) -> None:
+        """接受邀请后发放票据失败时回滚设备状态，让设备可以重试。"""
+        self._release_device(org_id, device_id)
 
 
 class JobManager:

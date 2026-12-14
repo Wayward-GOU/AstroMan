@@ -407,7 +407,7 @@ docker logs -f astroman-relay
 | `dataDir` | `/app/astroman/data` | SQLite 与审计目录，0700 |
 | `publicUrl` | `<domain>:443` | 对外地址，`relay-ctl join` 生成加入串时使用；旧配置缺失时需传 `--url` |
 | `limits.maxOnlineAgentsPerOrg` | 200 | 组织在线设备上限 |
-| `limits.maxNodesPerJob` | 16 | 单任务节点上限 |
+| `limits.maxNodesPerJob` | 64 | 单任务节点上限 |
 | `limits.maxConcurrentJobsPerOrg` | 20 | 组织并发任务上限 |
 | `limits.invitesPerMinutePerOrg` | 60 | 组织邀请频率上限 |
 | `limits.jobsPerDayPerOrg` | 200 | 组织日任务上限 |
@@ -867,7 +867,7 @@ relay 自带运维面板（`relay/admin.html`），默认监听 `127.0.0.1:9443`
 - 默认回环 + HTTP：用 `ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com` 后打开 `http://127.0.0.1:9443/`；
 - 安装时加 `--panel-public`：监听 `0.0.0.0:9443` 并自动启用 HTTPS（自签证书），只建议在管理网使用；
 - 令牌用 `relay-ctl info` 查看（默认掩码）或 `relay-ctl handoff` 获取完整交付块；页面提供概览趋势与主机资源（CPU / 内存 / 网卡 / 数据目录磁盘）、设备资源与详情、任务邀请/隧道流量、组织、票据（可撤销）、审计筛选导出、指标页，自动刷新可选 5/15/30 秒。
-- 面板登录用 `adminToken`（`adminTokenExpiresAt` 可设绝对过期时间），成功后换成默认 12 小时的会话令牌（`adminSessionTtlHours` 可调），到期或 relay 重启需重新登录；顶栏显示会话剩余时间。配置 `adminTotpSecret` 后登录还需认证器 App 的 6 位动态码（`sudo bash deploy/relay-ctl.sh 2fa` 生成密钥与 otpauth 链接），此时 `/api/*` 只接受会话令牌，`/metrics` 仍接受长期令牌供 Prometheus 抓取。
+- 面板登录用 `adminToken`（`adminTokenExpiresAt` 可设绝对过期时间），成功后换成默认 12 小时的会话令牌（`adminSessionTtlHours` 可调），默认 30 分钟无请求自动失效（`adminSessionIdleMinutes` 可调，0 关闭），到期、空闲过久、来源地址变化或 relay 重启需重新登录；顶栏显示会话剩余时间。配置 `adminTotpSecret` 后登录还需认证器 App 的 6 位动态码（`sudo bash deploy/relay-ctl.sh 2fa` 生成密钥与 otpauth 链接），此时 `/api/*` 只接受会话令牌，`/metrics` 仍接受长期令牌供 Prometheus 抓取。
 - 设备页与票据页支持「导出 CSV」（导出当前筛选结果，带 UTF-8 BOM，Excel 直接打开不乱码）；票据页支持勾选后批量撤销（单次最多 100 张，`POST /api/tickets/revoke`）；组织页底部展示在线主控连接的组织、主控名称、来源 IP、连接 ID 与在线时长（`GET /api/masters`）。
 - 来源 IP 为 relay 看到的 TCP 对端地址；relay 在反向代理 / NAT 之后时是代理地址，异常登录请结合审计 `org.auth_failed` 的 peer 字段。
 - 概览首屏带主机告警条：CPU 或内存 ≥ 90%、数据目录磁盘 ≥ 85% 时提示（磁盘 ≥ 95% 标红）；接口失败会在状态栏列出失败路径，避免把 500 误判成空数据。

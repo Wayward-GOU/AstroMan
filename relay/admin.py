@@ -69,6 +69,8 @@ _AUTH_MAX_IPS = 512
 _ADMIN_CALL_TIMEOUT_SEC = 10.0
 # 面板会话默认 12 小时；到点后必须重新登录（内存存储，relay 重启即失效）
 _DEFAULT_SESSION_TTL_SEC = 12 * 3600
+# 会话空闲上限：默认 30 分钟无请求即失效，0 表示只受绝对有效期约束
+_DEFAULT_SESSION_IDLE_SEC = 30 * 60
 # 会话最多保留数量：防止无限登录把内存撑大
 _MAX_SESSIONS = 256
 # 过期会话保留的宽限：期间继续返回 session_expired，避免面板多个并发请求
@@ -96,8 +98,12 @@ def _prune_sessions(now: int) -> None:
         _SESSIONS.pop(key, None)
 
 
-def _session_create(ttl_sec: int, remote: str) -> dict:
-    """签发短期会话令牌；返回明文 token 与到期时间。"""
+def _session_create(ttl_sec: int, remote: str, idle_sec: int = 0) -> dict:
+    """签发短期会话令牌；返回明文 token 与到期时间。
+
+    ``idle_sec > 0`` 时同时启用空闲超时：浏览器关闭后不再有请求，
+    会话最多保留该时长，避免旧令牌在内存里一直有效到绝对到期。
+    """
     now = _now_ms()
     token = secrets.token_urlsafe(32)
     expires_at = now + max(1, int(ttl_sec)) * 1000
@@ -110,16 +116,21 @@ def _session_create(ttl_sec: int, remote: str) -> dict:
         _SESSIONS[_token_digest(token)] = {
             "expiresAt": expires_at,
             "createdAt": now,
+            "lastSeenAt": now,
+            "idleMs": max(0, int(idle_sec)) * 1000,
             "remote": remote,
         }
     return {"token": token, "expiresAt": expires_at, "ttlSec": max(1, int(ttl_sec))}
 
 
-def _session_lookup(token: str, now: int) -> Any:
-    """按会话令牌查记录：返回记录、字符串 ``expired`` 或 None。
+def _session_lookup(token: str, now: int, remote: Optional[str] = None) -> Any:
+    """按会话令牌查记录：返回记录、``expired`` / ``idle`` / ``remote_changed`` 或 None。
 
     过期记录在宽限期内保留，让同一令牌的并发请求都得到 ``session_expired``，
     而不是第一次清理后变成 ``unauthorized``。
+    来源地址与会话签发时不符时返回 ``remote_changed``：令牌被复制到其他主机时
+    必须重新登录（反向代理场景下来源 IP 固定，不会误伤）。
+    空闲超过会话设置的空闲上限时返回 ``idle``；每次命中都会刷新活跃时间。
     """
     key = _token_digest(token)
     with _SESSION_LOCK:
@@ -128,6 +139,14 @@ def _session_lookup(token: str, now: int) -> Any:
             return None
         if item["expiresAt"] <= now:
             return "expired"
+        recorded = item.get("remote")
+        if remote is not None and recorded and recorded != remote:
+            return "remote_changed"
+        idle_ms = int(item.get("idleMs") or 0)
+        last_seen = int(item.get("lastSeenAt") or item["createdAt"])
+        if idle_ms > 0 and now - last_seen >= idle_ms:
+            return "idle"
+        item["lastSeenAt"] = now
         return dict(item)
 
 
@@ -170,6 +189,11 @@ _AUTH_ERRORS = {
         "已启用二次因子，请先用 admin token 与动态码登录获取会话令牌",
     ),
     "session_expired": ("session_expired", "会话已过期，请重新登录"),
+    "session_idle": ("session_expired", "会话空闲过久，请重新登录"),
+    "session_remote_changed": (
+        "session_remote_changed",
+        "会话来源地址已变化，请重新登录",
+    ),
 }
 
 
@@ -202,8 +226,16 @@ def _auth_record_failure(ip: str) -> None:
             ]
             for key in expired:
                 _AUTH_FAILURES.pop(key, None)
+            # 仍然超限说明是大量随机来源在刷：只淘汰最早失败的一半，
+            # 不能整表清空（清空等于让所有正在被限速的来源立刻解封）
             if len(_AUTH_FAILURES) > _AUTH_MAX_IPS:
-                _AUTH_FAILURES.clear()
+                ordered = sorted(
+                    _AUTH_FAILURES.items(),
+                    key=lambda item: item[1][-1] if item[1] else 0.0,
+                )
+                overflow = len(ordered) - _AUTH_MAX_IPS
+                for key, _stamps in ordered[: max(overflow, 1)]:
+                    _AUTH_FAILURES.pop(key, None)
 
 
 def _auth_clear(ip: str) -> None:
@@ -352,6 +384,9 @@ def _audit_query(query: str) -> dict:
 class _AdminRequestHandler(BaseHTTPRequestHandler):
     server_version = "AstroManRelayAdmin/1.0"
     protocol_version = "HTTP/1.1"
+    # 单连接 socket 读写超时：keep-alive 空闲连接与慢速 header 攻击都会在 30s 后回收，
+    # 避免每个空转连接长期占住一个 handler 线程（ThreadingHTTPServer 每连接一线程）
+    timeout = 30
 
     # 由 AdminServer 在生成处理器子类时注入
     admin_token = ""
@@ -362,6 +397,8 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
     totp_verifier = None  # type: Optional[TotpVerifier]
     # 登录后会话令牌的有效期（秒）
     session_ttl_sec = _DEFAULT_SESSION_TTL_SEC
+    # 会话空闲上限（秒）：0 表示不启用空闲超时
+    session_idle_sec = _DEFAULT_SESSION_IDLE_SEC
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._auth_kind = ""
@@ -625,9 +662,15 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
             if self.totp_verifier is not None and path != "/metrics":
                 return None, None, "session_required"
             return "static", self.token_expires_at, ""
-        record = _session_lookup(supplied, now)
+        record = _session_lookup(supplied, now, self._client_ip())
         if record == "expired":
             return None, None, "session_expired"
+        if record == "idle":
+            return None, None, "session_idle"
+        if record == "remote_changed":
+            # 不计入失败限速：这通常不是猜令牌，而是令牌被复制或 NAT 出口变化
+            _LOG.warning("面板会话来源地址变化，拒绝使用 ip=%s", self._client_ip())
+            return None, None, "session_remote_changed"
         if record is None:
             return None, None, "unauthorized"
         return "session", record["expiresAt"], ""
@@ -686,7 +729,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
         _auth_clear(ip)
-        session = _session_create(self.session_ttl_sec, ip)
+        session = _session_create(self.session_ttl_sec, ip, self.session_idle_sec)
         _LOG.info("面板登录成功 ip=%s totp=%s", ip, verifier is not None)
         self._send_json(
             200,
@@ -714,6 +757,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
                 "kind": self._auth_kind,
                 "expiresAt": self._auth_expires_at,
                 "ttlSec": self.session_ttl_sec,
+                "idleSec": self.session_idle_sec,
                 "totp": self.totp_verifier is not None,
                 "tokenExpiresAt": self.token_expires_at,
                 "sessions": _session_count(),
@@ -787,6 +831,7 @@ class AdminServer:
         token_expires_at: Optional[int] = None,
         totp_secret: str = "",
         session_ttl_sec: int = _DEFAULT_SESSION_TTL_SEC,
+        session_idle_sec: int = _DEFAULT_SESSION_IDLE_SEC,
     ) -> None:
         self.addr = addr
         self.token = token or ""
@@ -794,6 +839,8 @@ class AdminServer:
         self.tls = tls
         self.token_expires_at = token_expires_at
         self.session_ttl_sec = max(1, int(session_ttl_sec or _DEFAULT_SESSION_TTL_SEC))
+        # 0 表示不启用空闲超时；负数按 0 处理
+        self.session_idle_sec = max(0, int(session_idle_sec or 0))
         # 密钥非法时直接报错：宁可启动失败，也不要留下「以为开了二次因子」的错误配置
         self.totp_verifier = TotpVerifier(totp_secret) if totp_secret.strip() else None
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -815,6 +862,7 @@ class AdminServer:
                 "token_expires_at": self.token_expires_at,
                 "totp_verifier": self.totp_verifier,
                 "session_ttl_sec": self.session_ttl_sec,
+                "session_idle_sec": self.session_idle_sec,
             },
         )
         httpd = ThreadingHTTPServer((host, port), handler_cls)

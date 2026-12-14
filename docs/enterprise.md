@@ -28,7 +28,7 @@
 | `disableTelemetry` | bool | `false` | 保留位：当前版本没有遥测，后续上报能力统一受它控制 |
 | `forceEncryptBackup` | bool | `false` | 异地备份必须填写口令；空口令上传直接拒绝 |
 | `allowedImportFormats` | string[] | `[]` | 允许导入的格式：`curl` / `postman` / `insomnia` / `openapi` / `har` / `bruno`；空数组表示不限制 |
-| `retentionDays` | number | `0` | 请求历史保留天数，`0` 表示只按 10 万条上限保留；上限 3650 天 |
+| `retentionDays` | number | `0` | 请求历史与压测报告保留天数：到期后请求历史按时间清理，压测报告（含逐秒采样与逐请求明细）级联删除；`0` 表示不按时间清理（请求历史仍受 10 万条上限约束）；上限 3650 天 |
 
 ```json
 {

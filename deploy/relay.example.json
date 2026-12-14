@@ -13,6 +13,7 @@
   },
   "adminToken": "change-me-32-bytes-change-me-32-bytes",
   "adminSessionTtlHours": 12,
+  "adminSessionIdleMinutes": 30,
   "dataDir": "/app/astroman/data",
   "publicUrl": "relay.example.com:443",
   "limits": {

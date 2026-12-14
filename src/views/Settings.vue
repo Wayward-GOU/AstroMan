@@ -1977,8 +1977,8 @@ async function openReleasePage() {
 
               <div class="row">
                 <div class="row-label">
-                  <div class="row-title">请求历史保留</div>
-                  <div class="row-desc">retentionDays：0 表示只按 10 万条上限保留</div>
+                  <div class="row-title">请求历史 / 报告保留</div>
+                  <div class="row-desc">retentionDays：两者按天清理；0 表示不按时间清理</div>
                 </div>
                 <div class="row-control">
                   <span class="tag" :class="{ accent: policy?.policy.retentionDays }">

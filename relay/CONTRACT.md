@@ -228,7 +228,7 @@ class DeviceConn:
 class DeviceRegistry:
     def register(self, conn: DeviceConn) -> None
     def unregister(self, conn_id: str) -> None
-    def heartbeat(self, device_id: str, payload: dict) -> None
+    def heartbeat(self, org_id: str, device_id: str, payload: dict) -> None
     def snapshot(self, org_id: str) -> list[dict]
     def get(self, org_id: str, device_id: str) -> Optional[DeviceConn]
     def mark_offline(self, ttl_ms: int = 10_000) -> list[str]

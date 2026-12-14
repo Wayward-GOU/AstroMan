@@ -490,6 +490,18 @@ export const clusterMasterPrepare = (
 export const clusterMasterLaunch = (jobId: number) =>
   invoke<ClusterMasterSnapshot>('cluster_master_launch', { jobId })
 
+/** 开启/关闭自动开始：全部从机就绪后由主控自动下发配置并开跑 */
+export const clusterMasterAutoStart = (
+  jobId: number,
+  enabled: boolean,
+  mode?: 'auto' | 'even' | 'custom' | null,
+) =>
+  invoke<ClusterMasterSnapshot>('cluster_master_auto_start', {
+    jobId,
+    enabled,
+    mode: mode ?? null,
+  })
+
 export const clusterMasterAbort = (jobId: number, reason?: string | null) =>
   invoke<ClusterMasterSnapshot>('cluster_master_abort', { jobId, reason: reason ?? null })
 

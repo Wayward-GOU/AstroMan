@@ -599,6 +599,40 @@ pub fn report_clear_details(state: State<'_, AppState>, id: i64) -> Result<Recla
     })
 }
 
+/// 按企业策略 `retentionDays` 清理过期压测报告
+///
+/// 报告与其逐秒采样、逐请求明细是库容量主体（单份可达上百 MB）；
+/// `test_reports.created_at` 有索引，删除按外键级联到 report_samples /
+/// cluster_report_samples / report_requests / report_url_stats。
+/// 这里不触发 VACUUM：释放的页会被后续写入复用，避免打开历史页时界面卡住，
+/// 需要立即回收磁盘时仍走「清理明细 / 删除报告」的压缩路径。
+pub fn prune_expired_reports(state: &AppState, conn: &rusqlite::Connection) -> usize {
+    let Some(days) = state.policy().retention_days() else {
+        return 0;
+    };
+    let cutoff = crate::util::now_ms() - days * 86_400_000;
+    match delete_reports_before(conn, cutoff) {
+        Ok(0) => 0,
+        Ok(removed) => {
+            log::info!("按策略（保留 {days} 天）清理过期压测报告 {removed} 份");
+            removed
+        }
+        Err(error) => {
+            log::warn!("清理过期压测报告失败：{error}");
+            0
+        }
+    }
+}
+
+/// 删除创建时间早于阈值的报告；级联清理由连接上的 `foreign_keys = ON` 保证
+fn delete_reports_before(conn: &rusqlite::Connection, cutoff_ms: i64) -> Result<usize, String> {
+    conn.execute(
+        "DELETE FROM test_reports WHERE created_at < ?1",
+        params![cutoff_ms],
+    )
+    .map_err(err)
+}
+
 #[tauri::command]
 pub fn report_list(
     state: State<'_, AppState>,
@@ -606,6 +640,8 @@ pub fn report_list(
 ) -> Result<Vec<StressReport>, String> {
     let limit = limit.unwrap_or(100).clamp(1, 500) as i64;
     let conn = state.pool.get().map_err(err)?;
+    // 打开历史页时顺带执行企业策略的保留清理：报告是库容量主体，不能只靠用户手删
+    prune_expired_reports(&state, &conn);
     // 列表只需要汇总字段：is_cluster / peak_qps 已在写入时物化，
     // 这里不再读取 config_json，避免为列表反序列化节点序列与池条目明细。
     let sql = format!(
@@ -1533,6 +1569,34 @@ mod tests {
         assert_eq!(series[0]["node"], "master-a");
         assert_eq!(series[0]["points"].as_array().unwrap().len(), 2);
         assert_eq!(series[0]["points"][0]["hostCpuPercent"], 50.0);
+    }
+
+    /// 过期报告删除必须级联清掉采样，且不误删未到期报告
+    #[test]
+    fn delete_reports_before_cascades_children_and_keeps_recent() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE test_reports (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL);
+             CREATE TABLE report_samples (
+                 id INTEGER PRIMARY KEY,
+                 report_id INTEGER NOT NULL REFERENCES test_reports(id) ON DELETE CASCADE
+             );
+             INSERT INTO test_reports VALUES (1, 1000), (2, 5000);
+             INSERT INTO report_samples (report_id) VALUES (1), (1), (2);",
+        )
+        .unwrap();
+
+        let removed = delete_reports_before(&conn, 2000).unwrap();
+        assert_eq!(removed, 1);
+        let kept: i64 = conn
+            .query_row("SELECT id FROM test_reports", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, 2, "未到期的报告必须保留");
+        let samples: i64 = conn
+            .query_row("SELECT COUNT(*) FROM report_samples", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(samples, 1, "过期报告的采样必须级联删除");
     }
 
     #[test]

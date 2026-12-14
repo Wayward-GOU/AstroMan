@@ -227,6 +227,7 @@ def build_components(config: Config):
             token_expires_at=config.admin_token_expires_at,
             totp_secret=config.admin_totp_secret,
             session_ttl_sec=config.admin_session_ttl_sec,
+            session_idle_sec=config.admin_session_idle_sec,
         )
     return store, server
 

@@ -94,6 +94,12 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+# 历史数据保留窗口（天）：relay 定时分批清理，避免 jobs / invites / audit 无限增长
+JOB_RETENTION_DAYS = 30
+INVITE_RETENTION_DAYS = 7
+AUDIT_RETENTION_DAYS = 90
+
+
 class Store:
     """relay 的唯一持久化入口；内部用 RLock 保护 sqlite3 连接。"""
 
@@ -103,18 +109,32 @@ class Store:
         self.data_dir = data_dir
         os.makedirs(data_dir, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(os.path.join(data_dir, "relay.db"), check_same_thread=False)
+        db_path = os.path.join(data_dir, "relay.db")
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
+        # 写事务遇到 WAL 检查点或面板读连接时等待而不是立刻抛 database is locked
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
+        # 面板审计检索用独立只读连接：LIKE 全表扫描绝不能持有写锁，
+        # 否则事件循环上的心跳 / 审计写入会被长时间阻塞（WAL 下读写互不阻塞）
+        self._read_lock = threading.RLock()
+        self._read_conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._read_conn.row_factory = sqlite3.Row
+        self._read_conn.execute("PRAGMA busy_timeout=5000")
 
     def close(self) -> None:
         """关闭连接。"""
         with self._lock:
             try:
                 self._conn.close()
+            except sqlite3.ProgrammingError:
+                pass
+        with self._read_lock:
+            try:
+                self._read_conn.close()
             except sqlite3.ProgrammingError:
                 pass
 
@@ -770,11 +790,59 @@ class Store:
             )
             args.extend([like] * 5)
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        with self._lock:
-            rows = self._conn.execute(
+        # 用只读连接：关键字 LIKE 会扫全表，不能占住写路径的 RLock
+        with self._read_lock:
+            rows = self._read_conn.execute(
                 "SELECT * FROM audit%s ORDER BY id DESC LIMIT ?" % where,
                 tuple(args) + (limit + 1,),
             ).fetchall()
         items = [self._audit_row(row) for row in rows[:limit]]
         next_before = items[-1]["id"] if len(rows) > limit and items else None
         return items, next_before
+
+    def purge_expired(
+        self,
+        jobs_before_ms: Optional[int] = None,
+        invites_before_ms: Optional[int] = None,
+        audit_before_ms: Optional[int] = None,
+        limit: int = 500,
+    ) -> Dict[str, int]:
+        """分批清理过期历史行，返回本次删除数量。
+
+        - jobs：只删已 closed 且创建时间早于阈值的任务（open 任务交给 TTL 流程）；
+        - invites：只删已结束（非 pending）且创建时间早于阈值的邀请；
+        - audit：删 at 早于阈值的审计。哈希链只保证保留窗口内连续，
+          窗口前最早一条的 prev_hash 指向已删除行，校验应从当前最早一条起算。
+
+        每类单次最多删 ``limit`` 行，避免长事务把事件循环上的写入卡住。
+        """
+        removed = {"jobs": 0, "invites": 0, "audit": 0}  # type: Dict[str, int]
+        limit = max(1, int(limit))
+        with self._lock:
+            if jobs_before_ms is not None:
+                cursor = self._conn.execute(
+                    "DELETE FROM jobs WHERE job_id IN ("
+                    " SELECT job_id FROM jobs WHERE status = 'closed' AND created_at < ?"
+                    " ORDER BY created_at LIMIT ?)",
+                    (int(jobs_before_ms), limit),
+                )
+                removed["jobs"] = max(0, cursor.rowcount)
+            if invites_before_ms is not None:
+                cursor = self._conn.execute(
+                    "DELETE FROM invites WHERE invite_id IN ("
+                    " SELECT invite_id FROM invites"
+                    " WHERE status != 'pending' AND created_at < ?"
+                    " ORDER BY created_at LIMIT ?)",
+                    (int(invites_before_ms), limit),
+                )
+                removed["invites"] = max(0, cursor.rowcount)
+            if audit_before_ms is not None:
+                cursor = self._conn.execute(
+                    "DELETE FROM audit WHERE id IN ("
+                    " SELECT id FROM audit WHERE at < ? ORDER BY id LIMIT ?)",
+                    (int(audit_before_ms), limit),
+                )
+                removed["audit"] = max(0, cursor.rowcount)
+            if any(removed.values()):
+                self._conn.commit()
+        return removed

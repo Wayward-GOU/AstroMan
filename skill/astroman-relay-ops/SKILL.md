@@ -5,7 +5,7 @@ description: AstroMan 公网 relay 的部署与运维：Linux 一键安装到 /a
 
 # relay 部署与运维
 
-relay 是独立 Python 服务（只用标准库），提供控制面 443、隧道 8443、运维面板 9443。桌面端「分布式压测 → 公网设备池 / 公网接入」连它。
+relay 是独立 Python 服务（只用标准库），提供控制面（默认 443）、隧道（默认 8443）、运维面板（默认 9443），三个端口都可在安装时自定义。桌面端「分布式压测 → 公网设备池 / 公网接入」连它。
 
 ## 目录与运行用户（唯一口径）
 
@@ -16,11 +16,11 @@ relay 是独立 Python 服务（只用标准库），提供控制面 443、隧�
 | 备份目录 | `/app/astroman/backup` |
 | systemd 单元 | `/etc/systemd/system/astroman-relay.service` |
 | 运行用户 | **不新建用户**：`ASTROMAN_RELAY_USER` → `SUDO_USER` → 当前用户；直接 root 登录则为 root |
-| 443 绑定 | 单元内 `AmbientCapabilities=CAP_NET_BIND_SERVICE`，进程本身不升 root |
+| 低于 1024 的端口绑定 | 单元内 `AmbientCapabilities=CAP_NET_BIND_SERVICE`，进程本身不升 root；改用高位端口后可删掉该能力 |
 
 - 单元由安装脚本 `sed` 渲染：先替换 `/app/astroman/data`，再替换 `/app/astroman`，最后替换 `User=` / `Group=` 两行。**模板里必须保留这三类默认值**，否则自定义 `--dir` / `--data-dir` / 用户会失效。
 - 加固：`ProtectSystem=strict` + `ReadWritePaths=/app/astroman/data` + `NoNewPrivileges`；`PYTHONDONTWRITEBYTECODE=1`（安装目录只读，不能写 `__pycache__`）。
-- 防火墙默认**不改**：只有显式 `--open-firewall` 才放行 443/8443；9443 只给管理网。
+- 防火墙默认**不改**：只有显式 `--open-firewall` 才放行控制面与隧道面端口（默认 443/8443）；面板默认只给管理网。
 - 历史文档里若出现 `/opt/astroman-relay`、`/var/lib/astroman-relay` 或 `astroman` 用户，只可能是「历史排障记录」，现行部署不再使用。
 
 ## 部署
@@ -34,7 +34,20 @@ curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bo
 sudo bash deploy/install-relay.sh --domain relay.example.com
 ```
 
-常用参数：`--dir`、`--data-dir`（默认 `<安装目录>/data`）、`--domain`、`--force`、`--open-firewall`、`--panel-public`、`--no-join`、`--no-start`；换运行用户用 `sudo env ASTROMAN_RELAY_USER=<已有用户> bash deploy/install-relay.sh ...`。
+常用参数：`--dir`、`--data-dir`（默认 `<安装目录>/data`）、`--domain`、`--control-port`、`--tunnel-port`、`--admin-port`、`--force`、`--open-firewall`、`--panel-public`、`--no-join`、`--no-start`；换运行用户用 `sudo env ASTROMAN_RELAY_USER=<已有用户> bash deploy/install-relay.sh ...`。
+
+443/8443 被 nginx 等占用时不要让 relay 去抢端口，直接换一段专用端口；加入串会带端口，客户端不用改：
+
+```bash
+sudo bash deploy/install-relay.sh --domain relay.example.com \
+  --control-port 18443 --tunnel-port 18444 --admin-port 19443 --open-firewall
+```
+
+CentOS 7 / 8、conda、pyenv 等系统 `python3` 不是 3.9+ 时，用 `PYTHON_BIN` 指定解释器；安装脚本会把实际路径写进 systemd 单元和 `/app/astroman/.python`，后续 `relay-ctl` 自动沿用：
+
+```bash
+sudo env PYTHON_BIN=/usr/local/bin/python3 bash deploy/install-relay.sh --domain relay.example.com
+```
 
 安装脚本做的四件事：准备目录并归属运行用户 → 复制 `relay/` → `python3 -m relay --init` 生成 `relay.json` / 自签证书 / `org.key` → 渲染并启动 systemd，最后打印交付块（含 1 张 24 小时加入串）。
 
@@ -110,7 +123,10 @@ bash deploy/relay-ctl.sh status|logs|backup|restore <包> --yes|upgrade|uninstal
 | 面板打不开 | 默认只监听 `127.0.0.1` | SSH 隧道；容器内用 `--panel-public` |
 | 本机加入串连不上 | OrbStack 的加入串是 `127.0.0.1` | 只能本机测试；跨机需用公网 IP/域名重签 |
 | 客户端证书不受信任 | 自签证书 | 浏览器继续访问；客户端填 SHA-256 指纹 |
-| `ExecStartPre` 失败 | 配置/证书不对 | `python3 -m relay --check --config /app/astroman/relay.json` 看具体项 |
+| `ExecStartPre` 失败 | 配置/证书不对 | `sudo relay-ctl check`（按 `.python` 的解释器执行）看具体项 |
+| 服务启动即 exit 1，journal 报 `Address already in use` | 443/8443 被 nginx、面板类软件占用 | 停掉占用进程，或安装时用 `--control-port/--tunnel-port` 换端口 |
+| 安装提示需要 Python 3.9+（CentOS 7 自带 3.6） | 系统 `python3` 太旧 | 先装 3.9+，再用 `PYTHON_BIN=/usr/local/bin/python3` 重装 |
+| 加入串端口与实际监听不一致 | 旧版本 `publicUrl` / 隧道端口写死 | 升级到含端口修复的版本；临时手改 `relay.json` 的 `publicUrl` 并用 `handoff --tunnel-port` |
 
 ## 部署相关变更流程（必须同步）
 

@@ -39,6 +39,28 @@ class InitTest(unittest.TestCase):
             fingerprint = Config.load(config_path).certificate_fingerprint()
             self.assertEqual(fingerprint.count(":"), 31)
 
+    def test_init_public_url_follows_control_port(self):
+        if not shutil.which("openssl"):
+            self.skipTest("系统未安装 openssl")
+        with tempfile.TemporaryDirectory() as temporary:
+            args = argparse.Namespace(
+                dir=temporary,
+                data_dir=os.path.join(temporary, "data"),
+                domain="relay.test",
+                force=True,
+                listen_control="0.0.0.0:18443",
+                listen_tunnel="0.0.0.0:18444",
+                listen_admin="127.0.0.1:19443",
+            )
+            self.assertEqual(init.run(args), 0)
+            with open(os.path.join(temporary, "relay.json"), encoding="utf-8") as handle:
+                payload = json.load(handle)
+            # 自定义控制面端口后，对外地址不能仍是 443
+            self.assertEqual(payload["publicUrl"], "relay.test:18443")
+            self.assertEqual(payload["listen"]["control"], "0.0.0.0:18443")
+            self.assertEqual(payload["listen"]["tunnel"], "0.0.0.0:18444")
+            self.assertEqual(payload["listen"]["admin"], "127.0.0.1:19443")
+
     def test_init_is_idempotent_without_force(self):
         if not shutil.which("openssl"):
             self.skipTest("系统未安装 openssl")

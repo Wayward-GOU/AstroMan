@@ -14,8 +14,8 @@
 #   3) 数据目录 /app/astroman/data 归属运行用户，权限 0700。
 
 [Unit]
-Description=AstroMan Relay (公网会合服务：控制面 443 / 隧道 8443 / 面板 9443)
-Documentation=https://github.com/astroman/relay
+Description=AstroMan Relay (公网会合服务：控制面 / 隧道面 / 运维面板)
+Documentation=https://github.com/Wayward-GOU/AstroMan
 After=network-online.target
 Wants=network-online.target
 
@@ -31,6 +31,7 @@ Environment=PYTHONUNBUFFERED=1
 
 # 启动前自检：只校验配置与证书，不监听端口。
 # 若所用版本尚未实现 --check，可注释掉本行并在变更前手工执行自检。
+# 解释器路径由 install-relay.sh 按 PYTHON_BIN 替换；手工安装时按实际路径修改。
 ExecStartPre=/usr/bin/python3 -m relay --check --config /app/astroman/relay.json
 ExecStart=/usr/bin/python3 -m relay --config /app/astroman/relay.json
 
@@ -40,7 +41,7 @@ RestartSec=3
 # 网络与连接上限：按 100 agent + 160 隧道规模预留
 LimitNOFILE=65535
 
-# 非 root 绑定 443 所需的唯一能力
+# 非 root 绑定 1024 以下端口所需的能力；控制面改用高位端口时可删除这两行
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 

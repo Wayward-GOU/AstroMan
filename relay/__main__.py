@@ -95,7 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--url", default=None, help="--issue-join 的对外地址（host:port）")
     parser.add_argument(
-        "--tunnel-port", type=int, default=8443, dest="tunnel_port", help="--issue-join 的隧道端口"
+        "--tunnel-port",
+        type=int,
+        default=None,
+        dest="tunnel_port",
+        help="--issue-join 的隧道端口（默认读取 relay.json 的 listen.tunnel）",
     )
     parser.add_argument("--org-key", default=None, dest="org_key", help="--issue-join 使用的组织密钥文本")
     parser.add_argument(

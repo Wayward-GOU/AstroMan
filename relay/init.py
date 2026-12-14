@@ -10,14 +10,24 @@
 import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
-from .config import Config, Limits
+from .config import Config, Limits, parse_addr
+
+
+def _listen_port(addr: Any, default: int) -> int:
+    """从 ``host:port`` 取端口；解析失败时用默认值，仅供初始化提示使用。"""
+    try:
+        return parse_addr(str(addr))[1]
+    except (TypeError, ValueError):
+        return default
 
 
 def _default_relay_id() -> str:
@@ -41,37 +51,74 @@ def _generate_certificate(cert_path: str, key_path: str, domain: str, days: int 
 
     有效期默认 365 天：自签证书同时作为客户端信任锚，长期证书会放大私钥泄露影响；
     到期前按部署文档轮换证书并重新分发指纹。
+
+    用临时配置文件写扩展项，而不是 ``-addext``：CentOS 7 自带的 OpenSSL 1.0.2
+    不支持 ``-addext``，但支持 ``-config`` + ``-extensions``。
     """
     openssl = shutil.which("openssl")
     if not openssl:
-        raise RuntimeError("未找到 openssl，请先安装（Debian/Ubuntu: apt install openssl）")
+        raise RuntimeError("未找到 openssl，请先安装（Debian/Ubuntu: apt install openssl；CentOS: yum install openssl）")
+    if not re.match(r"^[A-Za-z0-9._:-]+$", domain):
+        raise RuntimeError("证书域名/IP 含非法字符：%s" % domain)
     os.makedirs(os.path.dirname(cert_path) or ".", exist_ok=True)
     os.makedirs(os.path.dirname(key_path) or ".", exist_ok=True)
-    command = [
-        openssl,
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        str(days),
-        "-keyout",
-        key_path,
-        "-out",
-        cert_path,
-        "-subj",
-        "/CN=" + domain,
-        "-addext",
-        "subjectAltName=" + _subject_alt_name(domain),
-        "-addext",
-        "keyUsage=critical,digitalSignature,keyEncipherment",
-        "-addext",
-        "extendedKeyUsage=serverAuth",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-    ]
-    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    san = _subject_alt_name(domain)
+    if san.startswith("IP:"):
+        alt_names = "IP.1 = %s" % domain
+    else:
+        alt_names = "DNS.1 = %s" % domain
+    config_text = (
+        "[req]\n"
+        "prompt = no\n"
+        "distinguished_name = dn\n"
+        "x509_extensions = v3_req\n"
+        "\n"
+        "[dn]\n"
+        "CN = %s\n"
+        "\n"
+        "[v3_req]\n"
+        "subjectAltName = @alt_names\n"
+        "keyUsage = critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage = serverAuth\n"
+        "basicConstraints = critical,CA:TRUE\n"
+        "\n"
+        "[alt_names]\n"
+        "%s\n" % (domain, alt_names)
+    )
+    config_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", prefix="astroman-openssl-", suffix=".cnf", delete=False
+        ) as handle:
+            handle.write(config_text)
+            config_path = handle.name
+        command = [
+            openssl,
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            str(days),
+            "-keyout",
+            key_path,
+            "-out",
+            cert_path,
+            "-subj",
+            "/CN=" + domain,
+            "-config",
+            config_path,
+            "-extensions",
+            "v3_req",
+        ]
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    finally:
+        if config_path:
+            try:
+                os.unlink(config_path)
+            except OSError:
+                pass
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", "replace").strip()
         raise RuntimeError("生成自签证书失败：%s" % message)
@@ -97,6 +144,9 @@ def run(args: Any) -> int:
     cert_path = os.path.join(install_dir, "relay.crt")
     key_path = os.path.join(install_dir, "relay.key")
     domain = (args.domain or "relay.local").strip() or "relay.local"
+    control_port = _listen_port(getattr(args, "listen_control", ""), 443)
+    tunnel_port = _listen_port(getattr(args, "listen_tunnel", ""), 8443)
+    admin_port = _listen_port(getattr(args, "listen_admin", ""), 9443)
 
     os.makedirs(install_dir, exist_ok=True)
     os.makedirs(data_dir, exist_ok=True)
@@ -128,8 +178,8 @@ def run(args: Any) -> int:
             },
             "adminToken": secrets.token_urlsafe(32),
             "dataDir": data_dir,
-            # 对外地址：一条命令部署后直接用于生成加入串；后续可在配置里改
-            "publicUrl": "%s:443" % domain,
+            # 对外地址跟随控制面端口生成，自定义端口时加入串不会仍指向 443
+            "publicUrl": "%s:%d" % (domain, control_port),
             "limits": Limits().to_dict(),
         }
         _write_json(config_path, payload)
@@ -158,7 +208,7 @@ def run(args: Any) -> int:
     print("  组织密钥：%s" % org_key_note)
     print("")
     print("下一步：")
-    print("  1. 开放 443/tcp、8443/tcp；9443 只从管理网访问")
+    print("  1. 开放 %d/tcp、%d/tcp；%d 只从管理网访问" % (control_port, tunnel_port, admin_port))
     print("  2. 启动：systemctl enable --now astroman-relay")
     print("  3. 执行 `relay-ctl info` 查看面板地址、令牌与加入串")
     return 0

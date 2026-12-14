@@ -4,7 +4,8 @@
 
 ## 0. 硬约束
 
-- Python **3.9+**，只用标准库，不引入任何第三方包。
+- Python **3.9+**，只用标准库，不引入任何第三方包。非 Debian 系统可用 `PYTHON_BIN` 指定解释器，安装脚本会把实际路径写入 systemd 单元与 `.python`。
+- 端口不得写死：控制面、隧道面、面板分别由 `--control-port` / `--tunnel-port` / `--admin-port` 生成；`publicUrl` 跟随控制面端口，`handoff` 未显式指定隧道端口时读取 `listen.tunnel`。
 - 全异步：`asyncio`；禁止在事件循环里做阻塞 IO（SQLite 写入除外，量小且短）。
 - 代码注释使用中文；命名使用英文。
 - 所有消息为 UTF-8 JSON，一行一条（NDJSON），行尾 `\n`。

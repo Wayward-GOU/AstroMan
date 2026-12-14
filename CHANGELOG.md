@@ -4,7 +4,7 @@
 
 | 版本 | 日期 | 发布说明 |
 |---|---|---|
-| 2.0.1 | 2026-12-13 | [v2.0.1 发布说明](docs/release-v2.0.1.md) |
+| 2.0.1 | 2026-12-14 | [v2.0.1 发布说明](docs/release-v2.0.1.md) |
 | 2.0.0 | 2026-12-11 | [v2.0.0 发布说明](docs/release-v2.0.0.md) |
 | 1.1.9 | 2026-12-11 | [v1.1.9 发布说明](docs/release-v1.1.9.md) |
 | 1.1.8 | 2026-12-10 | [v1.1.8 发布说明](docs/release-v1.1.8.md) |
@@ -19,11 +19,21 @@
 
 > 1.1.1 / 1.1.0 / 1.0.7 未单独出发布说明，变更见对应小节。
 
-## 2.0.1 — 2026-12-13
+## 2.0.1 — 2026-12-14
 
 发布说明：[v2.0.1 发布说明](docs/release-v2.0.1.md)
 
-本版不改变压测协议与运行方式，重点是两件事：把公网 relay 运维面板补到企业可用（Prometheus 指标、审计服务端检索、票据批量撤销与 CSV、在线主控来源、磁盘告警、面板会话 + TOTP 二次因子），以及给分布式压测补上节点身份与追溯（从节点上报系统 / 版本 / 内网 IP / 设备指纹，节点详情抽屉与报告导出同口径，数据库升到 v27）。同时修正面板异步动作失效、注册表并发读取、样式令牌与 CI 门禁。
+本版不改变压测协议与运行方式，重点是三件事：把公网 relay 运维面板补到企业可用（Prometheus 指标、审计服务端检索、票据批量撤销与 CSV、在线主控来源、磁盘告警、面板会话 + TOTP 二次因子），给分布式压测补上节点身份与追溯（从节点上报系统 / 版本 / 内网 IP / 设备指纹，节点详情抽屉与报告导出同口径，数据库升到 v27），以及让 relay 部署适配自定义端口与 CentOS 7（三端口可配、`relay-ctl` 读实际端口、`PYTHON_BIN` 与 OpenSSL 1.0.2 兼容）。同时修正面板异步动作失效、注册表并发读取、样式令牌与 CI 门禁。
+
+### relay 部署：自定义端口与 CentOS 兼容
+
+- 安装脚本新增 `--control-port` / `--tunnel-port` / `--admin-port`，初始化生成的 `publicUrl` 跟随控制面端口；`handoff` / `join` 未显式指定时读取 `relay.json` 的 `listen.tunnel`，避免自定义端口后加入串仍指向 443/8443。
+- `relay-ctl status` 改为从 `relay.json` 读取控制面、隧道面、面板端口做监听检查与健康检查，不再写死 `443/8443/9443`；`relay-ctl` 支持 `--dir` 自定义安装目录（解析软链与脚本目录，不再固定 `/app/astroman`）。
+- 安装器支持 `PYTHON_BIN` 指定 3.9+ 解释器，并把实际路径写入 systemd 单元与 `.python`；修复 CentOS 7 / conda / pyenv 环境因 `/usr/bin/python3` 版本过低导致的启动失败；修正单元 `Documentation` 地址。
+- 证书生成改用临时 OpenSSL 配置写扩展项，兼容 CentOS 7 自带的 OpenSSL 1.0.2（不再依赖 `-addext`）。
+- README 的方式 A 改为「本地下载 → 上传压缩包 → 服务器解压安装」，明确没有域名时直接用公网 IP；补充 CentOS 7 的 Python / systemd 限制与自定义端口示例。
+- relay 离线包纳入部署、运维、联网、安全、协议五篇文档，服务器无外网也能查操作说明。
+- 部署文档补充端口规划、自定义端口安装与防火墙示例；运维手册、联网指导、安全基线与 relay skill 同步。
 
 ### 分布式压测节点身份与追溯
 
@@ -53,6 +63,12 @@
 - 面板登录改为短期会话 + 可选二次因子：`POST /api/session` 用 `adminToken`（启用 `adminTotpSecret` 时还需 6 位 TOTP 动态码）换取默认 12 小时的会话令牌（`adminSessionTtlHours` 可调，只存内存与 SHA-256，relay 重启即失效），`POST /api/logout` 注销；面板顶栏显示会话剩余时间，401 区分 `session_expired` / `session_required` / `token_expired` 并自动回到登录页。
 - 新增 TOTP 实现 `relay/totp.py`（RFC 6238，±1 个 30 秒窗口、同一步动态码防重放）与 `python3 -m relay --gen-2fa` / `relay-ctl 2fa` 生成密钥与 otpauth 链接；启用后 `/api/*` 只接受会话令牌，长期令牌仅保留 `/metrics` 抓取用途。
 - `adminTokenExpiresAt` 支持长期令牌绝对过期；`relay-ctl info` 显示令牌有效期与二次因子状态，`handoff` 标注是否启用 2FA。
+
+### 验证
+
+- relay 单测 190 项通过，新增用例覆盖初始化 `publicUrl` 跟随控制面端口、`handoff/join` 默认隧道端口读取配置。
+- `python3 -m compileall relay tools`、`bash -n deploy/*.sh`、`git diff --check` 与文档相对链接检查全部通过。
+- 冒烟：自定义端口（18443 / 18444 / 19443）初始化、`relay-ctl` 软链后端口识别与健康检查符合预期；证书 SAN 在 OpenSSL 1.0.2 写法下 IP / DNS 均正确。
 
 ## 2.0.0 — 2026-12-11
 

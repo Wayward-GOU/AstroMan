@@ -217,6 +217,8 @@ class Store:
             "memGb": row["mem_gb"],
             "budget": row["budget"],
             "status": row["status"],
+            "ephemeral": bool(row["ephemeral"]),
+            "ephemeralJob": row["ephemeral_job"],
             "createdAt": row["created_at"],
             "lastSeen": row["last_seen"],
         }
@@ -577,6 +579,27 @@ class Store:
             self._conn.execute("DELETE FROM job_codes WHERE job_id = ?", (job_id,))
             self._conn.commit()
         return device_ids
+
+    def delete_ephemeral_device(self, org_id: str, device_id: str, job_id: str) -> None:
+        """回滚任务码认领时创建的临时设备（只删本任务签发的临时设备）。"""
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM devices WHERE org_id = ? AND device_id = ?"
+                " AND ephemeral = 1 AND ephemeral_job = ?",
+                (org_id, device_id, job_id),
+            )
+            self._conn.commit()
+
+    def restore_job_code(self, code_hash: bytes) -> None:
+        """隧道签发失败时回滚一次任务码消耗，避免用户被迫重新生成任务码。"""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE job_codes SET used_count = CASE"
+                " WHEN used_count > 0 THEN used_count - 1 ELSE 0 END"
+                " WHERE code_hash = ?",
+                (bytes(code_hash),),
+            )
+            self._conn.commit()
 
     def get_device(self, org_id: str, device_id: str) -> Optional[dict]:
         with self._lock:

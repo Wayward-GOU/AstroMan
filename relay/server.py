@@ -1110,9 +1110,17 @@ class RelayServer:
         if len(device_id) > 128:
             raise protocol.ProtocolError(protocol.CODE_PROTOCOL, "deviceId 不能超过 128 个字符")
         existing = self.store.get_device(org_id, device_id)
-        if existing is not None and existing["status"] != "active":
-            self._auth_failed(conn)
-            raise protocol.ProtocolError(protocol.CODE_AUTH, "设备已被吊销或停用")
+        if existing is not None:
+            if existing["status"] != "active":
+                self._auth_failed(conn)
+                raise protocol.ProtocolError(protocol.CODE_AUTH, "设备已被吊销或停用")
+            # 任务码只能认领本任务的临时设备：禁止覆盖已有正式设备，
+            # 否则原设备令牌会被替换，任务结束时还可能被当成临时设备清理。
+            if not existing.get("ephemeral") or existing.get("ephemeralJob") != record["jobId"]:
+                raise protocol.ProtocolError(protocol.CODE_AUTH, "设备号已被占用，请使用新的设备号")
+            # 同一临时设备仍在线时不需要重新认领，避免把正在跑任务的连接顶掉
+            if self.registry.get(org_id, device_id) is not None:
+                raise protocol.ProtocolError(protocol.CODE_AUTH, "设备当前在线，无需重新认领")
         online = self.registry.count_org(org_id)
         if online >= self.config.limits.max_online_agents_per_org:
             raise protocol.ProtocolError(
@@ -1127,62 +1135,75 @@ class RelayServer:
         labels = device.get("labels")
         if not isinstance(labels, list):
             labels = []
-        self.store.upsert_device(
-            org_id=org_id,
-            device_id=device_id,
-            token_hash=token_hash(token),
-            name=_text(device.get("name"), device_id)[:128],
-            labels=[_text(item)[:32] for item in labels][:32],
-            os_name=_text(device.get("os"))[:64],
-            arch=_text(device.get("arch"))[:32],
-            cores=_int(device.get("cores")),
-            mem_gb=_float(device.get("memGb")),
-            budget=_int(device.get("budget")),
-            runtime=_text(device.get("runtime"), "headless")[:16],
-            trust_level=_text(device.get("trustLevel"), "owned")[:16],
-            hardware_id=_text(device.get("hardwareId"))[:128],
-            node_no=_text(device.get("nodeNo"))[:32],
-            ephemeral=1,
-            ephemeral_job=record["jobId"],
-        )
-        conn.role = "agent"
-        self._bind_device(conn, org_id, device_id)
-        device_conn = self.registry.get(org_id, device_id)
-        if device_conn is not None:
-            device_conn.version = _text(device.get("version"))[:64]
-            caps = device.get("caps")
-            if isinstance(caps, list):
-                device_conn.caps = [_text(item)[:32] for item in caps]
-        self._write_audit(
-            "device.enrolled",
-            org_id=org_id,
-            device_id=device_id,
-            job_id=record["jobId"],
-            detail={"peer": conn.peer, "ephemeral": True, "taskCode": True},
-        )
-        self._write_audit(
-            "job.code.claimed",
-            org_id=org_id,
-            device_id=device_id,
-            job_id=record["jobId"],
-            detail={"usedCount": consumed.get("usedCount")},
-        )
-        # 先通知主控授权设备，再签发隧道：主控按 inviteAccepted 把设备加入 relay 白名单
-        await self._notify_masters(
-            org_id,
-            {
-                "type": "master.events",
-                "event": "inviteAccepted",
-                "jobId": record["jobId"],
-                "deviceId": device_id,
-                "inviteId": "task-code",
-                "claimed": True,
-                "ts": now_ms(),
-            },
-        )
-        issued = await self._issue_tunnel(org_id, record["jobId"], device_id, push_master_ticket=True)
-        if issued is None:
-            raise protocol.ProtocolError(protocol.CODE_INTERNAL, "隧道服务不可用", retryable=True)
+        try:
+            self.store.upsert_device(
+                org_id=org_id,
+                device_id=device_id,
+                token_hash=token_hash(token),
+                name=_text(device.get("name"), device_id)[:128],
+                labels=[_text(item)[:32] for item in labels][:32],
+                os_name=_text(device.get("os"))[:64],
+                arch=_text(device.get("arch"))[:32],
+                cores=_int(device.get("cores")),
+                mem_gb=_float(device.get("memGb")),
+                budget=_int(device.get("budget")),
+                runtime=_text(device.get("runtime"), "headless")[:16],
+                trust_level=_text(device.get("trustLevel"), "owned")[:16],
+                hardware_id=_text(device.get("hardwareId"))[:128],
+                node_no=_text(device.get("nodeNo"))[:32],
+                ephemeral=1,
+                ephemeral_job=record["jobId"],
+            )
+            conn.role = "agent"
+            self._bind_device(conn, org_id, device_id)
+            device_conn = self.registry.get(org_id, device_id)
+            if device_conn is not None:
+                device_conn.version = _text(device.get("version"))[:64]
+                caps = device.get("caps")
+                if isinstance(caps, list):
+                    device_conn.caps = [_text(item)[:32] for item in caps]
+            self._write_audit(
+                "device.enrolled",
+                org_id=org_id,
+                device_id=device_id,
+                job_id=record["jobId"],
+                detail={"peer": conn.peer, "ephemeral": True, "taskCode": True},
+            )
+            self._write_audit(
+                "job.code.claimed",
+                org_id=org_id,
+                device_id=device_id,
+                job_id=record["jobId"],
+                detail={"usedCount": consumed.get("usedCount")},
+            )
+            # 先通知主控授权设备，再签发隧道：主控按 inviteAccepted 把设备加入 relay 白名单
+            await self._notify_masters(
+                org_id,
+                {
+                    "type": "master.events",
+                    "event": "inviteAccepted",
+                    "jobId": record["jobId"],
+                    "deviceId": device_id,
+                    "inviteId": "task-code",
+                    "claimed": True,
+                    "ts": now_ms(),
+                },
+            )
+            issued = await self._issue_tunnel(
+                org_id, record["jobId"], device_id, push_master_ticket=True
+            )
+            if issued is None:
+                raise protocol.ProtocolError(protocol.CODE_INTERNAL, "隧道服务不可用", retryable=True)
+        except Exception:
+            # 登记 / 隧道失败：回滚任务码和临时设备，避免“码被烧掉、设备留在库里”
+            self.store.delete_ephemeral_device(org_id, device_id, record["jobId"])
+            self.store.restore_job_code(code_hash)
+            if self.registry.get(org_id, device_id) is not None:
+                self.registry.unregister(conn.conn_id)
+            conn.role = None
+            conn.org_id = None
+            conn.device_id = None
+            raise
         return protocol.ok(
             message.get("reqId"),
             "agent.claimed",

@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 pub mod audit;
 pub mod client;
 pub mod discovery;
+pub(crate) mod done_trim;
 pub mod env_bundle;
 pub mod history;
 pub mod host;
@@ -83,7 +84,13 @@ fn primary_lan_ip() -> Option<IpAddr> {
 pub fn is_private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                // 双栈环境里 relay 回环 / 局域网地址常以 IPv4-mapped 形式出现
+                || v6.to_ipv4_mapped().is_some_and(|v4| {
+                    v4.is_private() || v4.is_loopback() || v4.is_link_local()
+                })
+        }
     }
 }
 
@@ -171,7 +178,12 @@ mod tests {
         assert!(is_private("172.16.3.4".parse().unwrap()));
         assert!(is_private("127.0.0.1".parse().unwrap()));
         assert!(is_private("169.254.1.2".parse().unwrap()));
+        assert!(is_private("::1".parse().unwrap()));
+        // 双栈下 relay / 局域网地址常以 IPv4-mapped 形式出现
+        assert!(is_private("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(is_private("::ffff:192.168.1.10".parse().unwrap()));
         assert!(!is_private("8.8.8.8".parse().unwrap()));
+        assert!(!is_private("::ffff:8.8.8.8".parse().unwrap()));
         assert!(!is_private("2001:4860:4860::8888".parse().unwrap()));
     }
 

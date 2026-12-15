@@ -434,7 +434,7 @@ const compatBlocked = computed(
   () => hasCustomColumnBinding.value && legacySlaves.value.length > 0,
 )
 
-const poolSliceLimit = computed(() => session.value?.poolSliceLimitBytes || 64 * 1024 * 1024)
+const poolSliceLimit = computed(() => session.value?.poolSliceLimitBytes || 16 * 1024 * 1024)
 
 const poolEstimate = computed(() => session.value?.poolEstimate ?? null)
 
@@ -1363,7 +1363,7 @@ function peakLineTitle(node: ClusterNodeInfo): string {
   const rows: string[] = []
   if (node.peakQps > 0) rows.push(`QPS 峰值 ${fmtInt(node.peakQps)}（当前 ${fmtInt(node.qps)}）`)
   if (node.peakConcurrent > 0) {
-    rows.push(`并发峰值 ${fmtInt(node.peakConcurrent)}（当前 ${fmtInt(node.concurrent)}）`)
+    rows.push(`并发峰值 ${fmtInt(node.peakConcurrent)}（分配 ${fmtInt(node.concurrent)}）`)
   }
   const pair = (label: string, peak: number | null | undefined, now: string) => {
     if (peak == null) return
@@ -1507,7 +1507,7 @@ function compatTitle(node: ClusterNodeInfo): string {
   const lacks: string[] = []
   if (!node.poolColumns) lacks.push('数据池自定义列 / 自动注入')
   if (!node.envBundle) lacks.push('加密环境变量下发（将只读本机同名环境）')
-  if (!node.poolCrypto) lacks.push('池数据加密下发（Token / 账号将明文传输）')
+  if (!node.poolCrypto) lacks.push('池数据加密下发（该节点无法接收池数据，需升级）')
   return lacks.length ? `旧版节点：不支持${lacks.join('、')}` : '支持数据池自定义列、加密环境变量与加密池数据'
 }
 
@@ -2979,6 +2979,13 @@ onBeforeUnmount(() => {
                   >
                     池切片 {{ fmtMb(record.poolSliceBytes) }} / {{ fmtMb(poolSliceLimit) }}
                   </span>
+                  <span
+                    v-if="(record.poolChunksTotal || 0) > 0"
+                    class="nc-chip"
+                    :class="{ over: (record.poolChunksSent || 0) < (record.poolChunksTotal || 0) }"
+                  >
+                    池数据 {{ record.poolChunksSent || 0 }}/{{ record.poolChunksTotal }} 块
+                  </span>
                 </div>
 
                 <div v-if="record.error" class="node-error">{{ record.error }}</div>
@@ -3094,6 +3101,13 @@ onBeforeUnmount(() => {
                     :class="{ over: record.poolSliceBytes >= poolSliceLimit * 0.8 }"
                   >
                     池切片 {{ fmtMb(record.poolSliceBytes) }} / {{ fmtMb(poolSliceLimit) }}
+                  </div>
+                  <div
+                    v-if="(record.poolChunksTotal || 0) > 0"
+                    class="mono pool-slice"
+                    :class="{ over: (record.poolChunksSent || 0) < (record.poolChunksTotal || 0) }"
+                  >
+                    池数据 {{ record.poolChunksSent || 0 }}/{{ record.poolChunksTotal }} 块
                   </div>
                 </template>
                 <template v-else-if="column.key === 'health'">
@@ -3369,6 +3383,16 @@ onBeforeUnmount(() => {
                       <span class="slave-plan-name">{{ item.name || item.url }}</span>
                       <span class="mono slave-plan-url">{{ item.url }}</span>
                     </div>
+                  </div>
+                  <div
+                    v-if="(slave.poolChunksTotal || 0) > 0"
+                    class="notice"
+                    :class="(slave.poolChunksReceived || 0) < (slave.poolChunksTotal || 0) ? 'warn' : ''"
+                  >
+                    <span class="nt">池数据</span>
+                    <span>
+                      已接收 {{ slave.poolChunksReceived || 0 }} / {{ slave.poolChunksTotal }} 块
+                    </span>
                   </div>
                   <div v-if="slave.missingVars.length" class="notice warn">
                     <span class="nt">变量</span>

@@ -31,7 +31,7 @@ fn pool_slice_size_limit_rejects_oversized() {
     let message = ensure_pool_slice_bytes(MAX_POOL_SLICE_BYTES + 1, "从机A").unwrap_err();
     assert!(message.starts_with(astroman_proto::pool::E_POOL_SLICE_TOO_LARGE));
     assert!(message.contains("从机A"));
-    assert!(message.contains("64 MB"));
+    assert!(message.contains("16 MB"));
     assert!(message.contains("缩小池条目或增加节点"));
 }
 
@@ -543,6 +543,77 @@ fn nodes_settled_requires_master_done() {
     assert!(nodes_settled(&state));
 }
 
+/// 构造任意角色 / 状态的节点，用于状态机判定测试
+fn node_with_status(name: &str, role: &str, status: &str) -> NodeState {
+    let mut node = NodeState::master(name.to_string(), String::new(), 1, None, 0);
+    node.role = role.to_string();
+    node.status = status.to_string();
+    node
+}
+
+#[test]
+fn setup_ready_ignores_lost_and_rejected_slaves() {
+    let mut state = SessionState {
+        status: "preparing".to_string(),
+        start_at_ms: None,
+        report_id: None,
+        incomplete: false,
+        message: None,
+        pair_code: None,
+        nodes: vec![
+            node_with_status("master", "master", "ready"),
+            node_with_status("slave-a", "slave", "ready"),
+            node_with_status("slave-b", "slave", "lost"),
+            node_with_status("slave-c", "slave", "rejected"),
+        ],
+        next_node: 4,
+        join_requests: HashMap::new(),
+        pair_failures: HashMap::new(),
+        pair_fail_total: 0,
+        master_participates: true,
+        auto_stage: String::new(),
+        auto_deadline_ms: None,
+        auto_signature: String::new(),
+    };
+    // 配对阶段掉线 / 被拒的节点不会收到 Prepare，不能阻塞就绪判定
+    assert!(setup_ready(&state));
+
+    // 仍有参与者未就绪时不能置为 ready
+    state.nodes[1].status = "preparing".to_string();
+    assert!(!setup_ready(&state));
+
+    // 没有可用参与者时也不能置为 ready
+    state.nodes[1].status = "lost".to_string();
+    assert!(!setup_ready(&state));
+}
+
+#[test]
+fn health_accounts_for_decimated_sample_step() {
+    let mut node = NodeState::master("m".to_string(), String::new(), 1, None, 0);
+    node.status = "running".to_string();
+    // 3 小时任务按 2s 降频：应收到约 5400 条，而不是 10800 条
+    node.received_samples = 5_400;
+    node.sample_step_sec = 2;
+    node.first_sample_ms = Some(0);
+    // 降频后 3s 没有新采样属于正常区间，不能报「没有新采样」
+    node.last_sample_ms = Some(10_797_000);
+    let health = node.health(Some(0), 10_800_000);
+    assert_eq!(health.expected, 5_400);
+    assert_eq!(health.state, "ok");
+}
+
+#[test]
+fn only_allocated_nodes_participate_in_report() {
+    // 配对阶段掉线 / 被拒：没有分配并发与数据，不进报告
+    let lost_before_prepare = node_with_status("lost-before", "slave", "lost");
+    assert!(!lost_before_prepare.participates());
+
+    // 已分配到并发后失联：仍属于参与者，报告要标记不完整
+    let mut lost_after_allocate = node_with_status("lost-after", "slave", "lost");
+    lost_after_allocate.vu_count = 100;
+    assert!(lost_after_allocate.participates());
+}
+
 #[test]
 fn master_only_scheduling_settles_without_master_done() {
     let mut state = SessionState {
@@ -843,4 +914,33 @@ fn var_node_state_only_marks_reported_missing_names() {
     node.missing_vars = vec!["OTHER".to_string()];
     let state = super::var_node_state(&node, &["TOKEN".to_string()]);
     assert_eq!(state.state, "unknown");
+}
+
+#[test]
+fn try_send_drops_instead_of_queueing_forever() {
+    let (tx, rx) = mpsc::channel::<ClusterMessage>(1);
+    assert!(try_send(
+        &tx,
+        ClusterMessage::Ping(PingPayload {
+            at_ms: 1,
+            stats: None,
+        })
+    ));
+    // 队列已满：必须立刻返回 false，既不能阻塞也不能继续堆积
+    assert!(!try_send(
+        &tx,
+        ClusterMessage::Ping(PingPayload {
+            at_ms: 2,
+            stats: None,
+        })
+    ));
+    // 连接关闭后同样返回 false
+    drop(rx);
+    assert!(!try_send(
+        &tx,
+        ClusterMessage::Ping(PingPayload {
+            at_ms: 3,
+            stats: None,
+        })
+    ));
 }

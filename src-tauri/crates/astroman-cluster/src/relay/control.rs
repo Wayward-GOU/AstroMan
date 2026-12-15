@@ -922,15 +922,30 @@ fn handle_event(inner: &Arc<Mutex<Inner>>, value: &Value) {
             {
                 // relay 侧任务被关闭/过期时同步移除本地映射
                 if let Some(job_id) = value.get("jobId").and_then(Value::as_str) {
-                    let (status, app) = {
+                    let (status, app, closed) = {
                         let mut state = inner.lock();
-                        state.relay_jobs.remove(job_id);
+                        let closed = state.relay_jobs.remove(job_id);
                         let mut jobs: Vec<RelayJobInfo> =
                             state.relay_jobs.values().cloned().collect();
                         jobs.sort_by_key(|item| item.created_at);
                         state.status.jobs = jobs;
-                        (state.status.clone(), state.app.clone())
+                        (state.status.clone(), state.app.clone(), closed)
                     };
+                    // relay 侧关闭/过期后，本地主控必须退出 relay 模式并恢复原自动接受开关，
+                    // 否则新加入的局域网节点会被当成公网节点，断线还会享受 relay 宽限。
+                    if let Some(info) = closed {
+                        if let Some(app) = app.as_ref() {
+                            if let Some(app_state) = app.try_state() {
+                                let _ = app_state.master().set_auto_accept(
+                                    info.local_job_id,
+                                    info.previous_auto_accept,
+                                );
+                                let _ =
+                                    app_state.master().clear_relay_invited(info.local_job_id);
+                                let _ = app_state.master().detach_relay(info.local_job_id);
+                            }
+                        }
+                    }
                     if let Some(app) = app {
                         app.emit_relay_event(
                             EVENT_RELAY,

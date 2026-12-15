@@ -11,8 +11,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// 协议版本：主从版本不一致时从节点拒绝加入，避免字段缺省导致误算
-pub const PROTOCOL_VERSION: u32 = 3;
+/// 协议版本：主从版本不一致时从节点拒绝加入，避免字段缺省导致误算。
+///
+/// v4：prepare 的池数据改为分块下发（`PrepareChunk`），旧的单帧大包不再接受。
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// 单个从节点随 done 回传的错误明细上限：错误类型分布仍是全量，
 /// 这里只限制用于报告「错误明细」的样例数量，避免 done 消息过大。
@@ -108,11 +110,44 @@ pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const DONE_PAYLOAD_BUDGET_BYTES: usize = MAX_MESSAGE_BYTES / 8 * 7;
 /// done 超预算时保留的错误样例条数；错误类型分布仍是全量
 pub const DONE_KEEP_ERROR_SAMPLES: usize = 20;
-/// 单节点池切片上限（12.5）：超出直接拒绝并提示缩小池条目或增加节点
-pub const MAX_POOL_SLICE_BYTES: usize = 64 * 1024 * 1024;
-/// 从节点接收 Prepare 的上限：池切片上限 + base64 加密膨胀 + 配置/环境变量的常规余量
-pub const MAX_PREPARE_BYTES: usize =
+/// 高频轻量帧（采样 / 心跳 / 时钟 / 回执）的单帧预算
+///
+/// `MAX_MESSAGE_BYTES` 是给 `done` 这种终态大包留的上限；采样与心跳正常只有几 KB，
+/// 即使上万接口的计划也远低于本值。若同样按 8MB 放行，异常节点每秒都能推来
+/// 接近上限的报文，对端要为此解析与缓存。
+pub const MAX_LIGHT_MESSAGE_BYTES: usize = 512 * 1024;
+
+/// 从消息原文窥探 `type` 标签
+///
+/// serde 的外部标签固定写在对象最前面，因此第一次出现就是真实类型；
+/// 读不到时返回 None（调用方按轻量帧处理）。
+pub fn peek_message_type(text: &str) -> Option<&str> {
+    const KEY: &str = "\"type\":\"";
+    let start = text.find(KEY)? + KEY.len();
+    let rest = &text[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+/// 单帧是否在预算内：`heavy` 中列出的类型允许超过轻量上限（但仍受单消息上限约束）
+///
+/// 需要在 JSON 解析前调用，避免异常节点用超大采样反复占用解析与内存。
+pub fn frame_within_budget(text: &str, heavy: &[&str]) -> bool {
+    text.len() <= MAX_LIGHT_MESSAGE_BYTES
+        || peek_message_type(text).is_some_and(|kind| heavy.contains(&kind))
+}
+/// 单节点池切片上限：超出直接拒绝并提示缩小池条目或增加节点
+///
+/// v4 起池数据分块下发，因此这个值只约束主节点的切片与加密内存，
+/// 不再决定从节点的单帧上限（从节点侧按 `MAX_PREPARE_TOTAL_BYTES` 校验总量）。
+pub const MAX_POOL_SLICE_BYTES: usize = 16 * 1024 * 1024;
+/// 池数据分块的单块大小：必须明显小于轻量帧预算（`MAX_LIGHT_MESSAGE_BYTES`）
+pub const PREPARE_CHUNK_BYTES: usize = 256 * 1024;
+/// 从节点重组池数据的总量上限：切片上限 + base64 膨胀 + 余量
+pub const MAX_PREPARE_TOTAL_BYTES: usize =
     MAX_POOL_SLICE_BYTES + MAX_POOL_SLICE_BYTES / 3 + MAX_MESSAGE_BYTES;
+/// 池数据分块的数据流名
+pub const PREPARE_CHUNK_BLOB: &str = "pool";
 /// 单任务最多从节点数：公网闲置资源整合场景放宽到 64，仍避免主节点被大量连接拖垮
 pub const MAX_NODES: usize = 64;
 /// 已完成集群快照保留上限：最多保留最近 20 个任务
@@ -172,6 +207,8 @@ pub enum ClusterMessage {
     TimeProbe(TimeProbePayload),
     TimeAck(TimeAckPayload),
     Prepare(PreparePayload),
+    /// prepare 的大块数据（池切片）：prepare 只发元信息，数据按块跟随
+    PrepareChunk(PrepareChunkPayload),
     PrepareAck(PrepareAckPayload),
     /// 从节点请求主节点单飞刷新一条 token（8.10.5）
     PoolRefreshRequest(PoolRefreshRequestPayload),
@@ -435,23 +472,45 @@ pub struct PreparePayload {
     /// 主节点加密下发的环境变量包（含主节点独有变量与 secret 明文）
     #[serde(default)]
     pub env_bundle: Option<EnvBundle>,
-    /// 主节点加密下发的池切片：新节点支持时使用，`pool_slices` 同时为空
+    /// 主节点加密下发的池切片元信息（nonce / digest / 块数）
+    ///
+    /// 密文本体按 `pool_chunks` 拆到 `PrepareChunk` 里，从节点拼接后回填再解密；
+    /// 这里始终为空或元信息，不存在明文池数据通道。
     #[serde(default)]
     pub pool_bundle: Option<EnvBundle>,
+    /// 池数据的分块数量：0 表示本次没有池数据
+    #[serde(default)]
+    pub pool_chunks: u32,
     /// 本节点负责的全局 VU 起始编号（池按 VU 固定身份时使用）
     #[serde(default)]
     pub vu_start: u32,
     /// 本节点负责的 VU 数量
     #[serde(default)]
     pub vu_count: u32,
-    /// 参数/Token 池分片（主节点切片，保证不跨机重复）
-    #[serde(default)]
-    pub pool_slices: Vec<PoolSlice>,
 }
 
 /// 变量策略缺省值：主节点优先
 fn default_var_policy() -> String {
     "master_wins".to_string()
+}
+
+/// prepare 附带的大块数据分片
+///
+/// 只有池数据（密文 base64）会分块：它随池条目线性增长，是单帧超大的唯一来源。
+/// `blob` 预留了多数据流的名字，当前固定为 `pool`；`seq` 从 0 连续递增，
+/// 从节点据此拒绝乱序 / 丢块 / 重复块。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareChunkPayload {
+    pub job_id: i64,
+    /// 数据流标识：当前为 `pool`
+    pub blob: String,
+    /// 块序号，从 0 开始
+    pub seq: u32,
+    /// 是否为最后一块
+    pub last: bool,
+    /// 本块内容（base64 密文的片段）
+    pub data: String,
 }
 
 /// 链路类型缺省值：局域网
@@ -667,6 +726,10 @@ pub struct SamplePayload {
     pub error_types: Vec<crate::models::ErrorTypeCount>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// 从节点最终结果：合并报告的唯一输入
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -723,6 +786,9 @@ pub struct DonePayload {
     /// 本节点按接口的累计统计；旧节点为空，主节点据此标记接口汇总不完整
     #[serde(default)]
     pub interface_stats: Vec<crate::models::InterfaceStat>,
+    /// 接口统计是否完整：主控裁剪后置 false；旧节点缺省 true，由空数组逻辑兜底
+    #[serde(default = "default_true")]
+    pub interface_stats_complete: bool,
     /// 本节点错误明细样例（最多 MAX_ERROR_SAMPLES_PER_NODE 条）；旧节点为空
     #[serde(default)]
     pub error_samples: Vec<crate::models::ReportError>,
@@ -900,6 +966,12 @@ pub struct ClusterNodeInfo {
     /// 本次下发给该节点的池切片序列化字节数（prepare 后才有）
     #[serde(default)]
     pub pool_slice_bytes: Option<u64>,
+    /// 池数据分块：已投递块数（prepare 阶段才有意义）
+    #[serde(default)]
+    pub pool_chunks_sent: u32,
+    /// 池数据分块：本次准备的总块数，0 表示没有分块数据
+    #[serde(default)]
+    pub pool_chunks_total: u32,
     /// 调度时间线：进入配对、准备、开跑、结束、失联等关键节点事件
     #[serde(default)]
     pub events: Vec<NodeEvent>,
@@ -1130,6 +1202,12 @@ pub struct ClusterSlaveSnapshot {
     pub joined_at: Option<i64>,
     /// 从节点引擎累计计数（心跳回传）
     pub engine_stats: Option<EngineStats>,
+    /// 准备阶段池数据分块：已接收块数（按 250ms 节流推送）
+    #[serde(default)]
+    pub pool_chunks_received: u32,
+    /// 准备阶段池数据分块：总块数，0 表示本次没有分块数据
+    #[serde(default)]
+    pub pool_chunks_total: u32,
 }
 
 /// 写入报告 config_json.cluster 的元数据
@@ -1326,6 +1404,67 @@ mod tests {
     }
 
     #[test]
+    fn light_frame_budget_only_allows_listed_heavy_types() {        let ping = serde_json::to_string(&ClusterMessage::Ping(PingPayload {
+            at_ms: 1,
+            stats: None,
+        }))
+        .unwrap();
+        assert!(frame_within_budget(&ping, &["done"]));
+        assert_eq!(peek_message_type(&ping), Some("ping"));
+
+        // 超限的采样：即便 type 标签在最前面也要拒绝
+        let sample = format!(
+            "{{\"type\":\"sample\",\"pad\":\"{}\"}}",
+            "x".repeat(MAX_LIGHT_MESSAGE_BYTES)
+        );
+        assert!(!frame_within_budget(&sample, &["done"]));
+        // done / prepare 这类终态或配置大包允许超过轻量上限
+        let done = format!(
+            "{{\"type\":\"done\",\"pad\":\"{}\"}}",
+            "x".repeat(MAX_LIGHT_MESSAGE_BYTES)
+        );
+        assert!(frame_within_budget(&done, &["done"]));
+        // 读不到类型标签时按轻量帧处理，不能因为「没有 type」就放行大包
+        let unknown = "x".repeat(MAX_LIGHT_MESSAGE_BYTES + 1);
+        assert_eq!(peek_message_type(&unknown), None);
+        assert!(!frame_within_budget(&unknown, &["done"]));
+    }
+
+    #[test]
+    fn prepare_chunk_roundtrip_stays_within_light_budget() {
+        // 单块必须明显小于轻量帧预算，否则分块就失去意义
+        const { assert!(PREPARE_CHUNK_BYTES + 4 * 1024 < MAX_LIGHT_MESSAGE_BYTES) };
+        let message = ClusterMessage::PrepareChunk(PrepareChunkPayload {
+            job_id: 9,
+            blob: PREPARE_CHUNK_BLOB.to_string(),
+            seq: 2,
+            last: true,
+            data: "AAAA".to_string(),
+        });
+        let text = serde_json::to_string(&message).unwrap();
+        assert!(text.contains("\"type\":\"prepareChunk\""), "{text}");
+        assert!(text.contains("\"jobId\":9"), "{text}");
+        match serde_json::from_str::<ClusterMessage>(&text).unwrap() {
+            ClusterMessage::PrepareChunk(payload) => {
+                assert_eq!(payload.seq, 2);
+                assert!(payload.last);
+                assert_eq!(payload.data, "AAAA");
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+        // 超过单块大小的数据不能借 prepareChunk 之名绕过轻量预算
+        let over = serde_json::to_string(&ClusterMessage::PrepareChunk(PrepareChunkPayload {
+            job_id: 9,
+            blob: PREPARE_CHUNK_BLOB.to_string(),
+            seq: 0,
+            last: false,
+            data: "x".repeat(MAX_LIGHT_MESSAGE_BYTES),
+        }))
+        .unwrap();
+        assert!(!frame_within_budget(&over, &["prepare"]));
+    }
+
+    #[test]
     fn hello_without_facts_keeps_old_nodes_compatible() {
         // 旧节点 Hello 不带 facts / nodeFacts，新主节点必须能正常解析并显示「未上报」
         let text =
@@ -1418,6 +1557,7 @@ mod tests {
             url_stats: Vec::new(),
             url_stats_complete: true,
             interface_stats: Vec::new(),
+            interface_stats_complete: true,
             error_samples: vec![crate::models::ReportError {
                 elapsed_sec: 1,
                 error_type: "CONNECT".into(),

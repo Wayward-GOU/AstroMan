@@ -5,7 +5,7 @@
 //! - 监听 TCP 17803 接收主节点邀请，校验来源为私网、主节点在已发现的在线设备中、
 //!   同一 IP 5 分钟最多 3 次邀请、同一时间仅保留 1 条待处理邀请；
 //! - 默认自动接受（`policy.autoAccept=true`）；配置关闭后改为人工确认；
-//! - 接受后以 `joinMode=invite` + 邀请令牌直连主控，协议 v3 完全复用。
+//! - 接受后以 `joinMode=invite` + 邀请令牌直连主控，集群协议完全复用。
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};

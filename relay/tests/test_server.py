@@ -4,6 +4,7 @@ TLS 关闭、全部监听在 127.0.0.1:0，隧道与面板使用测试替身。
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -1008,6 +1009,50 @@ class RelayServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(overview["orgs"], 1)
         self.assertEqual(len(self.server.orgs()), 1)
         self.assertGreaterEqual(len(self.server.audit(10)), 1)
+
+
+    async def test_task_code_claim_rejects_owned_device_and_rolls_back(self):
+        """任务码不能覆盖已有设备；隧道失败必须回滚任务码与临时设备。"""
+        master = await self.connect("master")
+        await self.register_org(master)
+        ticket = await self.create_ticket(master)
+        agent = await self.connect("agent")
+        await self.enroll_device(agent, ticket, "dev-owned")
+        job_id = (
+            await master.request({"type": "job.create", "reqId": "job-code-1", "summary": {}})
+        )["jobId"]
+        created = await master.request(
+            {"type": "job.code.create", "reqId": "code-1", "jobId": job_id, "maxUses": 1}
+        )
+        code = created["code"]
+        code_hash = hashlib.sha256(code.encode("utf-8")).digest()
+
+        claimant = await self.connect("agent")
+        rejected = await claimant.request(
+            {
+                "type": "agent.claimJob",
+                "reqId": "claim-owned",
+                "code": code,
+                "device": {"deviceId": "dev-owned", "name": "hijack"},
+            }
+        )
+        self.assertEqual(rejected["type"], "error", rejected)
+        self.assertIn("设备号已被占用", rejected.get("message", ""))
+        self.assertEqual(self.store.find_job_code(code_hash)["usedCount"], 0)
+
+        # 模拟隧道配额打满：认领失败后任务码与临时设备都要回滚
+        self.config.limits.max_tunnels = 0
+        failed = await claimant.request(
+            {
+                "type": "agent.claimJob",
+                "reqId": "claim-fail",
+                "code": code,
+                "device": {"deviceId": "dev-temp", "name": "temp"},
+            }
+        )
+        self.assertEqual(failed["type"], "error", failed)
+        self.assertIsNone(self.store.get_device(self.org_id, "dev-temp"))
+        self.assertEqual(self.store.find_job_code(code_hash)["usedCount"], 0)
 
 
 class ConfigTest(unittest.TestCase):

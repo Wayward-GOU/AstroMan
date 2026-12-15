@@ -9,6 +9,7 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -48,6 +49,19 @@ fn shared_key(secret: &StaticSecret, peer: &[u8; 32]) -> [u8; 32] {
 pub fn digest_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 带密钥的摘要（HMAC-SHA256）：用于报告中的环境指纹。
+/// 裸 SHA-256 会让低熵 secret 可被离线字典攻击，这里用仅在内存中的会话密钥。
+pub fn keyed_digest_hex(key: &[u8], bytes: &[u8]) -> String {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
+        .expect("HMAC 支持任意 key 长度");
+    mac.update(bytes);
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// 加密环境变量包；返回 (nonce, payload, digest)

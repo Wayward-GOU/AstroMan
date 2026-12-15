@@ -621,6 +621,7 @@ pub async fn cluster_relay_disconnect(state: State<'_, AppState>) -> Result<Rela
             .cluster
             .set_auto_accept(job.local_job_id, job.previous_auto_accept);
         let _ = state.cluster.clear_relay_invited(job.local_job_id);
+        let _ = state.cluster.detach_relay(job.local_job_id);
     }
     Ok(state.cluster_relay.disconnect().await)
 }
@@ -786,10 +787,26 @@ pub async fn cluster_relay_job_invite(
     // 先把待邀请设备登记到主控会话：relay 隧道回到主控时只有 127.0.0.1，
     // 必须按设备号放行，不能等邀请结果回来再登记（自动接受可能先到）
     state.cluster.add_relay_invited(local_job_id, &device_ids)?;
-    let outcomes = state
+    let outcomes = match state
         .cluster_relay
         .job_invite(&job_id, device_ids.clone())
-        .await?;
+        .await
+    {
+        Ok(outcomes) => outcomes,
+        Err(error) => {
+            let _ = state.cluster.remove_relay_invited(local_job_id, &device_ids);
+            return Err(error);
+        }
+    };
+    // 未送达 / 被拒绝的设备不能继续保留加入授权
+    let failed: Vec<String> = outcomes
+        .iter()
+        .filter(|item| item.status != "pending")
+        .map(|item| item.device_id.clone())
+        .collect();
+    if !failed.is_empty() {
+        let _ = state.cluster.remove_relay_invited(local_job_id, &failed);
+    }
     cluster_audit(
         &state,
         Some(local_job_id),
@@ -884,6 +901,7 @@ pub async fn cluster_relay_job_close(
             .cluster
             .set_auto_accept(info.local_job_id, info.previous_auto_accept);
         let _ = state.cluster.clear_relay_invited(info.local_job_id);
+        let _ = state.cluster.detach_relay(info.local_job_id);
         cluster_audit(
             &state,
             Some(info.local_job_id),

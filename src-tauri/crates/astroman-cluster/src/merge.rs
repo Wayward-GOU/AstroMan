@@ -324,6 +324,10 @@ pub(crate) fn merge(request: MergeRequest) -> MergedReport {
             if done.total > 0 && done.interface_stats.is_empty() {
                 interface_stats_complete = false;
             }
+            // 节点侧或主控侧裁剪过接口统计时，报告必须标记不完整
+            if !done.interface_stats_complete {
+                interface_stats_complete = false;
+            }
             cpu_peak = cpu_peak.max(done.cpu_peak);
             mem_peak = mem_peak.max(done.mem_peak_mb);
             stopped |= done.stopped;
@@ -1030,6 +1034,7 @@ pub(crate) fn done_from_outcome(outcome: &EngineOutcome) -> DonePayload {
         url_stats: outcome.url_stats.clone(),
         url_stats_complete: outcome.url_stats_complete,
         interface_stats: outcome.interface_stats.clone(),
+        interface_stats_complete: true,
         error_samples: errors,
         errors_omitted,
     }
@@ -1384,6 +1389,7 @@ mod tests {
             url_stats: Vec::new(),
             url_stats_complete: false,
             interface_stats: Vec::new(),
+            interface_stats_complete: true,
             error_samples: Vec::new(),
             errors_omitted: 0,
         }
@@ -1602,6 +1608,21 @@ mod tests {
         // 旧节点 done 没有 interfaceStats：必须标记不完整
         let old = done(10, vec![(10, 10)]);
         let merged = merge(request(vec![node("old", vec![], Some(old))]));
+        let config: serde_json::Value = serde_json::from_str(&merged.config_snapshot).unwrap();
+        assert_eq!(config["metrics"]["interfaceStatsComplete"], false);
+
+        // 节点侧或主控侧裁剪过接口统计：报告必须跟随标记不完整
+        let mut trimmed = done(10, vec![(10, 10)]);
+        trimmed.interface_stats = vec![astroman_proto::models::InterfaceStat {
+            index: 0,
+            requests: 10,
+            success_count: 10,
+            error_count: 0,
+            sum_ms: 200.0,
+            max_ms: 40.0,
+        }];
+        trimmed.interface_stats_complete = false;
+        let merged = merge(request(vec![node("trimmed", vec![], Some(trimmed))]));
         let config: serde_json::Value = serde_json::from_str(&merged.config_snapshot).unwrap();
         assert_eq!(config["metrics"]["interfaceStatsComplete"], false);
     }
@@ -2130,6 +2151,39 @@ mod tests {
         assert_eq!(config["targetRpsScope"], "per_node");
         assert_eq!(config["targetRpsNodes"], 3);
         assert_eq!(config["targetRpsTotal"], 15_000.0);
+    }
+
+    #[test]
+    fn merge_uses_allocated_concurrency_for_cluster_target() {
+        // 分配并发 100，但最后一秒在途并发可能只有 0/8：
+        // 集群目标必须按分配并发计算，不能被采样里的在途并发影响。
+        let mut first = node(
+            "slave-a",
+            vec![sample(1, 50.0, 10, vec![(10, 10)])],
+            Some(done(100, vec![(10, 100)])),
+        );
+        first.concurrent = 100;
+        first.samples[0].concurrent = 0;
+        let mut second = node(
+            "slave-b",
+            vec![sample(1, 50.0, 10, vec![(10, 10)])],
+            Some(done(100, vec![(10, 100)])),
+        );
+        second.concurrent = 100;
+        second.samples[0].concurrent = 8;
+        let mut input = request(vec![first, second]);
+        input.node_target_rps = 5_000.0;
+        let merged = merge(input);
+        assert_eq!(merged.report.target_rps, 10_000.0);
+        assert_eq!(
+            merged
+                .meta
+                .nodes
+                .iter()
+                .map(|node| node.concurrent)
+                .collect::<Vec<_>>(),
+            vec![100, 100]
+        );
     }
 }
 

@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::host::{ClusterApp, ClusterState};
+use super::protocol;
 use super::protocol::take_error_samples;
 use super::protocol::{
     AbortPayload, ClusterMessage, ClusterSlaveSnapshot, DonePayload, EngineStats, EnvBundle,
@@ -28,8 +29,11 @@ use super::protocol::{
     HostSample, NodeFacts, PingPayload, PongPayload, PoolRefreshRequestPayload,
     PoolRefreshResultPayload, PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload,
     SlaveRequestInfo, StartPayload, TimeAckPayload, TimeProbePayload, DEFAULT_PORT,
-    DONE_KEEP_ERROR_SAMPLES, DONE_PAYLOAD_BUDGET_BYTES, ENV_BUNDLE_VERSION, HEARTBEAT_MISSES,
-    HEARTBEAT_SEC, MAX_PREPARE_BYTES, PROTOCOL_VERSION,
+    ENV_BUNDLE_VERSION, HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_LIGHT_MESSAGE_BYTES,
+    MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
+};
+use super::protocol::{
+    PrepareChunkPayload, MAX_PREPARE_TOTAL_BYTES, PREPARE_CHUNK_BLOB,
 };
 use super::server::local_node_name;
 use astroman_engine::config::StressJobDraft;
@@ -51,6 +55,8 @@ const RESUME_WINDOW: Duration = Duration::from_secs(20);
 const RESUME_RETRY: Duration = Duration::from_millis(800);
 /// 断线期间本地采样缓冲上限（约 15 分钟，1 秒 1 条）
 const SAMPLE_BUS_CAP: usize = 900;
+/// 准备进度推送间隔：上百个分块不能逐块推事件，按 250ms 合并
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
 
 /// 从节点 WebSocket 读半部：初始连接与重连连接类型一致
 type WsRead = futures_util::stream::SplitStream<
@@ -199,6 +205,10 @@ struct SlaveState {
     joined_at: Option<i64>,
     /// 最近一次回传主节点的引擎累计计数
     engine_stats: Option<EngineStats>,
+    /// 准备阶段池数据分块：已接收块数
+    pool_chunks_received: u32,
+    /// 准备阶段池数据分块：总块数，0 表示本次没有分块数据
+    pool_chunks_total: u32,
     /// 历史记录主键与本机库：状态变化时同步写 cluster_slave_history
     history_id: Option<i64>,
     history_pool: Option<DbPool>,
@@ -262,6 +272,8 @@ impl SlaveState {
             missing_vars: Vec::new(),
             joined_at: None,
             engine_stats: None,
+            pool_chunks_received: 0,
+            pool_chunks_total: 0,
             history_id: None,
             history_pool: None,
             history_status: String::new(),
@@ -340,6 +352,8 @@ impl SlaveState {
             missing_vars: self.missing_vars.clone(),
             joined_at: self.joined_at,
             engine_stats: self.engine_stats.clone(),
+            pool_chunks_received: self.pool_chunks_received,
+            pool_chunks_total: self.pool_chunks_total,
         }
     }
 }
@@ -362,7 +376,8 @@ type RefreshWaiter = tokio::sync::oneshot::Sender<Result<(String, i64, Option<St
 ///
 /// 主节点按条目单飞，节点的 401/过期刷新因此不会互相踢掉 `refreshToken`。
 struct WsPoolRefreshRelay {
-    tx: mpsc::Sender<ClusterMessage>,
+    /// 可替换的发送通道：公网任务重连后必须切到新连接，否则刷新请求会发往旧连接
+    tx: Mutex<Option<mpsc::Sender<ClusterMessage>>>,
     pending: Mutex<HashMap<String, RefreshWaiter>>,
     secret: x25519_dalek::StaticSecret,
     master_public: [u8; 32],
@@ -376,12 +391,17 @@ impl WsPoolRefreshRelay {
         master_public: [u8; 32],
     ) -> Self {
         Self {
-            tx,
+            tx: Mutex::new(Some(tx)),
             pending: Mutex::new(HashMap::new()),
             secret,
             master_public,
             counter: AtomicU64::new(0),
         }
+    }
+
+    /// 重连成功后切换发送通道，避免刷新请求继续发往已关闭的旧连接
+    fn rebind(&self, tx: mpsc::Sender<ClusterMessage>) {
+        *self.tx.lock() = Some(tx);
     }
 
     /// 主节点回传结果：解密后派发给等待的 VU
@@ -475,7 +495,12 @@ impl PoolRefreshRelay for WsPoolRefreshRelay {
                 item_id,
                 item_index,
             });
-            if self.tx.try_send(request).is_err() {
+            let tx = self.tx.lock().clone();
+            let Some(tx) = tx else {
+                self.pending.lock().remove(&request_id);
+                return Err("与主节点的连接已断开".to_string());
+            };
+            if tx.try_send(request).is_err() {
                 self.pending.lock().remove(&request_id);
                 return Err("与主节点的连接已断开".to_string());
             }
@@ -674,6 +699,77 @@ fn prepare_failure(error: impl Into<String>) -> PrepareFailure {
     }
 }
 
+/* ---------- prepare 分块重组 ---------- */
+
+/// 正在接收的池数据分块
+struct PoolReassembly {
+    /// prepare 元信息：收齐后回填密文即为完整 payload
+    payload: PreparePayload,
+    /// 元信息声明的块数
+    expected: u32,
+    /// 下一块应有的序号
+    next: u32,
+    /// 已收到的密文片段
+    data: String,
+}
+
+/// 一块池数据的处理结果
+enum ChunkOutcome {
+    /// 还没收齐
+    Pending,
+    /// 已收齐：回填密文后的完整 prepare
+    Ready(Box<PreparePayload>),
+    /// 协议违规：调用方应断开连接
+    Invalid(String),
+}
+
+/// 追加一块池数据
+///
+/// 只接受「序号连续、任务一致、总量受上限约束」的块：
+/// 断线重连不会重放分块（resume 不走 prepare），因此任何乱序都说明对端异常。
+fn append_prepare_chunk(
+    slot: &mut Option<PoolReassembly>,
+    chunk: PrepareChunkPayload,
+) -> ChunkOutcome {
+    let Some(state) = slot.as_mut() else {
+        return ChunkOutcome::Invalid("收到未预期的池数据分块".to_string());
+    };
+    if chunk.blob != PREPARE_CHUNK_BLOB {
+        return ChunkOutcome::Invalid(format!("未知的池数据流：{}", chunk.blob));
+    }
+    if chunk.job_id != state.payload.job_id {
+        return ChunkOutcome::Invalid("池数据分块不属于当前任务".to_string());
+    }
+    if chunk.seq != state.next {
+        return ChunkOutcome::Invalid(format!(
+            "池数据分块乱序：期望序号 {}，收到 {}",
+            state.next, chunk.seq
+        ));
+    }
+    if state.data.len().saturating_add(chunk.data.len()) > MAX_PREPARE_TOTAL_BYTES {
+        return ChunkOutcome::Invalid("池数据超过允许的总量".to_string());
+    }
+    state.data.push_str(&chunk.data);
+    state.next += 1;
+    if !chunk.last {
+        return ChunkOutcome::Pending;
+    }
+    let Some(mut done) = slot.take() else {
+        return ChunkOutcome::Invalid("池数据分块状态丢失".to_string());
+    };
+    if done.next != done.expected {
+        return ChunkOutcome::Invalid(format!(
+            "池数据分块不完整：应有 {} 块，实际收到 {} 块",
+            done.expected, done.next
+        ));
+    }
+    if let Some(bundle) = done.payload.pool_bundle.as_mut() {
+        bundle.payload = std::mem::take(&mut done.data);
+    }
+    done.payload.pool_chunks = 0;
+    ChunkOutcome::Ready(Box::new(done.payload))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_slave(
     app: Arc<dyn ClusterApp>,
@@ -695,8 +791,9 @@ async fn run_slave(
         guard.history_pool = Some(pool.clone());
     }
     let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(MAX_PREPARE_BYTES);
-    config.max_frame_size = Some(MAX_PREPARE_BYTES);
+    // 池数据已分块下发，prepare 本身只剩配置与元信息；单帧按协议总上限预留即可
+    config.max_message_size = Some(MAX_MESSAGE_BYTES);
+    config.max_frame_size = Some(MAX_MESSAGE_BYTES);
     let ws = match tokio::time::timeout(
         CONNECT_TIMEOUT,
         tokio_tungstenite::connect_async_with_config(master.ws_url.as_str(), Some(config), false),
@@ -811,6 +908,12 @@ async fn run_slave(
     let mut local_job: Option<u64> = None;
     let mut watch: Option<Arc<AtomicBool>> = None;
     let mut greeted = false;
+    // prepare 只允许下发一次：重复下发会让从节点重复准备并放大内存占用
+    let mut prepare_seen = false;
+    // 池数据分块重组状态：收齐最后一块前不进入准备流程
+    let mut reassembly: Option<PoolReassembly> = None;
+    // 进度推送的节流时刻：初始置为「已过期」，第一块就推一次
+    let mut last_progress_at = Instant::now() - PROGRESS_EMIT_INTERVAL;
     let mut last_rx = Instant::now();
     // 公网任务的重连令牌：HelloAck 下发，断线重连时原样带回
     let mut resume_token = String::new();
@@ -895,12 +998,71 @@ async fn run_slave(
                         break;
                     }
                 };
+                // 池数据已分块下发，prepare 只剩配置与元信息，但仍允许到协议总上限
+                // （接口极多的计划配置本身可能有数 MB）；其余超大帧属于协议违规，
+                // 直接断开，避免伪造的主节点用大帧反复顶高从节点内存
+                if !protocol::frame_within_budget(&text, &["prepare"]) {
+                    abort.store(true, Ordering::SeqCst);
+                    set_status(
+                        &state,
+                        "lost",
+                        Some(format!(
+                            "主节点下发超限帧（{} 字节，上限 {}），已断开",
+                            text.len(),
+                            protocol::MAX_LIGHT_MESSAGE_BYTES
+                        )),
+                    );
+                    break;
+                }
+                if protocol::peek_message_type(&text) == Some("prepare") {
+                    if prepare_seen {
+                        abort.store(true, Ordering::SeqCst);
+                        set_status(
+                            &state,
+                            "lost",
+                            Some("主节点重复下发了 prepare，已断开".to_string()),
+                        );
+                        break;
+                    }
+                    prepare_seen = true;
+                }
                 let message: ClusterMessage = match serde_json::from_str(&text) {
                     Ok(message) => message,
                     Err(error) => {
                         log::warn!("集群从节点收到无法解析的消息：{error}");
                         continue;
                     }
+                };
+                // 池数据分块：收齐后拼回一条完整的 prepare，再走原来的准备流程
+                let message = match message {
+                    ClusterMessage::PrepareChunk(chunk) => {
+                        match append_prepare_chunk(&mut reassembly, chunk) {
+                            ChunkOutcome::Pending => {
+                                // 进度按 250ms 节流：上百块不能逐块推事件
+                                if last_progress_at.elapsed() >= PROGRESS_EMIT_INTERVAL {
+                                    last_progress_at = Instant::now();
+                                    if let Some(slot) = reassembly.as_ref() {
+                                        let received = slot.next;
+                                        state.lock().pool_chunks_received = received;
+                                        emit_state(app.as_ref(), &state);
+                                    }
+                                }
+                                continue;
+                            }
+                            ChunkOutcome::Ready(payload) => {
+                                let mut guard = state.lock();
+                                guard.pool_chunks_received = guard.pool_chunks_total;
+                                drop(guard);
+                                ClusterMessage::Prepare(*payload)
+                            }
+                            ChunkOutcome::Invalid(reason) => {
+                                abort.store(true, Ordering::SeqCst);
+                                set_status(&state, "lost", Some(reason));
+                                break;
+                            }
+                        }
+                    }
+                    other => other,
                 };
                 match message {
                     ClusterMessage::HelloAck(HelloAckPayload {
@@ -977,6 +1139,40 @@ async fn run_slave(
                             t1: now_ms(),
                         }));
                     }
+                    // 池数据分块：先只登记元信息，收齐后由上面的重组逻辑重新投递为 Prepare
+                    ClusterMessage::Prepare(payload) if payload.pool_chunks > 0 => {
+                        if reassembly.is_some() {
+                            abort.store(true, Ordering::SeqCst);
+                            set_status(
+                                &state,
+                                "lost",
+                                Some("主节点重复下发了 prepare".to_string()),
+                            );
+                            break;
+                        }
+                        {
+                            let mut guard = state.lock();
+                            guard.status = "preparing".to_string();
+                            guard.plan_name = Some(payload.plan_name.clone());
+                            guard.concurrent = payload.concurrent;
+                            guard.total_concurrent = payload.total_concurrent;
+                            guard.error = None;
+                            guard.pool_chunks_received = 0;
+                            guard.pool_chunks_total = payload.pool_chunks;
+                        }
+                        emit_state(app.as_ref(), &state);
+                        log::info!(
+                            "准备阶段：等待池数据分块 {} 块",
+                            payload.pool_chunks
+                        );
+                        reassembly = Some(PoolReassembly {
+                            expected: payload.pool_chunks,
+                            payload,
+                            next: 0,
+                            data: String::new(),
+                        });
+                        continue;
+                    }
                     ClusterMessage::Prepare(payload) => {
                         {
                             let mut guard = state.lock();
@@ -986,6 +1182,9 @@ async fn run_slave(
                             guard.total_concurrent = payload.total_concurrent;
                             guard.error = None;
                             guard.missing_vars.clear();
+                            // 没有分块数据的任务：清掉上一次的准备进度
+                            guard.pool_chunks_received = 0;
+                            guard.pool_chunks_total = 0;
                             // 多接口：把完整接口清单带到从节点页面，避免只看到第一个接口
                             let raw_requests = payload
                                 .config
@@ -1383,20 +1582,20 @@ fn prepare_local(
         cookie_headers = cookies_from_bundle(&value);
     }
 
-    // 1.5) 解密池切片：新主节点把池条目（含 token 明文）加密下发，
-    // 此时 poolSlices 为空；旧主节点仍走明文字段
-    let pool_slices: Vec<super::protocol::PoolSlice> = if let Some(bundle) = &payload.pool_bundle {
-        let peer = master_public.ok_or_else(|| {
-            prepare_failure("缺少主节点公钥，无法解密池数据；请升级主从版本后重试")
-        })?;
-        let plaintext = super::env_bundle::decrypt_bundle(slave_secret, &peer, bundle)
-            .map_err(prepare_failure)?;
-        let value: serde_json::Value = serde_json::from_slice(&plaintext)
-            .map_err(|error| prepare_failure(format!("池数据格式错误：{error}")))?;
-        serde_json::from_value(value.get("pools").cloned().unwrap_or_default())
-            .map_err(|error| prepare_failure(format!("池数据解析失败：{error}")))?
-    } else {
-        payload.pool_slices.clone()
+    // 1.5) 解密池切片：v4 固定把池条目（含 token 明文）加密分块下发，没有明文兜底
+    let pool_slices: Vec<super::protocol::PoolSlice> = match &payload.pool_bundle {
+        Some(bundle) => {
+            let peer = master_public.ok_or_else(|| {
+                prepare_failure("缺少主节点公钥，无法解密池数据；请升级主从版本后重试")
+            })?;
+            let plaintext = super::env_bundle::decrypt_bundle(slave_secret, &peer, bundle)
+                .map_err(prepare_failure)?;
+            let value: serde_json::Value = serde_json::from_slice(&plaintext)
+                .map_err(|error| prepare_failure(format!("池数据格式错误：{error}")))?;
+            serde_json::from_value(value.get("pools").cloned().unwrap_or_default())
+                .map_err(|error| prepare_failure(format!("池数据解析失败：{error}")))?
+        }
+        None => Vec::new(),
     };
 
     // 2) OS 环境变量：只注入白名单内的变量
@@ -1717,6 +1916,19 @@ where
                 last_rx = Instant::now();
                 match frame {
                     Ok(Message::Text(text)) => {
+                        // 运行期只有池刷新结果可能略大；心跳 / 时钟 / 中止都必须轻量
+                        if !protocol::frame_within_budget(&text, &["poolRefreshResult"]) {
+                            abort.store(true, Ordering::SeqCst);
+                            watch.store(true, Ordering::SeqCst);
+                            break (
+                                RunEnd::Lost(format!(
+                                    "主节点下发超限帧（{} 字节，上限 {}），已断开",
+                                    text.len(),
+                                    protocol::MAX_LIGHT_MESSAGE_BYTES
+                                )),
+                                None,
+                            );
+                        }
                         let message: ClusterMessage = match serde_json::from_str(&text) {
                             Ok(message) => message,
                             Err(_) => continue,
@@ -1938,6 +2150,14 @@ async fn run_connection(
                 last_rx = Instant::now();
                 match frame {
                     Ok(Message::Text(text)) => {
+                        // 运行期只有池刷新结果可能略大；其余帧超限视为协议违规，直接断开
+                        if !protocol::frame_within_budget(&text, &["poolRefreshResult"]) {
+                            return ConnEnd::Disconnected(format!(
+                                "主节点下发超限帧（{} 字节，上限 {}），已断开",
+                                text.len(),
+                                protocol::MAX_LIGHT_MESSAGE_BYTES
+                            ));
+                        }
                         let Ok(message) = serde_json::from_str::<ClusterMessage>(&text) else {
                             continue;
                         };
@@ -2005,9 +2225,8 @@ async fn connect_resumed(
         if abort.load(Ordering::SeqCst) {
             return ReconnectEnd::Failed("已中止".to_string());
         }
-        if finished.load(Ordering::SeqCst) {
-            return ReconnectEnd::EngineDone((&mut *engine).await.ok().map(Box::new));
-        }
+        // 即使引擎已结束也继续尝试：窗口内接通就能把最终 done 回传，
+        // 不要因为 finished 标志先到就提前放弃结果。
         match try_resume_once(master, node_name, resume_token, last_elapsed, state).await {
             Ok(conn) => return ReconnectEnd::Connected(conn),
             Err(error) => last_error = error,
@@ -2020,6 +2239,10 @@ async fn connect_resumed(
             _ = tokio::time::sleep(RESUME_RETRY) => {}
         }
     }
+    if finished.load(Ordering::SeqCst) {
+        // 窗口用完且引擎已结束：返回终态供上层记录“结果未能回传”
+        return ReconnectEnd::EngineDone((&mut *engine).await.ok().map(Box::new));
+    }
     ReconnectEnd::Failed(last_error)
 }
 
@@ -2031,8 +2254,9 @@ async fn try_resume_once(
     state: &Arc<Mutex<SlaveState>>,
 ) -> Result<ResumedConn, String> {
     let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(MAX_PREPARE_BYTES);
-    config.max_frame_size = Some(MAX_PREPARE_BYTES);
+    // 重连只等 helloAck（以及随后运行期的轻量帧），不需要为 prepare 预留大包额度
+    config.max_message_size = Some(MAX_LIGHT_MESSAGE_BYTES);
+    config.max_frame_size = Some(MAX_LIGHT_MESSAGE_BYTES);
     let ws = tokio::time::timeout(
         CONNECT_TIMEOUT,
         tokio_tungstenite::connect_async_with_config(master.ws_url.as_str(), Some(config), false),
@@ -2097,6 +2321,10 @@ async fn try_resume_once(
             Ok(Message::Binary(_)) => return Err("主节点返回了二进制帧".to_string()),
             Err(error) => return Err(format!("重连读取失败：{error}")),
         };
+        // 重连阶段主节点只回 helloAck / 时钟探测，全部应远低于轻量上限
+        if !protocol::frame_within_budget(&text, &[]) {
+            return Err("重连后主节点回执异常：消息体积超出上限".to_string());
+        }
         let message: ClusterMessage = match serde_json::from_str(&text) {
             Ok(message) => message,
             Err(_) => continue,
@@ -2314,6 +2542,10 @@ async fn run_session_resumable(
                 .await
                 {
                     ReconnectEnd::Connected(conn) => {
+                        // 刷新中继必须跟着新连接走，否则之后所有 token 刷新都会失败
+                        if let Some(relay) = &relay {
+                            relay.rebind(conn.tx.clone());
+                        }
                         let from_elapsed = conn.from_elapsed;
                         forwarder.abort();
                         current_tx = conn.tx.clone();
@@ -2426,77 +2658,12 @@ fn done_payload(outcome: &EngineOutcome, offset_ms: f64) -> DonePayload {
         url_stats: outcome.url_stats.clone(),
         url_stats_complete: outcome.url_stats_complete,
         interface_stats: outcome.interface_stats.clone(),
+        interface_stats_complete: true,
         error_samples: errors,
         errors_omitted,
     };
-    fit_done_payload(&mut payload);
+    crate::done_trim::fit_done_payload(&mut payload);
     payload
-}
-
-/// 把 done 帧压进单消息预算
-///
-/// 裁剪顺序按「体积大且可重建」排列：错误明细 → URL 统计（按请求量保留头部，
-/// 并标记 `urlStatsComplete=false`）→ 池统计。直方图与计数是报告的核心，
-/// 任何情况下都不裁剪；裁剪后仍超限只可能是直方图本身过大，记错误日志便于定位。
-fn fit_done_payload(payload: &mut DonePayload) {
-    let size_of = |payload: &DonePayload| {
-        serde_json::to_vec(payload)
-            .map(|buf| buf.len())
-            .unwrap_or(0)
-    };
-    let mut current = size_of(payload);
-    if current == 0 || current <= DONE_PAYLOAD_BUDGET_BYTES {
-        return;
-    }
-    // 1) 错误样例：保留前 N 条，其余计入 errorsOmitted，错误类型分布不受影响
-    if payload.error_samples.len() > DONE_KEEP_ERROR_SAMPLES {
-        let dropped = payload.error_samples.len() - DONE_KEEP_ERROR_SAMPLES;
-        payload.error_samples.truncate(DONE_KEEP_ERROR_SAMPLES);
-        payload.errors_omitted = payload.errors_omitted.saturating_add(dropped as u64);
-        current = size_of(payload);
-        log::warn!(
-            "done 帧超过 {DONE_PAYLOAD_BUDGET_BYTES} 字节，错误样例裁剪至 {DONE_KEEP_ERROR_SAMPLES} 条（省略 {dropped} 条）"
-        );
-        if current <= DONE_PAYLOAD_BUDGET_BYTES {
-            return;
-        }
-    }
-    // 2) URL 统计：按请求量保留头部，其余丢弃并标记不完整
-    if !payload.url_stats.is_empty() {
-        payload.url_stats.sort_by(|a, b| {
-            b.requests
-                .cmp(&a.requests)
-                .then_with(|| b.sum_ms.total_cmp(&a.sum_ms))
-        });
-        let mut excess = current.saturating_sub(DONE_PAYLOAD_BUDGET_BYTES);
-        let mut keep = payload.url_stats.len();
-        while keep > 0 && excess > 0 {
-            let row_size = serde_json::to_vec(&payload.url_stats[keep - 1])
-                .map(|buf| buf.len() + 1)
-                .unwrap_or(256);
-            excess = excess.saturating_sub(row_size);
-            keep -= 1;
-        }
-        let dropped = payload.url_stats.len() - keep;
-        if dropped > 0 {
-            payload.url_stats.truncate(keep);
-            payload.url_stats_complete = false;
-            current = size_of(payload);
-            log::warn!("done 帧超过预算，裁剪 {dropped} 行 URL 统计并标记统计不完整");
-            if current <= DONE_PAYLOAD_BUDGET_BYTES {
-                return;
-            }
-        }
-    }
-    // 3) 池统计：只用于展示，可整段丢弃
-    if !payload.pools.is_empty() {
-        payload.pools.clear();
-        current = size_of(payload);
-        if current <= DONE_PAYLOAD_BUDGET_BYTES {
-            return;
-        }
-    }
-    log::error!("done 帧裁剪后仍为 {current} 字节，超过单消息预算，报告可能不完整");
 }
 
 /// 本机时钟 → 主节点时钟：偏移为正表示本机更快，done 里的窗口要减回去
@@ -2673,10 +2840,120 @@ fn finish_local(app: &dyn ClusterApp, job_id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::done_trim::fit_done_payload;
+    use astroman_proto::protocol::{DONE_KEEP_ERROR_SAMPLES, DONE_PAYLOAD_BUDGET_BYTES};
+
+    /// 构造一条等待分块补全的 prepare
+    fn chunked_prepare(chunks: u32) -> PreparePayload {
+        PreparePayload {
+            job_id: 7,
+            plan_name: "p".to_string(),
+            config: serde_json::json!({}),
+            env_name: None,
+            var_policy: "master_wins".to_string(),
+            required_vars: Vec::new(),
+            concurrent: 1,
+            total_concurrent: 1,
+            env_bundle: None,
+            pool_bundle: Some(EnvBundle {
+                version: ENV_BUNDLE_VERSION,
+                env_name: None,
+                nonce: "n".to_string(),
+                payload: String::new(),
+                digest: "d".to_string(),
+                secret_names: Vec::new(),
+            }),
+            pool_chunks: chunks,
+            vu_start: 0,
+            vu_count: 1,
+        }
+    }
+
+    fn chunk(seq: u32, last: bool, data: &str) -> PrepareChunkPayload {
+        PrepareChunkPayload {
+            job_id: 7,
+            blob: PREPARE_CHUNK_BLOB.to_string(),
+            seq,
+            last,
+            data: data.to_string(),
+        }
+    }
 
     #[test]
-    fn parse_addr_defaults_port_and_rejects_public_ip() {
-        let addr = parse_master_addr("192.168.1.10").unwrap();
+    fn prepare_chunks_reassemble_in_order() {
+        let mut slot = Some(PoolReassembly {
+            payload: chunked_prepare(2),
+            expected: 2,
+            next: 0,
+            data: String::new(),
+        });
+        assert!(matches!(
+            append_prepare_chunk(&mut slot, chunk(0, false, "AAA")),
+            ChunkOutcome::Pending
+        ));
+        match append_prepare_chunk(&mut slot, chunk(1, true, "BBB")) {
+            ChunkOutcome::Ready(payload) => {
+                assert_eq!(
+                    payload.pool_bundle.as_ref().expect("元信息保留").payload,
+                    "AAABBB"
+                );
+                // 收齐后不再标记分块，后续流程按整包解密
+                assert_eq!(payload.pool_chunks, 0);
+            }
+            _ => panic!("按序分块应能收齐"),
+        }
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn prepare_chunks_reject_abnormal_sequences() {
+        let mut slot = Some(PoolReassembly {
+            payload: chunked_prepare(3),
+            expected: 3,
+            next: 0,
+            data: String::new(),
+        });
+        // 乱序
+        assert!(matches!(
+            append_prepare_chunk(&mut slot, chunk(1, false, "A")),
+            ChunkOutcome::Invalid(_)
+        ));
+        // 任务不一致
+        let mut wrong_task = chunk(0, false, "A");
+        wrong_task.job_id = 8;
+        assert!(matches!(
+            append_prepare_chunk(&mut slot, wrong_task),
+            ChunkOutcome::Invalid(_)
+        ));
+        // 未知数据流
+        let mut wrong_blob = chunk(0, false, "A");
+        wrong_blob.blob = "other".to_string();
+        assert!(matches!(
+            append_prepare_chunk(&mut slot, wrong_blob),
+            ChunkOutcome::Invalid(_)
+        ));
+        // 没有在途分块时收到块
+        let mut empty: Option<PoolReassembly> = None;
+        assert!(matches!(
+            append_prepare_chunk(&mut empty, chunk(0, true, "A")),
+            ChunkOutcome::Invalid(_)
+        ));
+        // 块数不足就收到最后一块
+        let mut short = Some(PoolReassembly {
+            payload: chunked_prepare(3),
+            expected: 3,
+            next: 0,
+            data: String::new(),
+        });
+        assert!(matches!(
+            append_prepare_chunk(&mut short, chunk(0, true, "A")),
+            ChunkOutcome::Invalid(_)
+        ));
+    }
+
+
+    #[test]
+    fn parse_addr_defaults_port_and_rejects_public_ip() {        let addr = parse_master_addr("192.168.1.10").unwrap();
         assert_eq!(addr.addr, "192.168.1.10:17801");
         assert_eq!(addr.ws_url, "ws://192.168.1.10:17801/");
 
@@ -2687,6 +2964,31 @@ mod tests {
         assert!(parse_master_addr("wss://192.168.1.10:17801").is_err());
         assert!(parse_master_addr("192.168.1.10:17801/abc").is_err());
         assert!(parse_master_addr("192.168.1.10:0").is_err());
+    }
+
+    #[tokio::test]
+    async fn pool_refresh_relay_uses_rebound_sender_after_reconnect() {
+        let (old_tx, mut old_rx) = mpsc::channel(8);
+        let (new_tx, mut new_rx) = mpsc::channel(8);
+        let relay = Arc::new(WsPoolRefreshRelay::new(
+            old_tx,
+            x25519_dalek::StaticSecret::random(),
+            [7u8; 32],
+        ));
+        // 模拟断线重连后切换到新连接
+        relay.rebind(new_tx);
+
+        let task_relay = relay.clone();
+        let handle = tokio::spawn(async move { task_relay.refresh("pool-a", 1, 0).await });
+        let message = new_rx.recv().await.expect("新连接应收到刷新请求");
+        match message {
+            ClusterMessage::PoolRefreshRequest(payload) => {
+                assert_eq!(payload.pool, "pool-a");
+            }
+            _ => panic!("刷新中继发送了错误的消息"),
+        }
+        assert!(old_rx.try_recv().is_err(), "旧连接不应再收到刷新请求");
+        handle.abort();
     }
 
     #[test]
@@ -2760,6 +3062,7 @@ mod tests {
             url_stats: (0..5_000).map(big_url_row).collect(),
             url_stats_complete: true,
             interface_stats: Vec::new(),
+            interface_stats_complete: true,
             error_samples: (0..200).map(big_error).collect(),
             errors_omitted: 7,
         };
@@ -2828,6 +3131,7 @@ mod tests {
             url_stats: vec![big_url_row(0)],
             url_stats_complete: true,
             interface_stats: Vec::new(),
+            interface_stats_complete: true,
             error_samples: vec![big_error(1)],
             errors_omitted: 0,
         };

@@ -171,12 +171,16 @@ export interface ClusterNodeInfo {
   missingVars?: string[]
   /** 从节点是否支持池自定义列 / 自动注入（v20） */
   poolColumns: boolean
-  /** 从节点是否支持加密池切片；false 时池数据（token 等）明文下发 */
+  /** 从节点是否支持加密池切片；v4 起为 false 的节点无法接收池数据 */
   poolCrypto: boolean
   /** 是否提供加密公钥：旧节点为 false 时只能读取本机同名环境 */
   envBundle: boolean
   /** 本次下发给该节点的池切片字节数（prepare 后才有） */
   poolSliceBytes?: number | null
+  /** 池数据分块：已投递块数 */
+  poolChunksSent?: number
+  /** 池数据分块：总块数，0 表示没有分块数据 */
+  poolChunksTotal?: number
   /** 调度时间线：配对、准备、开跑、结束、失联等关键事件 */
   events?: NodeEvent[]
   /** 宽限截止时刻（毫秒）：reconnecting 期间有效 */
@@ -401,6 +405,10 @@ export interface ClusterSlaveSnapshot {
   missingVars: string[]
   joinedAt?: number | null
   engineStats?: EngineStats | null
+  /** 准备阶段池数据分块：已接收块数 */
+  poolChunksReceived?: number
+  /** 准备阶段池数据分块：总块数，0 表示本次没有分块数据 */
+  poolChunksTotal?: number
 }
 
 /** 创建主节点任务：Total 并发取自 config.concurrent，节点间按权重拆分 */

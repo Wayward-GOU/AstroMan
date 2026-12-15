@@ -1983,8 +1983,9 @@ function clusterNodeDigest(node: ClusterNodeInfo) {
       : '未上报',
     池兼容: node.poolColumns ? '支持自定义列 / 自动注入' : '旧版：不支持自定义列与自动注入',
     变量下发: node.envBundle ? '加密下发（主节点优先）' : '旧版：只读本机同名环境',
-    池数据: node.poolCrypto ? '加密下发' : '旧版：明文下发（Token / 账号可见）',
+    池数据: node.poolCrypto ? '加密分块下发' : '旧版：不支持加密池数据，无法接收池数据，需升级',
     池切片: node.poolSliceBytes != null ? fmtBytes(node.poolSliceBytes) : '未下发',
+    池分块: (node.poolChunksTotal || 0) > 0 ? `${node.poolChunksSent || 0}/${node.poolChunksTotal} 块` : '无',
     时钟误差: node.clockUncertaintyMs != null ? `±${Math.round(node.clockUncertaintyMs)} 毫秒` : '未测量',
     错误: node.error || '无',
   }

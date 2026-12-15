@@ -1,0 +1,49 @@
+AstroMan 通用压测包（astroman-agent）
+=====================================
+
+解压后目录内容：
+  astroman-agent / astroman-agent.exe  压测节点主程序
+  start.sh（Linux / macOS）或 start.bat（Windows）  一键启动脚本
+  agent.json                           本地配置（首次启动自动生成，之后可自行修改）
+  data/                                运行期数据（首次启动自动创建）
+
+说明：升级时直接覆盖二进制与启动脚本即可，已有 agent.json / data / agent.token 不会被覆盖。
+
+一、最快启动（默认局域网在线池常驻）
+  Linux / macOS：
+    ./start.sh
+  常见选项：
+    ./start.sh --name node-01 --auto-accept
+    ./start.sh --name node-01 --labels web,prod
+    ./start.sh --master 192.168.1.10:17801 --code 123456
+    ./start.sh --master 192.168.1.10:17801 --request
+    ./start.sh --relay 'astroman://relay?url=...&org=...&ticket=...'
+    ./start.sh --task ABCD2345 --relay-url relay.example.com:18443
+
+  Windows（PowerShell 或 cmd）：
+    .\start.bat
+    .\start.bat --name win-01 --auto-accept
+    .\start.bat --master 192.168.1.10:17801 --code 123456
+    .\start.bat --relay "astroman://relay?url=..."
+    .\start.bat --task ABCD2345 --relay-url relay.example.com:18443
+
+  启动后当前终端会保持运行，按 Ctrl+C 停止。
+  主控（桌面端）在同一局域网「在线设备」中可看到本节点；
+  默认邀请需要人工确认，启动时加 --auto-accept 可自动接受。
+
+二、常用管理（在包目录内执行）
+  ./astroman-agent status
+  ./astroman-agent invites
+  ./astroman-agent accept <邀请ID>
+  ./astroman-agent pause
+  ./astroman-agent resume
+  Windows 把 ./astroman-agent 换成 .\astroman-agent.exe
+
+三、长期后台运行（可选）
+  从分发站下载与安装包同目录的安装脚本（install.sh / install-mac.sh / install.ps1）：
+  Linux systemd：curl -fsSLO <分发地址>/install.sh && sudo bash install.sh --lan --auto-accept --name linux-01 --mirror <分发地址>
+  macOS launchd：curl -fsSLO <分发地址>/install-mac.sh && bash install-mac.sh --user --lan --auto-accept --name mac-01 --mirror <分发地址>
+  Windows 计划任务：Invoke-WebRequest <分发地址>/install.ps1 -OutFile install.ps1; .\install.ps1 -Lan -AutoAccept -Name win-01 -Mirror <分发地址>
+
+备注：本包不依赖桌面端 / Tauri / GTK / WebKit；Linux 需要系统基础库
+（libssl3、ca-certificates，Ubuntu 22.04+ / Debian 12+）。

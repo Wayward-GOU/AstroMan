@@ -382,7 +382,28 @@ Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/start-ag
 systemctl status astroman-dist --no-pager
 journalctl -u astroman-dist -f
 systemctl restart astroman-dist
-systemctl disable --now astroman-dist   # 卸载服务（不删除分发文件）
+```
+
+#### 卸载下载服务
+
+按需选择只卸载服务，或连同本脚本安装的分发文件一起清理：
+
+```bash
+# 1）只停止并移除 systemd 服务，保留 /app/astroman 中的文件与 relay 数据
+sudo bash /app/astroman/install-dist-server.sh --uninstall
+
+# 2）卸载服务 + 清理本脚本安装的分发文件
+sudo bash /app/astroman/install-dist-server.sh --uninstall --purge
+```
+
+- 卸载服务：停止并禁用 `astroman-dist`、删除 `/etc/systemd/system/astroman-dist.service` 并执行 `systemctl daemon-reload`。
+- `--purge` 额外清理：`dist-server.py`、`install-dist-server.sh`、`start-agent.sh` / `start-agent.bat`、`install.sh` / `install-mac.sh` / `install.ps1`、`manifest.json`、`astroman-agent-*` 安装包与 `.sha256`。
+- **不会删除**：`relay/`、`data/`、`relay.json`、`relay.key`、`relay.crt` 等 relay 服务与证书数据。
+- `--purge` 必须与 `--uninstall` 一起使用；分发目录不是 `/app/astroman` 时追加 `--dir <目录>`。
+- 如果使用了 `--purge` 删除 `install-dist-server.sh` / `dist-server.py`，之后重装需要先重新上传这两个文件，再执行：
+
+```bash
+sudo bash /app/astroman/install-dist-server.sh --dir /app/astroman
 ```
 
 > 如果服务器没有 systemd，可前台/自行用 nohup 运行：
@@ -479,6 +500,7 @@ Linux 构建机只需要 Rust 与 `pkg-config libssl-dev`，不安装 GTK / WebK
 | 下载 404 | 分发目录没有同步、路径不对，或文件名不在白名单类型 | 确认服务器 `/app/astroman`（或自定义 `AGENT_DIST_PATH`）下有 `manifest.json` 与固定别名包；无 Nginx 方案检查 `systemctl status astroman-dist`，并确认访问 `/api/version/download/<文件名>` |
 | 下载连接超时 | 防火墙 / 云安全组未放行 | 放行 TCP 18765（`ufw allow 18765/tcp` 或 firewall-cmd），云服务器同时检查安全组入站规则 |
 | 无 Nginx 下载服务启动失败 | 端口被占用或目录无权限 | `journalctl -u astroman-dist -n 50 --no-pager`；换 `--port` 或修正 `/app/astroman` 权限后 `systemctl restart astroman-dist` |
+| 卸载后端口仍被占用 | 存在手动启动的 `dist-server.py` 或旧进程 | `ss -lntp | grep 18765` 找到 PID 后停止；或重新执行 `install-dist-server.sh --uninstall` 清理服务 |
 | `./start.sh: Permission denied` | 解压工具丢了执行位 | `chmod +x start.sh astroman-agent` 后重试 |
 | macOS 提示无法验证开发者 / 已损坏 | 从浏览器下载带了隔离属性 | `xattr -dr com.apple.quarantine ./astroman-agent`，或改用 curl 命令下载 |
 | 局域网主控「在线设备」看不到节点 | 不同网段 / 未开设备发现 / UDP 17803 被防火墙拦 | 确认同网段并放行 UDP/TCP 17803；或改用 `./start.sh --master <IP:17801> --code <配对码>` |

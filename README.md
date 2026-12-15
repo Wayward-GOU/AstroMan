@@ -178,6 +178,7 @@ $ProgressPreference='SilentlyContinue'; $d="$env:USERPROFILE\astroman-agent"; Ne
 - 安装包不预置配置；一键脚本默认在节点退出（Ctrl+C 或任务结束）后清理 `~/astroman-agent` 与数据，需要保留 `agent.json` / `data/` / `agent.token` 时加 `--keep-data`（Windows 设置 `ASTROMAN_AGENT_KEEP_DATA=1`）；异常退出可执行 `start-agent.sh --exit` / `start-agent.bat --exit` 清理残留。
 - 完整平台矩阵、各终端命令、服务器自动发布配置与排障：[docs/agent-deployment.md](docs/agent-deployment.md)。
 - 服务器没有 Nginx 时，可用仓库内置的 `deploy/agent/dist-server.py` + `install-dist-server.sh`（仅 Python 标准库，监听 18765 映射 `/api/version/download/` 到 `/app/astroman`）直接提供下载，不暴露 `relay.json` / 密钥 / 数据目录。
+- 卸载服务器下载服务：`sudo bash /app/astroman/install-dist-server.sh --uninstall` 仅移除 systemd 服务；`sudo bash /app/astroman/install-dist-server.sh --uninstall --purge` 额外清理本脚本安装的 `dist-server.py`、`start-agent.*`、`astroman-agent-*` 等分发文件（保留 `relay/`、`data/`、证书等 relay 数据）。
 
 ## 快速开始
 

@@ -57,66 +57,47 @@ $env:ASTROMAN_AGENT_PACKAGE_URL = "D:\dist\astroman-agent-windows-x86_64.zip"
 
 ---
 
-## 0.1 手动方式（一条命令）
+## 0.1 直接下载压缩包并启动（一行命令）
 
-发布流水线会在推送 `v*` 标签时自动构建三个平台的「解压即启动」包，上传 GitHub Release，并在配置了服务器密钥后自动同步到你的公网 / 内网静态分发目录。
+不依赖一键脚本，也可以直接用一行命令下载、解压并启动。下面命令中的 `<服务器IP>` 换成你的真实服务器地址；端口为当前默认 `18765`，如果服务器改了端口或静态目录前缀，同步替换 URL 即可。
 
-下面的 `<分发地址>` 换成你的静态分发地址即可，例如：
-
-```text
-http://<服务器IP>:18765/api/version/download
-```
-
-（对应服务器上的统一分发目录 `/app/astroman`，详见第 5 节。）
-
-### Linux x86_64
-
-```bash
-mkdir -p ~/astroman-agent && cd ~/astroman-agent
-wget http://<分发地址>/astroman-agent-linux-x86_64.tar.gz
-tar -xzf astroman-agent-linux-x86_64.tar.gz
-./start.sh --name linux-01
-```
-
-一条命令版：
-
-```bash
-wget -qO- http://<分发地址>/astroman-agent-linux-x86_64.tar.gz | tar -xz && ./start.sh --name linux-01
-```
+> 发布流水线会在推送 `v*` 标签时自动构建三个平台的「解压即启动」包并同步到服务器 `/app/astroman`；下载地址形如 `http://<服务器IP>:18765/api/version/download/<文件名>`。
 
 ### macOS（Apple Silicon / Intel 通用）
 
 ```bash
-mkdir -p ~/astroman-agent && cd ~/astroman-agent
-curl -fLO http://<分发地址>/astroman-agent-macos-universal.tar.gz
-tar -xzf astroman-agent-macos-universal.tar.gz
-./start.sh --name mac-01
+mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器IP>:18765/api/version/download/astroman-agent-macos-universal.tar.gz" -o .agent-download.tar.gz && tar -xzf .agent-download.tar.gz && rm -f .agent-download.tar.gz && chmod +x start.sh astroman-agent && ./start.sh
 ```
 
-一条命令版：
+带节点名 / 自动接受邀请：
 
 ```bash
-curl -fsSL http://<分发地址>/astroman-agent-macos-universal.tar.gz | tar -xz && ./start.sh --name mac-01
+mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器IP>:18765/api/version/download/astroman-agent-macos-universal.tar.gz" -o .agent-download.tar.gz && tar -xzf .agent-download.tar.gz && rm -f .agent-download.tar.gz && chmod +x start.sh astroman-agent && ./start.sh --name mac-01 --auto-accept
 ```
 
-> macOS 命令行下载默认不带隔离属性；如从浏览器下载后提示「无法验证开发者」，执行
-> `xattr -dr com.apple.quarantine ./astroman-agent` 或改用上面的命令行下载。
+> macOS 命令行下载默认不带隔离属性；如从浏览器下载后提示「无法验证开发者」，执行 `xattr -dr com.apple.quarantine ~/astroman-agent/astroman-agent` 或改用上面的命令行下载。
 
 ### Windows x86_64（PowerShell）
 
 ```powershell
-cd $HOME\Downloads
-Invoke-WebRequest -Uri "http://<分发地址>/astroman-agent-windows-x86_64.zip" -OutFile "astroman-agent-windows-x86_64.zip"
-Expand-Archive -Path "astroman-agent-windows-x86_64.zip" -DestinationPath "astroman-agent" -Force
-cd astroman-agent
-.\start.bat --name win-01
+$ProgressPreference='SilentlyContinue'; $d="$env:USERPROFILE\astroman-agent"; New-Item -ItemType Directory -Force $d | Out-Null; Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/astroman-agent-windows-x86_64.zip" -OutFile "$d\.agent-download.zip"; Expand-Archive -Path "$d\.agent-download.zip" -DestinationPath $d -Force; Remove-Item "$d\.agent-download.zip" -Force; & "$d\start.bat"
 ```
 
-一条命令版：
+带节点名 / 自动接受邀请：
 
 ```powershell
-Invoke-WebRequest -Uri "http://<分发地址>/astroman-agent-windows-x86_64.zip" -OutFile "agent.zip"; Expand-Archive agent.zip -DestinationPath agent -Force; cd agent; .\start.bat --name win-01
+$ProgressPreference='SilentlyContinue'; $d="$env:USERPROFILE\astroman-agent"; New-Item -ItemType Directory -Force $d | Out-Null; Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/astroman-agent-windows-x86_64.zip" -OutFile "$d\.agent-download.zip"; Expand-Archive -Path "$d\.agent-download.zip" -DestinationPath $d -Force; Remove-Item "$d\.agent-download.zip" -Force; & "$d\start.bat" --name win-01 --auto-accept
 ```
+
+### Linux x86_64
+
+```bash
+mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器IP>:18765/api/version/download/astroman-agent-linux-x86_64.tar.gz" -o .agent-download.tar.gz && tar -xzf .agent-download.tar.gz && rm -f .agent-download.tar.gz && chmod +x start.sh astroman-agent && ./start.sh
+```
+
+带节点名 / 自动接受邀请：把末尾 `./start.sh` 换成 `./start.sh --name linux-01 --auto-accept`（下同）。
+
+> 重复执行同一条命令即覆盖二进制完成升级，`agent.json`、`data/`、`agent.token` 会保留；关闭终端即停止前台进程，长期后台运行见第 3 节。
 
 ### 启动后会发生什么
 
@@ -128,14 +109,14 @@ Invoke-WebRequest -Uri "http://<分发地址>/astroman-agent-windows-x86_64.zip"
 
 ### 指定版本 / 校验完整性
 
-文件名带版本号可固定版本，例如当前 `2.0.1`：
+文件名带版本号可固定版本，例如当前 `2.0.2`：
 
 ```bash
 # Linux 示例，macOS 把平台换成 macos-universal，Windows 换成 windows-x86_64.zip
-wget http://<分发地址>/astroman-agent-2.0.1-linux-x86_64.tar.gz
-wget http://<分发地址>/astroman-agent-2.0.1-linux-x86_64.tar.gz.sha256
-sha256sum -c astroman-agent-2.0.1-linux-x86_64.tar.gz.sha256
-tar -xzf astroman-agent-2.0.1-linux-x86_64.tar.gz
+wget http://<服务器IP>:18765/api/version/download/astroman-agent-2.0.2-linux-x86_64.tar.gz
+wget http://<服务器IP>:18765/api/version/download/astroman-agent-2.0.2-linux-x86_64.tar.gz.sha256
+sha256sum -c astroman-agent-2.0.2-linux-x86_64.tar.gz.sha256
+tar -xzf astroman-agent-2.0.2-linux-x86_64.tar.gz
 ./start.sh
 ```
 

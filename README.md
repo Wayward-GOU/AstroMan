@@ -161,15 +161,16 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工具箱：接口调试、
 不想安装桌面端时，可把任意 Linux / macOS / Windows 机器接入分布式压测。发布流水线会为每个 `v*` 版本自动产出「解压即启动」包并同步到分发服务器 `/app/astroman`（固定最新名 + 版本化包 + `.sha256` + `manifest.json`）：
 
 ```bash
-# Linux x86_64
-wget http://<分发地址>/astroman-agent-linux-x86_64.tar.gz && tar -xzf astroman-agent-linux-x86_64.tar.gz && ./start.sh --name linux-01
-# macOS（Apple Silicon / Intel 通用）
-curl -fLO http://<分发地址>/astroman-agent-macos-universal.tar.gz && tar -xzf astroman-agent-macos-universal.tar.gz && ./start.sh --name mac-01
+# macOS（Apple Silicon / Intel 通用）：一行下载并启动
+mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器IP>:18765/api/version/download/astroman-agent-macos-universal.tar.gz" -o .agent-download.tar.gz && tar -xzf .agent-download.tar.gz && rm -f .agent-download.tar.gz && chmod +x start.sh astroman-agent && ./start.sh --name mac-01
+
+# Linux x86_64：一行下载并启动
+mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器IP>:18765/api/version/download/astroman-agent-linux-x86_64.tar.gz" -o .agent-download.tar.gz && tar -xzf .agent-download.tar.gz && rm -f .agent-download.tar.gz && chmod +x start.sh astroman-agent && ./start.sh --name linux-01
 ```
 
 ```powershell
-# Windows x86_64（PowerShell）
-Invoke-WebRequest -Uri "http://<分发地址>/astroman-agent-windows-x86_64.zip" -OutFile agent.zip; Expand-Archive agent.zip -DestinationPath agent -Force; cd agent; .\start.bat --name win-01
+# Windows x86_64（PowerShell）：一行下载并启动
+$ProgressPreference='SilentlyContinue'; $d="$env:USERPROFILE\astroman-agent"; New-Item -ItemType Directory -Force $d | Out-Null; Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/astroman-agent-windows-x86_64.zip" -OutFile "$d\.agent-download.zip"; Expand-Archive -Path "$d\.agent-download.zip" -DestinationPath $d -Force; Remove-Item "$d\.agent-download.zip" -Force; & "$d\start.bat" --name win-01
 ```
 
 - 最简一键启动：把 `deploy/agent/oneclick/start-agent.sh`（macOS/Linux）或 `start-agent.bat`（Windows）放到分发目录，用户执行 `curl -fLO http://<分发地址>/start-agent.sh && bash start-agent.sh` 或 `Invoke-WebRequest http://<分发地址>/start-agent.bat -OutFile start-agent.bat; .\start-agent.bat` 即可；脚本顶部已固定平台包地址，每次发版只改那一行地址。

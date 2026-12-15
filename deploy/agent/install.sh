@@ -13,7 +13,7 @@
 #   --code CODE            6 位配对码（局域网）或省略时配合 --relay
 #   --request              局域网审批模式加入
 #   --relay JOIN_STRING    relay 加入串（astroman://relay?...）
-#   --auto-accept          显式开启自动接受邀请（默认人工确认）
+#   --auto-accept          自动接受邀请（新版默认已开启，保留该参数用于兼容显式写法）
 #   --name NAME            节点展示名（默认主机名）
 #   --labels a,b           设备标签
 #   --max-concurrency N    并发硬上限

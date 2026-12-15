@@ -3,8 +3,9 @@ chcp 65001 >nul
 setlocal EnableExtensions
 rem AstroMan 通用压测包一键下载并启动（Windows）
 rem 首次执行会下载并解压到 %USERPROFILE%\astroman-agent 并启动节点；
-rem 节点退出（Ctrl+C 或任务结束）后默认清理本机节点目录与数据。
+rem 默认自动接受主节点邀请；节点退出（Ctrl+C / 关闭窗口 / 任务结束）后默认清理本机节点目录与数据。
 rem 如需保留配置 / 令牌 / 数据，请先设置环境变量 ASTROMAN_AGENT_KEEP_DATA=1。
+rem 如需改为人工确认邀请，请先设置环境变量 ASTROMAN_AGENT_MANUAL_ACCEPT=1。
 rem
 rem ===== 每次发版只需修改下面这一行地址 =====
 rem 把 YOUR_SERVER_IP 换成你的服务器地址；使用固定最新别名 astroman-agent-windows-x86_64.zip 时通常无需修改。
@@ -42,7 +43,7 @@ if "%KEEP_DATA%"=="1" (
 ) else (
   echo        如需退出后保留配置与数据，请先执行: set ASTROMAN_AGENT_KEEP_DATA=1
 )
-echo        若窗口异常关闭，可运行: %~nx0 --exit 清理残留
+echo        窗口关闭/Ctrl+C/节点退出后会自动清理；仅强制结束或保留数据后需运行: %~nx0 --exit
 echo ==============================================
 
 echo %PACKAGE_URL% | findstr /C:"YOUR_SERVER_IP" >nul
@@ -83,7 +84,21 @@ if not exist "%AGENT_DIR%\astroman-agent.exe" (
 )
 
 echo [2/4] 校验通过，启动节点...
-call "%AGENT_DIR%\start.bat" %*
+set "AUTO_ARGS=--auto-accept"
+if /I "%ASTROMAN_AGENT_MANUAL_ACCEPT%"=="1" set "AUTO_ARGS="
+set "ASTROMAN_AGENT_KEEP_DATA=%KEEP_DATA%"
+set "ASTROMAN_SKIP_PACKAGE_WATCH=1"
+if "%KEEP_DATA%"=="1" goto skip_watch
+rem 退出默认清理：后台隐藏监视器在节点进程结束后删除节点目录，
+rem 覆盖关闭窗口、Ctrl+C 终止批处理等来不及执行后续清理语句的情况。
+set "ASTROMAN_WATCH_DIR=%AGENT_DIR%"
+set "ASTROMAN_WATCH_EXE=%AGENT_DIR%\astroman-agent.exe"
+set "ASTROMAN_WATCH_KEEP=0"
+set "ASTROMAN_WATCH_SCRIPT=Set-Location $env:TEMP;$dir=$env:ASTROMAN_WATCH_DIR;$exe=$env:ASTROMAN_WATCH_EXE;$seen=$false;$deadline=(Get-Date).AddSeconds(15);while(-not $seen){$p=Get-Process -Name 'astroman-agent' -ErrorAction SilentlyContinue|Where-Object{$_.Path -and $_.Path.ToLowerInvariant() -eq $exe.ToLowerInvariant()};if($p){$seen=$true;break};if((Get-Date)-gt $deadline){break};Start-Sleep -Milliseconds 300};if($seen){while($true){Start-Sleep -Milliseconds 500;$p=Get-Process -Name 'astroman-agent' -ErrorAction SilentlyContinue|Where-Object{$_.Path -and $_.Path.ToLowerInvariant() -eq $exe.ToLowerInvariant()};if(-not $p){break}}};if($env:ASTROMAN_WATCH_KEEP -eq '1'){exit 0};$managed=@('data','agent.json','agent.token','astroman-agent','astroman-agent.exe','start.sh','start.bat','README.txt','.agent-download.tar.gz','.agent-download.zip','.agent.pid');$default=(Join-Path $env:USERPROFILE 'astroman-agent').TrimEnd('\').ToLowerInvariant();$deadline=(Get-Date).AddSeconds(30);while((Get-Date)-lt $deadline){if($dir -and (Test-Path -LiteralPath $dir)){if($dir.TrimEnd('\').ToLowerInvariant() -eq $default){Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue}else{foreach($name in $managed){$item=Join-Path $dir $name;if(Test-Path -LiteralPath $item){Remove-Item -LiteralPath $item -Recurse -Force -ErrorAction SilentlyContinue}};if(@(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue).Count -eq 0){Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue}}};if(-not (Test-Path -LiteralPath $dir)){exit 0};$remaining=$false;foreach($name in $managed){if(Test-Path -LiteralPath (Join-Path $dir $name)){$remaining=$true}};if(-not $remaining){exit 0};Start-Sleep -Milliseconds 300};exit 0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$code=$env:ASTROMAN_WATCH_SCRIPT;if($code){$enc=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code));Start-Process -FilePath 'powershell' -WindowStyle Hidden -WorkingDirectory $env:TEMP -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$enc}"
+
+:skip_watch
+call "%AGENT_DIR%\start.bat" %AUTO_ARGS% %*
 set "AGENT_RC=%ERRORLEVEL%"
 
 echo.
@@ -135,9 +150,10 @@ echo 环境变量:
 echo   ASTROMAN_AGENT_DIR          自定义安装目录（默认 %USERPROFILE%\astroman-agent）
 echo   ASTROMAN_AGENT_PACKAGE_URL  临时覆盖下载地址
 echo   ASTROMAN_AGENT_KEEP_DATA=1  退出后保留配置与数据（默认退出自动清理）
+echo   ASTROMAN_AGENT_MANUAL_ACCEPT=1 关闭默认自动接受邀请，改为人工确认
 echo   ASTROMAN_NO_PAUSE=1         退出后不等待按键
 echo.
 echo 说明:
-echo   节点在前台运行；按 Ctrl+C 或任务结束退出后默认清理节点目录与数据。
-echo   若窗口异常关闭，重新执行 %~nx0 --exit 可停止残留进程并清理目录。
+echo   节点在前台运行；按 Ctrl+C、关闭窗口或任务结束退出后默认自动清理节点目录与数据。
+echo   仅当进程被强制结束或使用 ASTROMAN_AGENT_KEEP_DATA=1 后，才需要执行 %~nx0 --exit 清理残留。
 exit /b 0

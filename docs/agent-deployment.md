@@ -22,7 +22,9 @@ scp deploy/agent/oneclick/start-agent.sh deploy/agent/oneclick/start-agent.bat r
 
 脚本顶部已经固定好平台包地址；**每次发版只需要改脚本里的地址一行**（如果使用固定最新别名 `astroman-agent-<平台>.*`，通常长期不用改）。脚本会自动下载、解压到 `~/astroman-agent`（Windows 为 `%USERPROFILE%\astroman-agent`）并启动节点。
 
-> **默认退出即清理**：节点退出（Ctrl+C 或任务结束）后，脚本会自动停止节点并清理本机节点目录与数据。若需要保留 `agent.json`、`data/`、`agent.token` 供下次复用，请启动时加 `--keep-data`（Windows 设置环境变量 `ASTROMAN_AGENT_KEEP_DATA=1`）。
+> **默认退出即清理**：节点退出（Ctrl+C、关闭终端窗口或任务结束）后，脚本会自动停止节点并清理本机节点目录与数据；Windows 由后台隐藏监视器在窗口关闭后自动完成清理，无需再手动执行 `--exit`。若需要保留 `agent.json`、`data/`、`agent.token` 供下次复用，请启动时加 `--keep-data`（Windows 设置环境变量 `ASTROMAN_AGENT_KEEP_DATA=1`）。
+>
+> **默认自动加入**：一键脚本与通用包默认自动接受主节点邀请；如需改回人工确认，启动时设置 `ASTROMAN_AGENT_MANUAL_ACCEPT=1`，或在 `agent.json` 中将 `policy.autoAccept` 设为 `false`。
 
 ### macOS / Linux
 
@@ -59,7 +61,7 @@ $env:ASTROMAN_AGENT_PACKAGE_URL = "D:\dist\astroman-agent-windows-x86_64.zip"
 .\start-agent.bat --name win-01
 ```
 
-环境变量：`ASTROMAN_AGENT_DIR` 可改安装目录；`ASTROMAN_AGENT_PACKAGE_URL` 可临时覆盖下载地址；`ASTROMAN_AGENT_KEEP_DATA=1` 等价于 `--keep-data`；`ASTROMAN_NO_PAUSE=1` 可关闭 Windows 退出后的按键等待。
+环境变量：`ASTROMAN_AGENT_DIR` 可改安装目录；`ASTROMAN_AGENT_PACKAGE_URL` 可临时覆盖下载地址；`ASTROMAN_AGENT_KEEP_DATA=1` 等价于 `--keep-data`；`ASTROMAN_AGENT_MANUAL_ACCEPT=1` 关闭默认自动接受邀请；`ASTROMAN_NO_PAUSE=1` 可关闭 Windows 退出后的按键等待。
 
 ### 退出与清理
 
@@ -72,7 +74,7 @@ $env:ASTROMAN_AGENT_PACKAGE_URL = "D:\dist\astroman-agent-windows-x86_64.zip"
 
 - 默认清理范围：默认目录（`~/astroman-agent` / `%USERPROFILE%\astroman-agent`）整体删除；若通过 `ASTROMAN_AGENT_DIR` 自定义了目录，只删除脚本管理的文件（`data/`、`agent.json`、`agent.token`、二进制、`start.sh` / `start.bat` 等），目录内其他文件不会被删除。
 - 运行中按 `Ctrl+C`：会先终止节点进程并等待安全退出，再清理目录 / 数据并打印结果。
-- 终端异常关闭（如直接关窗口）：重新执行 `--exit` / `--clean` 可停止残留节点进程并完成清理。
+- 终端异常关闭（如直接关窗口）：Windows 隐藏监视器会在节点进程退出后自动删除目录；Unix 通过信号捕获自动清理。`--exit` / `--clean` 仅用于 `--keep-data` 后彻底清理或强制停止残留进程。
 - macOS / Linux 启动初期会校验下载地址：若脚本顶部仍是示例占位符 `YOUR_SERVER_IP`，会直接提示修改而不是静默下载失败。
 
 ---
@@ -117,14 +119,14 @@ mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器I
 
 带节点名 / 自动接受邀请：把末尾 `./start.sh` 换成 `./start.sh --name linux-01 --auto-accept`（下同）。
 
-> 手动直接解压启动不会自动清理节点目录（适合需要保留配置/令牌的场景）；如需退出后自动清理，请使用第 0 节一键脚本，或退出后执行 `rm -rf ~/astroman-agent`。关闭终端即停止前台进程，长期后台运行见第 3 节。
+> 直接解压启动同样默认退出自动清理（包内 `start.sh` / `start.bat` 负责，关闭窗口、Ctrl+C 或退出节点均生效），并默认自动接受邀请。需要保留配置/令牌请设置 `ASTROMAN_AGENT_KEEP_DATA=1`；需要人工确认邀请请设置 `ASTROMAN_AGENT_MANUAL_ACCEPT=1`。关闭终端即停止前台进程，长期后台运行见第 3 节。
 
 ### 启动后会发生什么
 
 1. 首次运行自动在包目录生成 / 读取 `agent.json`，数据放在包目录 `data/`；
 2. 默认以**局域网在线池**模式运行，监听 UDP/TCP 17803 广播与接收邀请，终端显示节点设备号与节点名；
 3. 主控（AstroMan 桌面端）进入「分布式压测 → 在线设备」，同网段会看到带 `AST-XXXXXX` 编号的节点；
-4. 默认邀请需要本机确认：另开终端执行 `./astroman-agent invites` 查看，`./astroman-agent accept <邀请ID>` 接受；启动时加 `--auto-accept` 可自动接受；
+4. 默认自动接受主节点邀请（自动加入）；如需人工确认，启动时设置 `ASTROMAN_AGENT_MANUAL_ACCEPT=1` 或把 `agent.json` 中 `policy.autoAccept` 设为 `false`，再用 `./astroman-agent invites` 查看、`./astroman-agent accept <邀请ID>` 接受；
 5. 当前终端保持前台运行，按 `Ctrl+C` 停止；需要开机自启 / 后台服务时使用第 3 节的安装脚本。
 
 ### 如何确认节点已经启动
@@ -143,7 +145,7 @@ mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器I
 - **不同网段 / 云服务器 / 跨公网**：不会自动发现（UDP 广播/多播无法跨公网或跨网段）。请用下面两种方式之一：
   1. 直连主控：主控创建任务生成配对码后，节点执行 `./start-agent.sh --master <主控可达IP:17801> --code <配对码>`（审批模式加 `--request`）；
   2. 公网 relay：主控生成加入串后执行 `./start-agent.sh --relay 'astroman://relay?...'`，连接成功后主控「公网设备池」可见，不依赖局域网广播。
-- 主控邀请后：默认人工确认，在当前终端输入 `accept <邀请ID>`（或启动时加 `--auto-accept`）；接受后节点会主动出站连接主控任务端口开始施压。
+- 主控邀请后：默认自动接受（自动加入），接受后节点会主动出站连接主控任务端口开始施压；如设置为人工确认，则在当前终端输入 `accept <邀请ID>`。
 
 ### 指定版本 / 校验完整性
 
@@ -178,7 +180,7 @@ tar -xzf astroman-agent-2.0.2-linux-x86_64.tar.gz
 | --- | --- |
 | `--name NAME` | 节点展示名（默认主机名） |
 | `--labels a,b` | 设备标签 |
-| `--auto-accept` | 自动接受主控邀请（默认人工确认） |
+| `--auto-accept` | 自动接受主控邀请（默认已开启，保留该参数用于兼容显式写法） |
 | `--max-concurrency N` | 并发硬上限（0 = 本机预算） |
 | `--trust owned\|borrowed` | 信任级别，默认 owned |
 | `--master HOST:PORT --code CODE` | 加入指定主节点任务（一次性，`--request` 可走审批配对） |
@@ -211,7 +213,7 @@ data/                                 首次启动自动创建的数据与状态
   "transport": "lan",
   "relay": { "url": "", "tunnelPort": 8443, "fingerprint": "", "orgId": "", "tls": true },
   "device": { "name": "", "labels": [], "trustLevel": "owned", "maxConcurrency": 0 },
-  "policy": { "autoAccept": false },
+  "policy": { "autoAccept": true },
   "tokenFile": "",
   "dataDir": "data",
   "logLevel": "info"
@@ -281,7 +283,7 @@ docker run --rm --stop-timeout 15 \
 ```text
 ./astroman-agent status [--json] [--quiet]     # 节点编号、设备号、IP、运行状态、待处理邀请
 ./astroman-agent invites                        # 查看待处理邀请
-./astroman-agent accept <邀请ID>                # 人工确认接受（默认策略）
+./astroman-agent accept <邀请ID>                # 人工确认接受（关闭自动接受后使用）
 ./astroman-agent reject <邀请ID>                # 拒绝邀请
 ./astroman-agent pause | resume                 # 暂停 / 恢复接受邀请
 ./astroman-agent start | stop | restart         # 启停系统服务（使用安装脚本注册后可用）
@@ -508,7 +510,7 @@ Linux 构建机只需要 Rust 与 `pkg-config libssl-dev`，不安装 GTK / WebK
 | `./start.sh: Permission denied` | 解压工具丢了执行位 | `chmod +x start.sh astroman-agent` 后重试 |
 | macOS 提示无法验证开发者 / 已损坏 | 从浏览器下载带了隔离属性 | `xattr -dr com.apple.quarantine ./astroman-agent`，或改用 curl 命令下载 |
 | 局域网主控「在线设备」看不到节点 | 不同网段 / 未开设备发现 / UDP 17803 被防火墙拦 | 确认同网段并放行 UDP/TCP 17803；或改用 `./start.sh --master <IP:17801> --code <配对码>` |
-| 节点在线但邀请后一直待确认 | 默认人工确认策略 | `./astroman-agent invites` 后 `./astroman-agent accept <ID>`；或启动加 `--auto-accept` |
+| 节点在线但邀请后一直待确认 | 本机被设为人工确认（`ASTROMAN_AGENT_MANUAL_ACCEPT=1` 或 `policy.autoAccept=false`） | `./astroman-agent invites` 后 `./astroman-agent accept <ID>`；或去掉手动确认设置/将 `policy.autoAccept` 设为 `true` |
 | `start.sh --master` 报错连接失败 | 主控地址/端口错误、主控未创建任务、防火墙 | 核对主控页面的 `IP:端口`；放行主控 17801 段 |
 | relay 模式证书指纹错误 | 指纹与 relay 当前证书不一致 | 用 `relay-ctl info` 的指纹重新 `./start.sh --relay ...` |
 | 任务码提示无效/过期/已使用 | 超过 30 分钟、已被使用、任务已关闭或已撤销 | 主控重新生成；检查白名单与任务状态 |

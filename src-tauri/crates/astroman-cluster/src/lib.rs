@@ -7,6 +7,7 @@
 //! 每秒采样汇总、合并报告、失联处理。mDNS、断线重连、跨网段、故障后并发重分配不在本期。
 
 use std::net::{IpAddr, UdpSocket};
+use std::sync::OnceLock;
 
 pub mod audit;
 pub mod client;
@@ -22,6 +23,37 @@ pub use astroman_proto::protocol;
 pub mod relay;
 pub mod server;
 pub mod target;
+
+static RUNTIME_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+
+/// 注册宿主 Tokio 运行时句柄，供同步命令或标准线程等无运行时上下文的调用方派生任务。
+pub fn install_runtime_handle(handle: tokio::runtime::Handle) {
+    let _ = RUNTIME_HANDLE.set(handle);
+}
+
+/// 在任意线程安全派生 Tokio 任务：优先使用当前运行时，其次回退到宿主注册句柄。
+pub(crate) fn spawn_task<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return handle.spawn(future);
+    }
+    if let Some(handle) = RUNTIME_HANDLE.get() {
+        return handle.spawn(future);
+    }
+    static FALLBACK: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("astroman-cluster")
+                .build()
+                .expect("创建分布式压测运行时失败")
+        })
+        .spawn(future)
+}
 
 /// 本机可用于配对的地址：优先默认出口网卡的私网地址，再补 127.0.0.1
 ///
@@ -148,6 +180,27 @@ mod tests {
         let items = local_addresses();
         assert!(items.iter().any(|item| item == "127.0.0.1"));
         assert!(!items.is_empty());
+    }
+
+    #[test]
+    fn spawn_task_works_from_thread_without_runtime_context() {
+        static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+        let runtime = RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("创建测试运行时")
+        });
+        install_runtime_handle(runtime.handle().clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let handle = spawn_task(async { 42 });
+            tx.send(runtime.block_on(handle).expect("任务执行成功"))
+                .unwrap();
+        })
+        .join()
+        .unwrap();
+        assert_eq!(rx.recv().unwrap(), 42);
     }
 
     #[test]

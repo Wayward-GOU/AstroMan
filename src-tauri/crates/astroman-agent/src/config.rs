@@ -55,11 +55,17 @@ impl DeviceSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PolicySettings {
-    /// 是否自动接受邀请；默认 false（人工确认）
+    /// 是否自动接受邀请；默认 true（自动加入）
     pub auto_accept: bool,
+}
+
+impl Default for PolicySettings {
+    fn default() -> Self {
+        Self { auto_accept: true }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

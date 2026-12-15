@@ -583,7 +583,7 @@ impl ClusterSlave {
             let state_for_task = state.clone();
             let task_abort = abort.clone();
             let task_notify = notify.clone();
-            let task = tokio::spawn(async move {
+            let task = crate::spawn_task(async move {
                 run_slave(
                     app_for_task,
                     pool,
@@ -731,7 +731,7 @@ async fn run_slave(
     let writer_abort = abort.clone();
     let writer_notify = notify.clone();
     let writer_link = link_down.clone();
-    let mut writer = tokio::spawn(async move {
+    let mut writer = crate::spawn_task(async move {
         while let Some(message) = rx.recv().await {
             let text = match serde_json::to_string(&message) {
                 Ok(text) => text,
@@ -1871,7 +1871,7 @@ fn spawn_sample_forwarder(
     tx: mpsc::Sender<ClusterMessage>,
     next_elapsed: u64,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    crate::spawn_task(async move {
         let mut cursor = next_elapsed;
         loop {
             let pending: Vec<SamplePayload> = {
@@ -2043,7 +2043,7 @@ async fn try_resume_once(
     .0;
     let (mut sink, mut read) = ws.split();
     let (tx, mut rx) = mpsc::channel::<ClusterMessage>(SLAVE_QUEUE);
-    tokio::spawn(async move {
+    crate::spawn_task(async move {
         while let Some(message) = rx.recv().await {
             let text = match serde_json::to_string(&message) {
                 Ok(text) => text,
@@ -2251,7 +2251,7 @@ async fn run_session_resumable(
     let finished = Arc::new(AtomicBool::new(false));
     let finished_task = finished.clone();
     let engine_watch = watch.clone();
-    let mut engine = tokio::spawn(async move {
+    let mut engine = crate::spawn_task(async move {
         let outcome = run_engine(
             prepared,
             job_id,

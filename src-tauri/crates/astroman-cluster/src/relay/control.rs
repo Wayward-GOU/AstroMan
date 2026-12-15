@@ -553,10 +553,10 @@ impl RelayClient {
             inner.stop = Some(stop.clone());
         }
 
-        let writer_task = tokio::spawn(writer_loop(write_half, rx));
+        let writer_task = crate::spawn_task(writer_loop(write_half, rx));
         let reader_inner = self.inner.clone();
-        let reader_task = tokio::spawn(reader_loop(reader_inner, read_half));
-        let ping_task = tokio::spawn(ping_loop(tx.clone(), stop.clone()));
+        let reader_task = crate::spawn_task(reader_loop(reader_inner, read_half));
+        let ping_task = crate::spawn_task(ping_loop(tx.clone(), stop.clone()));
         {
             let mut inner = self.inner.lock();
             inner.tasks.push(writer_task);
@@ -986,7 +986,7 @@ fn spawn_master_bridge(inner: &Arc<Mutex<Inner>>, value: &Value) {
         )
     };
     let (host, port, use_tls, fingerprint, local_port, app) = target;
-    tokio::spawn(async move {
+    crate::spawn_task(async move {
         let result = bridge_master_tunnel(
             &host,
             port,
@@ -1187,7 +1187,7 @@ mod tests {
     async fn connects_registers_and_lists_pool() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let (read_half, mut write_half) = socket.split();
             let mut reader = BufReader::new(read_half);
@@ -1284,7 +1284,7 @@ mod tests {
         let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let relay_port = relay.local_addr().unwrap().port();
         let (header_tx, header_rx) = tokio::sync::oneshot::channel::<String>();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let (mut socket, _) = relay.accept().await.unwrap();
             let mut header = Vec::new();
             let mut lines = 0;
@@ -1309,7 +1309,7 @@ mod tests {
 
         let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local_port = local.local_addr().unwrap().port();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let (mut socket, _) = local.accept().await.unwrap();
             socket.write_all(b"ping").await.unwrap();
             socket.flush().await.unwrap();

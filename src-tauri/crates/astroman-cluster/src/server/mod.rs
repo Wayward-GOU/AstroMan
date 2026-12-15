@@ -980,9 +980,9 @@ impl ClusterMaster {
             recheck_seq: AtomicU64::new(0),
             snapshot_seq: AtomicU64::new(0),
         });
-        let accept = tokio::spawn(accept_loop(session.clone(), listener));
+        let accept = crate::spawn_task(accept_loop(session.clone(), listener));
         *session.accept.lock() = Some(accept);
-        tokio::spawn(watchdog_loop(session.clone()));
+        crate::spawn_task(watchdog_loop(session.clone()));
         if discovery {
             MasterSession::spawn_beacon(session.clone());
         }
@@ -1213,7 +1213,7 @@ impl ClusterMaster {
 impl MasterSession {
     /// 配对阶段每 2 秒广播一次发现 Beacon；离开配对阶段或进程关闭即自动结束
     fn spawn_beacon(session: Arc<MasterSession>) {
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(BEACON_SEC));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -2352,14 +2352,14 @@ impl MasterSession {
                         .find(|item| item.local_job_id == self.job_id)
                     {
                         let relay = app_state.relay().clone();
-                        tokio::spawn(async move {
+                        crate::spawn_task(async move {
                             let _ = relay.job_cancel_invites(&job.relay_job_id).await;
                         });
                     }
                 }
                 let mode = self.auto_start_mode.lock().clone();
                 let session = Arc::clone(self);
-                tokio::spawn(async move {
+                crate::spawn_task(async move {
                     if let Err(error) = session.prepare(mode, Vec::new()).await {
                         session.auto_start.store(false, Ordering::SeqCst);
                         let mut state = session.state.lock();
@@ -2378,7 +2378,7 @@ impl MasterSession {
             }
             Some(AutoAction::Launch) => {
                 let session = Arc::clone(self);
-                tokio::spawn(async move {
+                crate::spawn_task(async move {
                     if let Err(error) = session.launch() {
                         session.auto_start.store(false, Ordering::SeqCst);
                         let mut state = session.state.lock();
@@ -2455,7 +2455,7 @@ impl MasterSession {
     /// 从节点请求刷新 token：后台单飞，避免阻塞连接读取循环
     fn spawn_pool_refresh(self: &Arc<Self>, node_id: String, payload: PoolRefreshRequestPayload) {
         let session = self.clone();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let result = session
                 .pool_refresh
                 .refresh(&payload.pool, payload.item_id, payload.item_index)
@@ -3522,7 +3522,7 @@ impl MasterSession {
         if let Some(prepared) = self.local_prepared.lock().take() {
             let watch = self.local_watch.lock().clone();
             let session = Arc::clone(self);
-            tokio::spawn(async move {
+            crate::spawn_task(async move {
                 session.run_local(prepared, at_ms, watch).await;
             });
         }
@@ -4621,7 +4621,7 @@ async fn accept_loop(session: Arc<MasterSession>, listener: TcpListener) {
             }
         };
         let session = session.clone();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             handle_connection(session, stream, peer).await;
             drop(permit);
         });
@@ -4650,7 +4650,7 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
     };
     let (mut sink, mut read) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<ClusterMessage>();
-    let mut writer = tokio::spawn(async move {
+    let mut writer = crate::spawn_task(async move {
         while let Some(message) = rx.recv().await {
             let text = match serde_json::to_string(&message) {
                 Ok(text) => text,
@@ -4738,7 +4738,7 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
                         let heartbeat_session = session.clone();
                         let heartbeat_tx = tx.clone();
                         let heartbeat_id = id.clone();
-                        tokio::spawn(async move {
+                        crate::spawn_task(async move {
                             heartbeat_loop(heartbeat_session, heartbeat_id, heartbeat_tx).await;
                         });
                         node_epoch = session.node_epoch(&id);

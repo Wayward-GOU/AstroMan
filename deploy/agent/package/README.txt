@@ -7,7 +7,8 @@ AstroMan 通用压测包（astroman-agent）
   agent.json                           本地配置（首次启动自动生成，之后可自行修改）
   data/                                运行期数据（首次启动自动创建）
 
-说明：升级时直接覆盖二进制与启动脚本即可，已有 agent.json / data / agent.token 不会被覆盖。
+说明：升级时直接覆盖二进制与启动脚本即可，已有 agent.json / data / agent.token 不会被覆盖
+（默认退出后自动清理节点目录，需要保留请设置 ASTROMAN_AGENT_KEEP_DATA=1）。
 
 一、最快启动（默认局域网在线池常驻）
   Linux / macOS：
@@ -27,9 +28,11 @@ AstroMan 通用压测包（astroman-agent）
     .\start.bat --relay "astroman://relay?url=..."
     .\start.bat --task ABCD2345 --relay-url relay.example.com:18443
 
-  启动后当前终端会保持运行，按 Ctrl+C 停止。
+  启动后当前终端会保持运行，按 Ctrl+C 停止；退出（Ctrl+C、关闭窗口或任务结束）
+  后默认清理本包目录与数据，需要保留配置/令牌请先设置 ASTROMAN_AGENT_KEEP_DATA=1。
   主控（桌面端）在同一局域网「在线设备」中可看到本节点；
-  默认邀请需要人工确认，启动时加 --auto-accept 可自动接受。
+  默认自动接受邀请（自动加入），需要人工确认请设置 ASTROMAN_AGENT_MANUAL_ACCEPT=1
+  或把 agent.json 中的 policy.autoAccept 改为 false。
 
 二、常用管理（在包目录内执行）
   ./astroman-agent status

@@ -1038,7 +1038,7 @@ fn handle_invite(
     if policy == "auto" && !stop.load(Ordering::SeqCst) {
         let app = app.clone();
         let request_id = request.request_id.clone();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             if let Err(error) = accept_now(app, &request_id) {
                 log::warn!("自动接受邀请失败：{error}");
             }

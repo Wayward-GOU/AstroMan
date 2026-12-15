@@ -304,7 +304,7 @@ mod tests {
     ) -> (u16, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let handle = tokio::spawn(async move {
+        let handle = crate::spawn_task(async move {
             loop {
                 let (mut stream, _) = match listener.accept().await {
                     Ok(item) => item,

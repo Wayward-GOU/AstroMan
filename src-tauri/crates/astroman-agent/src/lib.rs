@@ -93,6 +93,7 @@ fn parse_options(args: &[String]) -> Result<CliOptions, String> {
             "--request" => options.request_mode = true,
             "--lan" => options.lan_pool = true,
             "--auto-accept" => options.auto_accept = Some(true),
+            "--no-auto-accept" | "--manual-accept" => options.auto_accept = Some(false),
             "--json" => options.json = true,
             "--quiet" | "-q" => options.quiet = true,
             other => return Err(format!("未知参数：{other}")),
@@ -157,7 +158,7 @@ fn print_usage() {
   - 便携包解压后直接执行 ./start.sh（Windows 为 start.bat），内部调用 up 自动初始化配置并启动；\n\
   - 局域网直连是默认方式，不需要部署 relay；\n\
   - 公网 / 跨网段才需要 relay（--relay 使用主控生成的 astroman://relay?... 加入串）；\n\
-  - 默认人工确认邀请；显式加 --auto-accept 才自动接受。\n\
+  - 默认自动接受邀请；加 --no-auto-accept 或在配置中设 policy.autoAccept=false 可改回人工确认。\n\
   - 长期后台运行：Linux 用 deploy/agent/install.sh，macOS 用 install-mac.sh，Windows 用 install.ps1 注册系统服务。",
         version = env!("CARGO_PKG_VERSION")
     );
@@ -279,7 +280,7 @@ async fn cmd_join(options: &CliOptions) -> Result<i32, String> {
             join_string,
             name: options.name.as_deref(),
             labels: &options.labels,
-            auto_accept: options.auto_accept.unwrap_or(false),
+            auto_accept: options.auto_accept.unwrap_or(true),
             max_concurrency: options.max_concurrency.unwrap_or(0),
             trust: options.trust.as_deref(),
             data_dir_override: options.data_dir.as_deref(),
@@ -319,7 +320,7 @@ async fn cmd_enroll(options: &CliOptions) -> Result<i32, String> {
         join_string,
         name: options.name.as_deref(),
         labels: &options.labels,
-        auto_accept: options.auto_accept.unwrap_or(false),
+        auto_accept: options.auto_accept.unwrap_or(true),
         max_concurrency: options.max_concurrency.unwrap_or(0),
         trust: options.trust.as_deref(),
         data_dir_override: options.data_dir.as_deref(),
@@ -353,7 +354,7 @@ async fn bootstrap_env_config(options: &CliOptions) -> Result<(), String> {
         .unwrap_or_default();
     let auto_accept = env_string("ASTROMAN_AUTO_ACCEPT")
         .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes"))
-        .unwrap_or(false);
+        .unwrap_or(true);
     let max_concurrency = env_string("ASTROMAN_MAX_CONCURRENCY")
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(0);
@@ -858,11 +859,12 @@ fn run_uid() -> u32 {
 
 /// 顶层异步命令使用独立多线程运行时（不依赖 Tauri 运行时）
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("创建 tokio runtime")
-        .block_on(future)
+        .expect("创建 tokio runtime");
+    astroman_cluster::install_runtime_handle(runtime.handle().clone());
+    runtime.block_on(future)
 }
 
 /// 二进制入口：返回退出码

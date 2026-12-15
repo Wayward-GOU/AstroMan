@@ -6,7 +6,7 @@
 # 如需保留配置 / 令牌 / 数据，请加 --keep-data 或设置 ASTROMAN_AGENT_KEEP_DATA=1。
 #
 # 用法：
-#   bash start-agent.sh                          # 默认启动局域网在线池（人工确认邀请）
+#   bash start-agent.sh                          # 默认启动局域网在线池（默认自动接受邀请）
 #   bash start-agent.sh --name mac-01            # 指定节点名
 #   bash start-agent.sh --name mac-01 --auto-accept
 #   bash start-agent.sh --master 192.168.1.10:17801 --code 123456
@@ -39,7 +39,7 @@ AstroMan 通用压测包一键下载并启动（macOS / Linux）
 节点参数（直接透传给包内 start.sh）：
   --name NAME            节点展示名
   --labels a,b           节点标签
-  --auto-accept          自动接受主控邀请
+  --auto-accept          自动接受主控邀请（默认已开启）
   --master HOST:PORT --code CODE
   --relay 'astroman://relay?...'
   --task CODE --relay-url HOST:PORT
@@ -48,10 +48,11 @@ AstroMan 通用压测包一键下载并启动（macOS / Linux）
   ASTROMAN_AGENT_DIR             自定义安装目录（默认 ~/astroman-agent）
   ASTROMAN_AGENT_PACKAGE_URL     临时覆盖下载地址（测试或镜像）
   ASTROMAN_AGENT_KEEP_DATA=1     退出后保留数据（等同 --keep-data）
+  ASTROMAN_AGENT_MANUAL_ACCEPT=1 关闭默认自动接受邀请，改为人工确认
 
 说明：
-  节点在前台运行；按 Ctrl+C 退出后默认清理节点目录与下载数据。
-  若终端异常关闭，重新执行 bash start-agent.sh --exit 即可清理残留。
+  节点在前台运行；按 Ctrl+C、关闭终端窗口或节点退出后默认自动清理节点目录与下载数据。
+  仅当进程被强制杀死（如 kill -9）或使用 --keep-data 后，才需要执行 bash start-agent.sh --exit 清理残留。
 USAGE
 }
 
@@ -80,12 +81,29 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# 默认自动接受主节点邀请；可通过 ASTROMAN_AGENT_MANUAL_ACCEPT=1 或 --no-auto-accept 改回人工确认
+HAS_AUTO_ACCEPT=0
+HAS_MANUAL_ACCEPT=0
+if (( ${#ARGS[@]} > 0 )); then
+  for arg in "${ARGS[@]}"; do
+    case "${arg}" in
+      --auto-accept) HAS_AUTO_ACCEPT=1 ;;
+      --no-auto-accept|--manual-accept) HAS_MANUAL_ACCEPT=1 ;;
+    esac
+  done
+fi
+if [[ "${ASTROMAN_AGENT_MANUAL_ACCEPT:-0}" != "1" && "${HAS_AUTO_ACCEPT}" == "0" && "${HAS_MANUAL_ACCEPT}" == "0" ]]; then
+  ARGS+=(--auto-accept)
+fi
+
 DEFAULT_DIR="${HOME}/astroman-agent"
 AGENT_DIR="${ASTROMAN_AGENT_DIR:-${DEFAULT_DIR}}"
 PID_FILE="${AGENT_DIR}/.agent.pid"
 TMP_FILE="${AGENT_DIR}/.agent-download.tar.gz"
 CHILD_PID=""
 RUN_STARTED=0
+DIR_PREEXISTED=0
+[[ -d "${AGENT_DIR}" ]] && DIR_PREEXISTED=1
 
 stop_running_agent() {
   local pids=""
@@ -186,8 +204,12 @@ cleanup_on_exit() {
       echo "✓ 已清理本机节点目录与数据: ${AGENT_DIR}"
     fi
   else
-    # 尚未真正启动节点：只清理临时文件与可能新建的空目录，保留原有配置
-    rmdir "${AGENT_DIR}" 2>/dev/null || true
+    # 尚未真正启动节点：清理临时文件；原本不存在的目录直接删除，避免残留半成品
+    if [[ "${DIR_PREEXISTED}" == "1" ]]; then
+      rmdir "${AGENT_DIR}" 2>/dev/null || true
+    else
+      cleanup_agent_dir
+    fi
   fi
 }
 
@@ -255,7 +277,7 @@ if [[ "${KEEP_DATA}" == "1" ]]; then
 else
   echo "       如需退出后保留配置与数据，请使用 --keep-data 启动"
 fi
-echo "       若终端异常关闭，可执行: bash start-agent.sh --exit 清理残留"
+echo "       若进程被强制结束，可执行: bash start-agent.sh --exit 清理残留"
 echo "=============================================="
 
 if ! mkdir -p "${AGENT_DIR}"; then
@@ -263,7 +285,7 @@ if ! mkdir -p "${AGENT_DIR}"; then
   exit 1
 fi
 trap cleanup_on_exit EXIT
-trap on_signal INT TERM HUP
+trap on_signal INT TERM HUP QUIT
 
 echo "==> [1/4] 下载压测包..."
 if command -v curl >/dev/null 2>&1; then
@@ -297,6 +319,8 @@ else
   echo "    附加参数: （无）"
 fi
 RUN_STARTED=1
+# 把保留策略传给包内 start.sh，避免包内清理逻辑与 --keep-data 冲突
+export ASTROMAN_AGENT_KEEP_DATA="${KEEP_DATA}"
 # 显式保留标准输入：后台子进程默认会被重定向到 /dev/null，
 # 而节点在局域网模式需要从终端读取 accept / reject / status / quit 等交互命令。
 if (( ${#ARGS[@]} )); then
@@ -312,7 +336,7 @@ wait "${CHILD_PID}"
 STATUS=$?
 set -e
 CHILD_PID=""
-trap - INT TERM HUP
+trap - INT TERM HUP QUIT
 
 echo "==> [4/4] 节点进程已结束（退出码 ${STATUS}）"
 exit "${STATUS}"

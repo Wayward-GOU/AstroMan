@@ -231,6 +231,8 @@ pub fn run() {
                 )))
                 .init();
             logging::install_panic_hook(&data_dir);
+            // 同步 Tauri 命令与发现线程可能没有 Tokio 上下文，注册宿主运行时供分布式压测派生后台任务
+            astroman_cluster::install_runtime_handle(tauri::async_runtime::handle().inner().clone());
             log::info!("AstroMan 启动，数据目录：{}", data_dir.display());
             // 句柄软上限必须先于并发预算计算：预算里的 by_fd 直接由它推导
             state::raise_fd_limit();

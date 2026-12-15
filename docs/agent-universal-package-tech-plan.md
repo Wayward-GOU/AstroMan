@@ -135,7 +135,7 @@ pub enum TransportMode {
   - 每 3 秒向 UDP 17803 多播 `239.255.77.89` 与各网卡广播 `PeerBeacon`（不含令牌、变量）；
   - 监听 TCP 17803，接收主控 `InviteRequest`（`InviteRequest` 含 `requestId / masterDeviceId / masterName / masterAddr / jobName / expectedConcurrency / expiresAt / token`）；
   - 邀请令牌 32 字节随机、一次性、绑定任务/设备号/来源 IP、120 秒过期；每 IP 5 分钟最多 3 次；同设备同时仅保留 1 条待处理邀请（现有规则不变）；
-  - 接受策略：默认人工确认（待处理邀请记入状态与日志，`astroman-agent accept <inviteId>` 或本地管理 Socket 确认）；安装时显式 `--auto-accept` 或策略 `autoAccept=true` 才自动接受；
+  - 接受策略：默认自动接受（`policy.autoAccept=true`）；如需人工确认，将 `policy.autoAccept` 设为 `false` 或启动时设置 `ASTROMAN_AGENT_MANUAL_ACCEPT=1`（待处理邀请记入状态与日志，`astroman-agent accept <inviteId>` 或本地管理 Socket 确认）；
   - 接受后用邀请携带的 `masterAddr` 与 `invite_token` 以 `joinMode=invite` 直连主控 `ws://<master>/`，不经过 relay，也没有隧道层。
 - 主控侧：现有「集群 → 在线设备」列表直接显示通用包节点（增加节点编号、系统、运行形态等字段），邀请后等待接受，后续调度不变。
 
@@ -299,7 +299,7 @@ idle → invited(pending) → joining → preparing → ready → running → do
   "transport": "lan",
   "lan": {
     "presencePort": 17803,
-    "autoAccept": false,
+    "autoAccept": true,
     "discoverable": true
   },
   "relay": {
@@ -565,7 +565,7 @@ pub trait AgentHost: Send + Sync + 'static {
 | `--request` | LAN 审批模式申请加入（配合 `--master`） |
 | `--code '<astroman://relay?...>'` 或 `--relay-url/--tunnel-port/--fingerprint/--org/--ticket` | relay 常驻服务 |
 | `--task <短码>` | relay 一次性任务码，跑完退出（阶段 C） |
-| `--auto-accept` | 显式开启自动接受邀请（默认人工确认） |
+| `--auto-accept` | 自动接受邀请（默认已开启，保留该参数用于兼容显式写法） |
 | `--name <名称>`、`--labels a,b`、`--trust owned\|borrowed` | 设备身份信息 |
 | `--max-concurrency <N>` | 并发硬上限 |
 | `--version <版本>`、`--mirror <URL>`、`--offline <本地包>` | 版本固定、内网镜像、离线安装 |
@@ -685,7 +685,7 @@ curl -fsSL https://get.example.com/agent/install.cmd -o %TEMP%\agent-install.cmd
 | `-Master <ip:port> -Code <6位>` / `-Request` | 局域网任务加入 / 审批模式加入 |
 | `-RelayUrl/-TunnelPort/-Fingerprint/-Org/-Ticket/-JoinString` | relay 常驻（阶段 C） |
 | `-Task <短码>` | relay 一次性任务码，跑完退出 |
-| `-AutoAccept` | 显式开启自动接受邀请（默认人工确认） |
+| `-AutoAccept` | 自动接受邀请（默认已开启，保留该参数用于兼容显式写法） |
 | `-Name <名称>`、`-Labels a,b`、`-Trust owned / borrowed`、`-MaxConcurrency <N>` | 设备身份与资源约束 |
 | `-Version <版本>`、`-Mirror <URL>`、`-Offline <zip 路径>` | 版本固定、内网镜像、离线安装 |
 | `-UserMode`、`-NoService`、`-NoStart`、`-OpenFirewall`、`-Force`、`-Uninstall`、`-Purge` | 安装形态、启停、防火墙、覆盖配置、卸载 |
@@ -817,7 +817,7 @@ LaunchDaemon plist 模板（LaunchAgent 仅路径与 `UserName` 不同）：
 ## 10. 安全设计
 
 1. **接入授权**
-   - LAN 在线池：邀请令牌一次性、绑定任务/设备号/来源 IP、120 秒过期、每 IP 限速；设备侧默认人工确认，`--auto-accept` 显式关闭确认；
+   - LAN 在线池：邀请令牌一次性、绑定任务/设备号/来源 IP、120 秒过期、每 IP 限速；设备侧默认自动接受，可设 `policy.autoAccept=false` 或 `ASTROMAN_AGENT_MANUAL_ACCEPT=1` 改回人工确认；
    - LAN 任务加入：6 位配对码单次、5 分钟（可调 1 分钟–1 小时），审批模式；`joinMode=relay` 仅允许来自回环隧道的连接，已有防护保留；
    - Relay：登记票据一次性/可撤销/TTL；设备令牌加密保存于桌面端、文件 0600 保存于通用包；支持吊销与强制下线（级联关闭隧道并断开 Agent）；
    - 任务码：单次/短 TTL/可撤销/按来源限速，只存哈希，任务结束自动清理临时设备。
@@ -991,7 +991,7 @@ LaunchDaemon plist 模板（LaunchAgent 仅路径与 `UserName` 不同）：
 | 借用闲置设备泄露敏感数据 | 账号/Token 泄露 | `borrowed` 默认禁止敏感下发；显式授权开关；主控强制拦截 |
 | 同机桌面端与通用包重复节点 | 重复分配并发 | 按 `hardwareId` 去重并在界面提示 |
 | 手机端后台限制导致任务中断 | 报告不完整 | 明确前台/低并发定位；空闲策略与自报预算；报告标注运行形态；失联按现有处理 |
-| 恶意任务码/非法邀请 | 未授权调度设备 | 一次性/短 TTL/可撤销/限速/哈希存储/审计；设备侧默认人工确认 |
+| 恶意任务码/非法邀请 | 未授权调度设备 | 一次性/短 TTL/可撤销/限速/哈希存储/审计；设备侧默认自动加入但仅接受已发现在线设备邀请 |
 | 分发站被篡改 | 恶意二进制 | HTTPS + sha256 + 后续签名；固定版本与离线校验；发布门禁校验资产 |
 | 多平台维护成本 | 行为漂移 | 单一核心 crate 共享逻辑；桌面端与 Agent 共用测试与协议向量 |
 
@@ -1000,7 +1000,7 @@ LaunchDaemon plist 模板（LaunchAgent 仅路径与 `UserName` 不同）：
 ## 17. 待确认默认项（如无异议按此实施）
 
 1. 节点编号格式 `AST-XXXXXX`（Crockford Base32，6 位，由 `hardwareId` 派生）。
-2. LAN 默认模式为在线池常驻；`--auto-accept` 为显式开关，默认人工确认。
+2. LAN 默认模式为在线池常驻；默认自动接受邀请（自动加入），可显式设为人工确认。
 3. LAN 在线发现端口固定复用现有 UDP/TCP 17803；主控任务端口 17801–17860。
 4. 设备身份兼容策略：保留桌面端 `device_id`，新增 `hardwareId` / `nodeNo`，不迁移旧令牌。
 5. 借用设备敏感数据默认禁止，任务级显式授权才放行。

@@ -187,6 +187,15 @@ jobs:
           chmod +x "$pkg/astroman-agent" "$pkg/start.sh"
           "$pkg/start.sh" --help >/dev/null
           test ! -e "$pkg/agent.json"
+          # 通用包 start.sh：默认自动接受邀请，退出后自动清理目录
+          pkg_clean="$(mktemp -d)"
+          cp deploy/agent/package/start.sh "$pkg_clean/start.sh"
+          printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "$PACK_ARGS_MARK"\n' > "$pkg_clean/astroman-agent"
+          chmod +x "$pkg_clean/start.sh" "$pkg_clean/astroman-agent"
+          pack_mark="$(mktemp)"
+          PACK_ARGS_MARK="$pack_mark" "$pkg_clean/start.sh" --name pkg-smoke
+          grep -q -- "--auto-accept" "$pack_mark"
+          test ! -e "$pkg_clean"
           fake="$(mktemp -d)"
           cat > "$fake/start.sh" <<'FAKE'
           #!/usr/bin/env bash
@@ -202,6 +211,7 @@ jobs:
           # 默认退出后清理节点目录
           ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$work/agent" ONECLICK_MARK="$mark" bash deploy/agent/oneclick/start-agent.sh --name smoke >/dev/null
           grep -q -- "--name smoke" "$mark"
+          grep -q -- "--auto-accept" "$mark"
           test ! -e "$work/agent"
           # --keep-data 退出后保留
           ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$work/agent" ONECLICK_MARK="$mark" bash deploy/agent/oneclick/start-agent.sh --keep-data --name smoke2 >/dev/null

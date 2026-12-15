@@ -173,11 +173,11 @@ mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器I
 $ProgressPreference='SilentlyContinue'; $d="$env:USERPROFILE\astroman-agent"; New-Item -ItemType Directory -Force $d | Out-Null; Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/astroman-agent-windows-x86_64.zip" -OutFile "$d\.agent-download.zip"; Expand-Archive -Path "$d\.agent-download.zip" -DestinationPath $d -Force; Remove-Item "$d\.agent-download.zip" -Force; & "$d\start.bat" --name win-01
 ```
 
-> 上面的手动一行命令不会自动清理节点目录，退出（`quit` 或 `Ctrl+C`）后需手动执行 `rm -rf ~/astroman-agent`（Windows 删除 `%USERPROFILE%\astroman-agent`）。需要退出自动清理时请使用下面的 `start-agent.sh` / `start-agent.bat` 一键脚本。
+> 上面的手动一行命令同样默认退出自动清理节点目录（包内 `start.sh` / `start.bat` 负责，Ctrl+C、关闭窗口或进程退出均生效），无需再手动执行 `rm -rf`；需要保留配置/数据请设置 `ASTROMAN_AGENT_KEEP_DATA=1`。
 
 - 最简一键启动：把 `deploy/agent/oneclick/start-agent.sh`（macOS/Linux）或 `start-agent.bat`（Windows）放到分发目录，用户执行一条龙命令 `wget -qO start-agent.sh http://<分发地址>/start-agent.sh && bash start-agent.sh`（或 `curl -fsSL http://<分发地址>/start-agent.sh -o start-agent.sh && bash start-agent.sh`），Windows 执行 `Invoke-WebRequest -Uri "http://<分发地址>/start-agent.bat" -OutFile "start-agent.bat"; .\start-agent.bat` 即可；脚本顶部已固定平台包地址，每次发版只改那一行地址。
-- 首次运行自动生成 `agent.json` 与 `data/`；默认局域网在线池，加 `--auto-accept` 自动接受主控邀请；也支持 `--master <IP:端口> --code <配对码>`、`--relay 'astroman://relay?...'`、`--task <任务码>`。
-- 安装包不预置配置；一键脚本默认在节点退出（Ctrl+C 或任务结束）后清理 `~/astroman-agent` 与数据，需要保留 `agent.json` / `data/` / `agent.token` 时加 `--keep-data`（Windows 设置 `ASTROMAN_AGENT_KEEP_DATA=1`）；异常退出可执行 `start-agent.sh --exit` / `start-agent.bat --exit` 清理残留。
+- 首次运行自动生成 `agent.json` 与 `data/`；默认局域网在线池并默认自动接受主控邀请（自动加入），需要人工确认可设置 `ASTROMAN_AGENT_MANUAL_ACCEPT=1` 或把 `policy.autoAccept` 设为 `false`；也支持 `--master <IP:端口> --code <配对码>`、`--relay 'astroman://relay?...'`、`--task <任务码>`。
+- 安装包不预置配置；一键脚本与通用包启动脚本默认在节点退出（Ctrl+C、关闭窗口或任务结束）后清理节点目录与数据，Windows 通过后台隐藏监视器覆盖关闭窗口/Ctrl+C 终止批处理的场景，无需再手动执行 `--exit`；需要保留 `agent.json` / `data/` / `agent.token` 时加 `--keep-data`（Windows 设置 `ASTROMAN_AGENT_KEEP_DATA=1`），`--exit` / `--clean` 仅用于强制停止残留或清理已保留的数据。
 - 完整平台矩阵、各终端命令、服务器自动发布配置与排障：[docs/agent-deployment.md](docs/agent-deployment.md)。
 - 服务器没有 Nginx 时，可用仓库内置的 `deploy/agent/dist-server.py` + `install-dist-server.sh`（仅 Python 标准库，监听 18765 映射 `/api/version/download/` 到 `/app/astroman`）直接提供下载，不暴露 `relay.json` / 密钥 / 数据目录。
 - 卸载服务器下载服务：`sudo bash /app/astroman/install-dist-server.sh --uninstall` 仅移除 systemd 服务；`sudo bash /app/astroman/install-dist-server.sh --uninstall --purge` 额外清理本脚本安装的 `dist-server.py`、`start-agent.*`、`astroman-agent-*` 等分发文件（保留 `relay/`、`data/`、证书等 relay 数据）。

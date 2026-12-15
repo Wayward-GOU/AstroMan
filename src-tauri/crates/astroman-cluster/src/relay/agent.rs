@@ -255,7 +255,7 @@ impl RelayAgentClient {
         let client = self.clone();
         let bridge_slave = slave.clone();
         let job_id = job_id.to_string();
-        let bridges = tokio::spawn(async move {
+        let bridges = crate::spawn_task(async move {
             if let Err(error) = client
                 .start_bridge(tunnel, listener, bridge_slave, Some(app), job_id)
                 .await
@@ -540,7 +540,7 @@ impl RelayAgentClient {
         // 不能在这里 await，否则「接受邀请」接口会一直挂到任务结束。
         let client = self.clone();
         let bridge_slave = slave.clone();
-        let bridges = tokio::spawn(async move {
+        let bridges = crate::spawn_task(async move {
             if let Err(error) = client
                 .start_bridge(
                     tunnel,
@@ -559,7 +559,7 @@ impl RelayAgentClient {
         let monitor = self.clone();
         let observed = slave.clone();
         let watched_invite = invite_id.to_string();
-        let watcher = tokio::spawn(async move {
+        let watcher = crate::spawn_task(async move {
             // 覆盖主控 120 秒审批等待与随后准备阶段：主控晚一点拒绝也能把原因写回邀请
             for _ in 0..150 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -628,12 +628,12 @@ impl RelayAgentClient {
             inner.writer = Some(tx.clone());
             inner.stop = Some(stop.clone());
         }
-        let writer_task = tokio::spawn(writer_loop(write_half, rx));
+        let writer_task = crate::spawn_task(writer_loop(write_half, rx));
         let reader_inner = self.inner.clone();
-        let reader_task = tokio::spawn(reader_loop(reader_inner, read_half));
+        let reader_task = crate::spawn_task(reader_loop(reader_inner, read_half));
         let heartbeat_inner = self.inner.clone();
         let heartbeat_task =
-            tokio::spawn(heartbeat_loop(heartbeat_inner, tx.clone(), stop.clone()));
+            crate::spawn_task(heartbeat_loop(heartbeat_inner, tx.clone(), stop.clone()));
         {
             let mut inner = self.inner.lock();
             inner.tasks.push(writer_task);
@@ -1499,7 +1499,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (hook_tx, mut hook_rx) = mpsc::unbounded_channel::<()>();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let (read_half, mut write_half) = tokio::io::split(socket);
             let mut reader = BufReader::new(read_half);
@@ -1576,12 +1576,12 @@ mod tests {
     async fn reconnects_with_device_token_without_ticket() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             loop {
                 let Ok((socket, _)) = listener.accept().await else {
                     break;
                 };
-                tokio::spawn(async move {
+                crate::spawn_task(async move {
                     let (read_half, mut write_half) = tokio::io::split(socket);
                     let mut reader = BufReader::new(read_half);
                     let mut line = String::new();
@@ -1673,7 +1673,7 @@ mod tests {
     async fn reconnect_fails_on_invalid_device_token() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let (read_half, mut write_half) = tokio::io::split(socket);
             let mut reader = BufReader::new(read_half);
@@ -1737,7 +1737,7 @@ mod tests {
         let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let relay_port = relay.local_addr().unwrap().port();
         let (header_tx, header_rx) = oneshot::channel::<String>();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let (mut socket, _) = relay.accept().await.unwrap();
             let mut header = Vec::new();
             let mut lines = 0;
@@ -1777,7 +1777,7 @@ mod tests {
         };
         // start_bridge 贯穿整个任务，测试里后台运行即可
         let bridge_client = client.clone();
-        let bridge = tokio::spawn(async move {
+        let bridge = crate::spawn_task(async move {
             let _ = bridge_client
                 .start_bridge(
                     tunnel,
@@ -1908,7 +1908,7 @@ mod tests {
         // 模拟本地主控监听端口：收到什么回什么
         let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let echo_port = echo.local_addr().unwrap().port();
-        tokio::spawn(async move {
+        crate::spawn_task(async move {
             let (mut socket, _) = echo.accept().await.unwrap();
             let (mut read, mut write) = socket.split();
             let _ = tokio::io::copy(&mut read, &mut write).await;

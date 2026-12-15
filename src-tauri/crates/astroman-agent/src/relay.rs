@@ -445,7 +445,7 @@ pub async fn run_relay(
             last_state = status.state.clone();
             print_connected(&status, &node_name);
         }
-        // 处理待确认邀请：默认人工确认（打印一次提示），autoAccept 时自动接受
+        // 处理待确认邀请：默认自动接受，关闭 autoAccept 时打印一次提示等待人工确认
         for invite in status.invites.iter() {
             if invite.status != "pending" || handled.contains(&invite.invite_id) {
                 continue;

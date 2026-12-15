@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AstroMan 通用压测包轻量下载服务（仅 Python 标准库，无需 nginx）。
+"""AstroMan 通用压测包轻量下载服务（仅 Python 标准库，兼容 Python 3.6+，无需 nginx）。
 
 只暴露 /api/version/download/<文件名>（兼容 /download/<文件名> 与 /<文件名>），
 从 --dir（默认 /app/astroman）读取白名单类型文件；拒绝目录列表、隐藏文件、
@@ -13,8 +13,9 @@ import signal
 import sys
 from email.utils import formatdate
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from socketserver import ThreadingMixIn
 from typing import Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
@@ -62,10 +63,14 @@ CONTENT_TYPES = {
 CHUNK_SIZE = 64 * 1024
 
 
-class DistServer(ThreadingHTTPServer):
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    """兼容 Python 3.6：标准库 3.7 才提供 http.server.ThreadingHTTPServer。"""
+
     daemon_threads = True
     allow_reuse_address = True
 
+
+class DistServer(ThreadingHTTPServer):
     def __init__(self, addr, handler, root_dir: Path):
         self.root_dir = root_dir
         super().__init__(addr, handler)

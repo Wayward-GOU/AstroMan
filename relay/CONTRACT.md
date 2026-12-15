@@ -266,7 +266,14 @@ class RelayServer:
 - 控制面：`asyncio.start_server(self._handle_control, host, port, ssl=ctx)`。
 - 隧道面：`asyncio.start_server(self._handle_tunnel, host, port, ssl=ctx)`；把连接交给 `tunnel_manager.attach(...)`。
 - `hello` 10 秒超时；控制空闲 45 秒；单行上限；单连接 50 条/秒（可用简单令牌桶）。
-- 命令分发：`org.register`、`org.ticket.create`、`org.ticket.list`、`org.ticket.revoke`、`agent.enroll`、`agents.list`、`job.create`、`job.invite`、`job.cancel_invites`、`job.resume`、`job.close`、`invite.respond`、`agent.heartbeat`、`ping`。
+- 命令分发：`org.register`、`org.ticket.create`、`org.ticket.list`、`org.ticket.revoke`、`agent.enroll`、`agents.list`、`job.create`、`job.code.create`、`job.code.revoke`、`agent.claimJob`、`job.invite`、`job.cancel_invites`、`job.resume`、`job.close`、`invite.respond`、`agent.heartbeat`、`ping`。
+
+### 一次性任务码（`job.code.*` / `agent.claimJob`）
+
+- `job.code.create`（master）：请求 `{jobId, ttlSec?, maxUses?}`，响应 `job.code.created {jobId, code, expiresAt, maxUses}`；默认 TTL 1800 秒、单次使用，只存 SHA-256，写审计 `job.code.created`。
+- `job.code.revoke`（master）：请求 `{jobId, code?}`，撤销指定或该任务全部任务码，写审计 `job.code.revoked`。
+- `agent.claimJob`（未登记 agent）：请求 `{code, device:{deviceId,name,labels,os,arch,cores,memGb,budget,version,caps,runtime,trustLevel,hardwareId,nodeNo}}`；原子消耗任务码，创建临时设备（`ephemeral=1`）并签发设备令牌，先通知主控 `inviteAccepted`，再通过 `job.tunnel.ticket` 推送隧道票据，响应 `agent.claimed {orgId, deviceId, deviceToken, jobId, tunnelId, expiresAt}`。
+- 任务关闭 / 过期 / 熔断 / 管理面板中止时删除该任务的临时设备与任务码，并写审计 `device.cleaned`。
 - master 连接按 `org_id` 注册，用于推送 `master.events`。
 - agent 连接按 `device_id` 注册，用于推送 `agent.events`。
 - 所有请求带 `reqId`；响应带同一 `reqId`。

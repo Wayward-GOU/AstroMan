@@ -17,7 +17,7 @@ use crate::services::cluster::protocol::{
 };
 use crate::services::cluster::relay::{
     AgentDevice, PoolDevice, RelayAgentConnectPayload, RelayAgentStatus, RelayConnectPayload,
-    RelayInviteOutcome, RelayJobInfo, RelayStatus, RelayTicket,
+    RelayInviteOutcome, RelayJobInfo, RelayStatus, RelayTaskCode, RelayTicket,
 };
 use crate::services::cluster::server::{ClusterMasterStartPayload, ClusterNodeWeight};
 use crate::state::AppState;
@@ -116,6 +116,12 @@ fn local_relay_device(state: &AppState, name_override: Option<&str>) -> AgentDev
         budget: budget.machine_limit,
         version: env!("CARGO_PKG_VERSION").to_string(),
         caps: vec!["relay".to_string(), "consent".to_string()],
+        hardware_id: crate::services::cluster::identity::hardware_id(),
+        node_no: crate::services::cluster::identity::node_no_from_hardware_id(
+            &crate::services::cluster::identity::hardware_id(),
+        ),
+        runtime: "desktop".to_string(),
+        trust_level: "owned".to_string(),
     }
 }
 
@@ -150,7 +156,11 @@ pub async fn cluster_master_create(
     }
     let snapshot = state
         .cluster
-        .create(state.pool.clone(), app, payload)
+        .create(
+            state.pool.clone(),
+            crate::services::cluster::tauri_host(&app),
+            payload,
+        )
         .await?;
     cluster_audit(
         &state,
@@ -385,7 +395,7 @@ pub fn cluster_join_discovered(
     state.policy().ensure_lan(Some(&master.host))?;
     state.cluster_slave.connect(
         state.pool.clone(),
-        app,
+        crate::services::cluster::tauri_host(&app),
         ClusterSlaveConnectPayload {
             master_addr,
             pair_code: String::new(),
@@ -405,9 +415,11 @@ pub fn cluster_slave_connect(
 ) -> Result<ClusterSlaveSnapshot, String> {
     let master = parse_master_addr(&payload.master_addr)?;
     state.policy().ensure_lan(Some(&master.host))?;
-    state
-        .cluster_slave
-        .connect(state.pool.clone(), app, payload)
+    state.cluster_slave.connect(
+        state.pool.clone(),
+        crate::services::cluster::tauri_host(&app),
+        payload,
+    )
 }
 
 /// 从节点会话快照：前端可按 `cluster:slave` 事件刷新
@@ -487,7 +499,10 @@ pub async fn cluster_relay_connect(
 ) -> Result<RelayStatus, String> {
     let saved = payload.clone();
     guard_relay_trust(&state, &payload.url, payload.fingerprint.as_deref())?;
-    let status = state.cluster_relay.connect(Some(app), payload).await?;
+    let status = state
+        .cluster_relay
+        .connect(Some(crate::services::cluster::tauri_host(&app)), payload)
+        .await?;
     remember_relay_trust(&state, &saved, &status);
     // 落盘失败不影响本次连接，只记录日志；下次打开页面会提示重新输入
     if let Err(error) = persist_master_relay(&state, &saved) {
@@ -532,7 +547,10 @@ pub async fn cluster_relay_auto_connect(
     guard_relay_trust(&state, &payload.url, payload.fingerprint.as_deref())?;
     let status = state
         .cluster_relay
-        .connect(Some(app), payload.clone())
+        .connect(
+            Some(crate::services::cluster::tauri_host(&app)),
+            payload.clone(),
+        )
         .await?;
     remember_relay_trust(&state, &payload, &status);
     Ok(status)
@@ -788,6 +806,58 @@ pub async fn cluster_relay_job_invite(
     Ok(outcomes)
 }
 
+/// 生成一次性任务码：临时施压端（通用包 / 容器）用短码自动登记并加入任务
+#[tauri::command]
+pub async fn cluster_relay_task_code_create(
+    state: State<'_, AppState>,
+    relay_job_id: String,
+    ttl_sec: Option<u32>,
+    max_uses: Option<u32>,
+) -> Result<RelayTaskCode, String> {
+    let code = state
+        .cluster_relay
+        .job_task_code_create(
+            &relay_job_id,
+            ttl_sec.unwrap_or(1800),
+            max_uses.unwrap_or(1),
+        )
+        .await?;
+    cluster_audit(
+        &state,
+        None,
+        "relay.task_code.create",
+        Some(serde_json::json!({
+            "relayJobId": relay_job_id,
+            "expiresAt": code.expires_at,
+            "maxUses": code.max_uses,
+        })),
+    );
+    Ok(code)
+}
+
+/// 撤销任务码（不传 code 时撤销该任务下全部任务码）
+#[tauri::command]
+pub async fn cluster_relay_task_code_revoke(
+    state: State<'_, AppState>,
+    relay_job_id: String,
+    code: Option<String>,
+) -> Result<u32, String> {
+    let revoked = state
+        .cluster_relay
+        .job_task_code_revoke(&relay_job_id, code.as_deref())
+        .await?;
+    cluster_audit(
+        &state,
+        None,
+        "relay.task_code.revoke",
+        Some(serde_json::json!({
+            "relayJobId": relay_job_id,
+            "revoked": revoked,
+        })),
+    );
+    Ok(revoked)
+}
+
 /// 取消公网任务下全部待处理邀请
 #[tauri::command]
 pub async fn cluster_relay_job_cancel_invites(
@@ -835,9 +905,11 @@ pub async fn cluster_relay_agent_connect(
 ) -> Result<RelayAgentStatus, String> {
     let saved = payload.clone();
     let device = local_relay_device(&state, payload.name.as_deref());
+    let host: std::sync::Arc<dyn crate::services::cluster::host::ClusterApp> =
+        crate::services::cluster::tauri_host(&app);
     let status = state
         .cluster_relay_agent
-        .connect(Some(app), payload, device)
+        .connect(Some(host), payload, device)
         .await?;
     let token = state.cluster_relay_agent.device_token();
     if let Err(error) = persist_agent_relay(&state, &saved, &token) {
@@ -885,9 +957,11 @@ pub async fn cluster_relay_agent_auto_connect(
         tunnel_port: Some(settings.relay_agent_tunnel_port.max(1)),
     };
     let device = local_relay_device(&state, None);
+    let host: std::sync::Arc<dyn crate::services::cluster::host::ClusterApp> =
+        crate::services::cluster::tauri_host(&app);
     state
         .cluster_relay_agent
-        .connect(Some(app), payload, device)
+        .connect(Some(host), payload, device)
         .await
 }
 
@@ -946,10 +1020,12 @@ pub async fn cluster_relay_agent_invite_respond(
     };
     // 与主控侧校验保持一致：超长名称直接截断，避免接受邀请后才失败
     let node_name: String = node_name.chars().take(64).collect();
+    let host: std::sync::Arc<dyn crate::services::cluster::host::ClusterApp> =
+        crate::services::cluster::tauri_host(&app);
     state
         .cluster_relay_agent
         .accept_and_join(
-            app,
+            host,
             state.pool.clone(),
             state.cluster_slave.clone(),
             &invite_id,
@@ -1096,7 +1172,7 @@ pub fn cluster_presence_start(
 ) -> Result<PresenceStatus, String> {
     let settings = state.settings();
     presence::start(
-        &app,
+        crate::services::cluster::tauri_host(&app),
         &state.data_dir,
         &settings.cluster_device_name,
         settings.cluster_presence_enabled,
@@ -1133,7 +1209,7 @@ pub async fn cluster_invite_send(
     port: u16,
     device_id: Option<String>,
 ) -> Result<MasterInvite, String> {
-    presence::send_invite(&state, job_id, &host, port, device_id).await
+    presence::send_invite(state.inner(), job_id, &host, port, device_id).await
 }
 
 /// 被邀请方处理邀请：接受后立即反向连接主节点
@@ -1143,7 +1219,11 @@ pub fn cluster_invite_respond(
     request_id: String,
     accept: bool,
 ) -> Result<crate::services::cluster::protocol::ClusterSlaveSnapshot, String> {
-    presence::respond(&app, &request_id, accept)
+    presence::respond(
+        &crate::services::cluster::tauri_host(&app),
+        &request_id,
+        accept,
+    )
 }
 
 /* ---------- 历史记录 ---------- */

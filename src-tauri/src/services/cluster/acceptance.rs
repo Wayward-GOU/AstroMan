@@ -18,9 +18,9 @@ use tauri::{AppHandle, Manager};
 use super::client::ClusterSlaveConnectPayload;
 use super::host::ClusterApp;
 use super::server::{ClusterMasterStartPayload, ClusterNodeWeight};
-use crate::commands::stress::{prepare_stress, run_engine, EngineOptions};
 use crate::models::StressConfig;
 use crate::state::AppState;
+use astroman_engine::stress::{prepare_stress, run_engine, EngineOptions};
 
 /* ---------- 本地目标服务 ---------- */
 
@@ -134,7 +134,7 @@ impl MockNode {
 
     fn host(&self) -> Arc<dyn ClusterApp> {
         let handle: AppHandle<MockRuntime> = self.app.handle().clone();
-        Arc::new(handle)
+        Arc::new(crate::services::cluster::TauriHost::new(handle))
     }
 
     fn cleanup(self) {
@@ -264,8 +264,8 @@ fn create_env(node: &MockNode, name: &str, vars: &[(&str, &str)]) -> i64 {
 
 async fn baseline_qps(node: &MockNode, config: StressConfig) -> f64 {
     let state = node.state();
-    let prepared =
-        prepare_stress(&state, config, Arc::new(AtomicBool::new(false))).expect("单机基线准备");
+    let prepared = prepare_stress(state.inner(), config, Arc::new(AtomicBool::new(false)))
+        .expect("单机基线准备");
     let outcome = run_engine(
         prepared,
         0,
@@ -460,8 +460,12 @@ async fn local_multi_interface_engine_requests_every_target() {
         ]
     }))
     .expect("构造本机多接口配置");
-    let prepared = prepare_stress(&node.state(), config, Arc::new(AtomicBool::new(false)))
-        .expect("本机多接口准备");
+    let prepared = prepare_stress(
+        node.state().inner(),
+        config,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .expect("本机多接口准备");
     let outcome = run_engine(
         prepared,
         0,

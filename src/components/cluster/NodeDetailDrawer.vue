@@ -118,12 +118,26 @@ const events = computed<NodeEvent[]>(() => props.node?.events ?? [])
         <h4>身份信息</h4>
         <div class="nd-grid">
           <div class="nd-item">
+            <span>节点编号</span>
+            <b class="mono nd-copy" :title="facts?.nodeNo || ''" @click="copy(facts?.nodeNo || '')">
+              {{ facts?.nodeNo || '未上报' }}
+            </b>
+          </div>
+          <div class="nd-item">
             <span>节点名称</span>
             <b>{{ node.name }}</b>
           </div>
           <div class="nd-item">
             <span>角色</span>
             <b>{{ node.role === 'master' ? '主节点' : '从节点' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>运行形态</span>
+            <b>{{ facts?.runtime === 'headless' ? '通用包（无界面）' : facts?.runtime ? '桌面客户端' : '未上报' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>信任级别</span>
+            <b>{{ facts?.trustLevel === 'borrowed' ? '借用设备' : facts?.trustLevel ? '自有设备' : '未上报' }}</b>
           </div>
           <div class="nd-item">
             <span>设备指纹</span>
@@ -154,6 +168,38 @@ const events = computed<NodeEvent[]>(() => props.node?.events ?? [])
           <div class="nd-item">
             <span>软件版本</span>
             <b class="mono">{{ facts?.appVersion || '未上报' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>CPU 型号</span>
+            <b :title="facts?.cpuBrand || ''">{{ facts?.cpuBrand || '未上报' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>内核版本</span>
+            <b class="mono">{{ facts?.kernelVersion || '未上报' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>默认网关</span>
+            <b class="mono">{{ facts?.gateway || '未上报' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>服务管理</span>
+            <b class="mono">{{ facts?.serviceManager || '未上报' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>容器</span>
+            <b class="mono">
+              {{ facts?.container?.engine ? `${facts.container.engine}${facts.container.containerId ? ' · ' + facts.container.containerId : ''}` : '非容器 / 未上报' }}
+            </b>
+          </div>
+          <div class="nd-item">
+            <span>节点标签</span>
+            <b>{{ facts?.labels?.length ? facts.labels.join('、') : '无' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>网卡地址</span>
+            <b class="mono nd-copy" :title="facts?.interfaces?.map((i) => i.ip).join(', ') || ''" @click="copy(facts?.interfaces?.map((i) => i.ip).join(', ') || '')">
+              {{ facts?.interfaces?.length ? `${facts.interfaces.length} 个地址` : '未上报' }}
+            </b>
           </div>
           <div class="nd-item">
             <span>链路</span>

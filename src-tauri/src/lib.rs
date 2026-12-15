@@ -255,7 +255,7 @@ pub fn run() {
                 let settings = state.settings();
                 if settings.cluster_presence_enabled {
                     if let Err(error) = services::cluster::presence::start(
-                        app.handle(),
+                        services::cluster::tauri_host(app.handle()),
                         &state.data_dir,
                         &settings.cluster_device_name,
                         true,
@@ -649,6 +649,8 @@ pub fn run() {
             commands::cluster::cluster_journal_get,
             commands::cluster::cluster_relay_job_create,
             commands::cluster::cluster_relay_job_invite,
+            commands::cluster::cluster_relay_task_code_create,
+            commands::cluster::cluster_relay_task_code_revoke,
             commands::cluster::cluster_relay_job_cancel_invites,
             commands::cluster::cluster_relay_job_close,
             commands::cluster::cluster_relay_agent_connect,

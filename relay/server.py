@@ -7,7 +7,9 @@
 
 import asyncio
 import contextlib
+import hashlib
 import logging
+import secrets
 from typing import Any, Dict, List, Optional, Set
 
 from . import protocol
@@ -193,6 +195,9 @@ class RelayServer:
             "agent.heartbeat": self._cmd_agent_heartbeat,
             "agents.list": self._cmd_agents_list,
             "job.create": self._cmd_job_create,
+            "job.code.create": self._cmd_job_code_create,
+            "job.code.revoke": self._cmd_job_code_revoke,
+            "agent.claimJob": self._cmd_agent_claim_job,
             "job.invite": self._cmd_job_invite,
             "job.cancel_invites": self._cmd_job_cancel_invites,
             "job.resume": self._cmd_job_resume,
@@ -212,6 +217,7 @@ class RelayServer:
         # relay 重启后旧连接与隧道已全部丢失，遗留 open 任务无法继续，直接关闭释放配额
         for job in self.store.expire_open_jobs(now_ms() + 1):
             await self.invites.cancel_job(job["jobId"])
+            self._cleanup_job_extras(job["orgId"], job["jobId"])
             self._write_audit(
                 "job.closed",
                 org_id=job["orgId"],
@@ -837,6 +843,7 @@ class RelayServer:
         # 熔断组织时关闭全部 open 任务，组织恢复后不会继续占用并发配额
         for job in self.store.close_org_open_jobs(org_id):
             await self.invites.cancel_job(job["jobId"])
+            self._cleanup_job_extras(org_id, job["jobId"])
             self._write_audit(
                 "job.closed",
                 org_id=org_id,
@@ -911,6 +918,10 @@ class RelayServer:
             cores=_int(device.get("cores")),
             mem_gb=_float(device.get("memGb")),
             budget=_int(device.get("budget")),
+            runtime=_text(device.get("runtime"), "desktop")[:16],
+            trust_level=_text(device.get("trustLevel"), "owned")[:16],
+            hardware_id=_text(device.get("hardwareId"))[:128],
+            node_no=_text(device.get("nodeNo"))[:32],
         )
         conn.role = "agent"
         self._bind_device(conn, org_id, device_id)
@@ -1004,6 +1015,184 @@ class RelayServer:
                 "jobToken": job_token,
                 "expiresAt": now_ms() + self.job_manager.job_ttl_ms,
                 "limits": {"maxNodesPerJob": self.config.limits.max_nodes_per_job},
+            },
+        )
+
+    # ---- 一次性任务码（临时设备 / 跑完即退） ----
+
+    def _cleanup_job_extras(self, org_id: str, job_id: str) -> None:
+        """任务结束清理该任务签发的临时设备与任务码。"""
+        device_ids = self.store.cleanup_ephemeral_devices(job_id)
+        for device_id in device_ids:
+            self._write_audit(
+                "device.cleaned",
+                org_id=org_id,
+                device_id=device_id,
+                job_id=job_id,
+                detail={"reason": "ephemeral_job_closed"},
+            )
+
+    async def _cmd_job_code_create(self, conn: _ControlConn, message: dict) -> Optional[dict]:
+        self._require_master(conn)
+        job_id = _text(message.get("jobId")).strip()
+        if not job_id:
+            raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "jobId 不能为空")
+        self._require_job(conn, job_id)
+        ttl = max(60, min(3600, _int(message.get("ttlSec"), 1800)))
+        max_uses = max(1, min(10, _int(message.get("maxUses"), 1)))
+        alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+        code = "".join(secrets.choice(alphabet) for _ in range(8))
+        code_hash = hashlib.sha256(code.encode("utf-8")).digest()
+        expires_at = now_ms() + ttl * 1000
+        self.store.create_job_code(job_id, conn.org_id, code_hash, expires_at, max_uses)
+        self._write_audit(
+            "job.code.created",
+            org_id=conn.org_id,
+            job_id=job_id,
+            detail={"maxUses": max_uses, "expiresAt": expires_at},
+        )
+        return protocol.ok(
+            message.get("reqId"),
+            "job.code.created",
+            {"jobId": job_id, "code": code, "expiresAt": expires_at, "maxUses": max_uses},
+        )
+
+    async def _cmd_job_code_revoke(self, conn: _ControlConn, message: dict) -> Optional[dict]:
+        self._require_master(conn)
+        job_id = _text(message.get("jobId")).strip()
+        if not job_id:
+            raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "jobId 不能为空")
+        self._require_job(conn, job_id)
+        raw_code = _text(message.get("code")).strip().upper()
+        code_hash = hashlib.sha256(raw_code.encode("utf-8")).digest() if raw_code else None
+        revoked = self.store.revoke_job_codes(job_id, code_hash)
+        self._write_audit(
+            "job.code.revoked",
+            org_id=conn.org_id,
+            job_id=job_id,
+            detail={"revoked": revoked},
+        )
+        return protocol.ok(
+            message.get("reqId"),
+            "job.code.revoked",
+            {"jobId": job_id, "revoked": revoked},
+        )
+
+    async def _cmd_agent_claim_job(self, conn: _ControlConn, message: dict) -> Optional[dict]:
+        """未登记 Agent 用一次性任务码加入任务：登记临时设备 → 自动接受 → 签发隧道。"""
+        self._auth_guard(conn)
+        code = _text(message.get("code")).strip().upper()
+        if not code:
+            raise protocol.ProtocolError(protocol.CODE_AUTH, "任务码不能为空")
+        code_hash = hashlib.sha256(code.encode("utf-8")).digest()
+        record = self.store.find_job_code(code_hash)
+        if record is None or record.get("revoked"):
+            self._auth_failed(conn)
+            raise protocol.ProtocolError(protocol.CODE_AUTH, "任务码无效或已撤销")
+        if int(record.get("expiresAt") or 0) <= now_ms():
+            self._auth_failed(conn)
+            raise protocol.ProtocolError(protocol.CODE_AUTH, "任务码已过期")
+        job = self.job_manager.get(record["jobId"])
+        if job is None or job.get("status") != "open":
+            raise protocol.ProtocolError(protocol.CODE_NOT_FOUND, "任务已关闭，任务码失效")
+        org_id = record["orgId"]
+        org = self.store.get_org(org_id)
+        if org is None:
+            raise protocol.ProtocolError(protocol.CODE_AUTH, "组织不存在")
+        if org["status"] != "active":
+            raise protocol.ProtocolError(protocol.CODE_ORG_DISABLED, "组织已被停用")
+        device = message.get("device")
+        if not isinstance(device, dict):
+            device = {}
+        device_id = _text(device.get("deviceId") or device.get("id")).strip()
+        if not device_id:
+            device_id = protocol.new_id("dev")
+        if len(device_id) > 128:
+            raise protocol.ProtocolError(protocol.CODE_PROTOCOL, "deviceId 不能超过 128 个字符")
+        existing = self.store.get_device(org_id, device_id)
+        if existing is not None and existing["status"] != "active":
+            self._auth_failed(conn)
+            raise protocol.ProtocolError(protocol.CODE_AUTH, "设备已被吊销或停用")
+        online = self.registry.count_org(org_id)
+        if online >= self.config.limits.max_online_agents_per_org:
+            raise protocol.ProtocolError(
+                protocol.CODE_LIMIT,
+                "组织在线设备数超过上限 %d" % self.config.limits.max_online_agents_per_org,
+            )
+        consumed = self.store.consume_job_code(code_hash)
+        if consumed is None:
+            self._auth_failed(conn)
+            raise protocol.ProtocolError(protocol.CODE_AUTH, "任务码已使用或已过期")
+        token = new_token(32)
+        labels = device.get("labels")
+        if not isinstance(labels, list):
+            labels = []
+        self.store.upsert_device(
+            org_id=org_id,
+            device_id=device_id,
+            token_hash=token_hash(token),
+            name=_text(device.get("name"), device_id)[:128],
+            labels=[_text(item)[:32] for item in labels][:32],
+            os_name=_text(device.get("os"))[:64],
+            arch=_text(device.get("arch"))[:32],
+            cores=_int(device.get("cores")),
+            mem_gb=_float(device.get("memGb")),
+            budget=_int(device.get("budget")),
+            runtime=_text(device.get("runtime"), "headless")[:16],
+            trust_level=_text(device.get("trustLevel"), "owned")[:16],
+            hardware_id=_text(device.get("hardwareId"))[:128],
+            node_no=_text(device.get("nodeNo"))[:32],
+            ephemeral=1,
+            ephemeral_job=record["jobId"],
+        )
+        conn.role = "agent"
+        self._bind_device(conn, org_id, device_id)
+        device_conn = self.registry.get(org_id, device_id)
+        if device_conn is not None:
+            device_conn.version = _text(device.get("version"))[:64]
+            caps = device.get("caps")
+            if isinstance(caps, list):
+                device_conn.caps = [_text(item)[:32] for item in caps]
+        self._write_audit(
+            "device.enrolled",
+            org_id=org_id,
+            device_id=device_id,
+            job_id=record["jobId"],
+            detail={"peer": conn.peer, "ephemeral": True, "taskCode": True},
+        )
+        self._write_audit(
+            "job.code.claimed",
+            org_id=org_id,
+            device_id=device_id,
+            job_id=record["jobId"],
+            detail={"usedCount": consumed.get("usedCount")},
+        )
+        # 先通知主控授权设备，再签发隧道：主控按 inviteAccepted 把设备加入 relay 白名单
+        await self._notify_masters(
+            org_id,
+            {
+                "type": "master.events",
+                "event": "inviteAccepted",
+                "jobId": record["jobId"],
+                "deviceId": device_id,
+                "inviteId": "task-code",
+                "claimed": True,
+                "ts": now_ms(),
+            },
+        )
+        issued = await self._issue_tunnel(org_id, record["jobId"], device_id, push_master_ticket=True)
+        if issued is None:
+            raise protocol.ProtocolError(protocol.CODE_INTERNAL, "隧道服务不可用", retryable=True)
+        return protocol.ok(
+            message.get("reqId"),
+            "agent.claimed",
+            {
+                "orgId": org_id,
+                "deviceId": device_id,
+                "deviceToken": token,
+                "jobId": record["jobId"],
+                "tunnelId": issued.get("tunnelId"),
+                "expiresAt": issued.get("expiresAt"),
             },
         )
 
@@ -1107,6 +1296,7 @@ class RelayServer:
         self.job_manager.close(job_id)
         await self.invites.cancel_job(job_id)
         self._close_tunnels(self._job_tunnels.pop(job_id, set()))
+        self._cleanup_job_extras(conn.org_id, job_id)
         self._write_audit("job.closed", org_id=conn.org_id, job_id=job_id)
         await self._notify_masters(
             conn.org_id, {"type": "master.events", "event": "jobClosed", "jobId": job_id, "ts": now_ms()}
@@ -1443,6 +1633,7 @@ class RelayServer:
                 org_id = job["orgId"]
                 await self.invites.cancel_job(job_id)
                 self._close_tunnels(self._job_tunnels.pop(job_id, set()))
+                self._cleanup_job_extras(org_id, job_id)
                 self._write_audit("job.expired", org_id=org_id, job_id=job_id)
                 await self._notify_masters(
                     org_id,
@@ -1467,6 +1658,7 @@ class RelayServer:
                 job_id = job["jobId"]
                 await self.invites.cancel_job(job_id)
                 self._close_tunnels(self._job_tunnels.pop(job_id, set()))
+                self._cleanup_job_extras(org_id, job_id)
                 self._write_audit(
                     "job.closed",
                     org_id=org_id,
@@ -1934,6 +2126,7 @@ class RelayServer:
         self.job_manager.close(job_id)
         await self.invites.cancel_job(job_id)
         self._close_tunnels(self._job_tunnels.pop(job_id, set()))
+        self._cleanup_job_extras(job["orgId"], job_id)
         self._write_audit("job.killed", org_id=job["orgId"], job_id=job_id, detail={"source": "admin"})
         await self._notify_masters(
             job["orgId"], {"type": "master.events", "event": "jobClosed", "jobId": job_id, "ts": now_ms()}

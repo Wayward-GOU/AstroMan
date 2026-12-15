@@ -30,7 +30,7 @@ pub fn settings_set(
     // 设备发现开关 / 名称 / 邀请策略跟随设置即时生效，不要求重启
     if saved.cluster_presence_enabled {
         if let Err(error) = crate::services::cluster::presence::start(
-            &app,
+            crate::services::cluster::tauri_host(&app),
             &state.data_dir,
             &saved.cluster_device_name,
             true,

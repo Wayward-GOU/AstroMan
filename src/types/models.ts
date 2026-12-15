@@ -958,6 +958,8 @@ export interface StressConfig {
   envId?: number | null
   /** 集群变量策略：master_wins（默认）/ local_wins */
   varPolicy?: 'master_wins' | 'local_wins'
+  /** 是否允许借用设备（trustLevel=borrowed）接收敏感环境变量 / Cookie / 数据池 */
+  allowBorrowedSensitive?: boolean
   /** 运行期变量：优先级高于环境变量，不落库 */
   vars?: Record<string, string>
   insecure?: boolean

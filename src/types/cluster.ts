@@ -63,6 +63,26 @@ export interface NodeFacts {
   machineId: string
   fdLimit?: number | null
   budget: number
+  /** 硬件指纹（跨重装稳定，用于编号与同机去重） */
+  hardwareId?: string
+  /** 节点编号：AST-XXXXXX */
+  nodeNo?: string
+  /** 运行形态：desktop / headless */
+  runtime?: string
+  /** 信任级别：owned / borrowed */
+  trustLevel?: string
+  alias?: string
+  labels?: string[]
+  interfaces?: Array<{ name: string; ip: string; mac: string; up: boolean }>
+  gateway?: string
+  cpuBrand?: string
+  kernelVersion?: string
+  container?: { engine: string; containerId: string } | null
+  serviceManager?: string
+  capabilities?: string[]
+  maxConcurrency?: number
+  autoAccept?: boolean
+  installedAt?: number
 }
 
 /** 节点链路类型 */
@@ -714,6 +734,14 @@ export interface RelayStatus {
 }
 
 /** relay 公网任务与本地主控任务的映射 */
+/** 一次性任务码：临时施压端用短码自动登记并加入任务 */
+export interface RelayTaskCode {
+  jobId: string
+  code: string
+  expiresAt: number
+  maxUses: number
+}
+
 export interface RelayJobInfo {
   relayJobId: string
   localJobId: number

@@ -1951,6 +1951,8 @@ function nodeFactsDigest(node: {
     ? `${facts.os}${facts.osVersion ? ` ${facts.osVersion}` : ''} · ${facts.arch || '—'}`
     : '未上报'
   return {
+    节点编号: facts?.nodeNo || '未上报',
+    运行形态: facts?.runtime === 'headless' ? '通用包（无界面）' : facts?.runtime ? '桌面客户端' : '未上报',
     系统: system,
     软件版本: facts?.appVersion || '未上报',
     内网IP: facts?.ips?.length ? facts.ips.join('、') : '未上报',

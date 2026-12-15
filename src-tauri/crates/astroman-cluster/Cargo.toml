@@ -1,0 +1,37 @@
+[package]
+name = "astroman-cluster"
+version = "2.0.2"
+edition = "2021"
+description = "AstroMan 分布式压测集群与 relay 客户端（不依赖 GUI/Tauri）"
+
+[dependencies]
+astroman-proto = { path = "../astroman-proto" }
+astroman-engine = { path = "../astroman-engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = [
+  "time", "sync", "rt", "rt-multi-thread", "net", "io-util", "io-std", "macros", "fs", "signal"
+] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+native-tls = "0.2"
+tokio-native-tls = "0.3"
+futures-util = "0.3"
+rusqlite = { version = "0.41", features = ["bundled"] }
+parking_lot = "0.12"
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk", "network"] }
+log = "0.4"
+base64 = "0.22"
+aes-gcm = "0.10"
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
+hkdf = "0.12"
+sha2 = "0.10"
+hmac = "0.12"
+reqwest = { version = "0.12", default-features = false, features = [
+  "json", "stream", "native-tls", "gzip", "brotli", "deflate", "http2", "multipart", "socks"
+] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+r2d2 = "0.8"
+r2d2_sqlite = "0.36"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

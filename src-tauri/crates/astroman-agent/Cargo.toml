@@ -1,0 +1,29 @@
+[package]
+name = "astroman-agent"
+version = "2.0.2"
+edition = "2021"
+description = "AstroMan 通用压测包（无界面节点，不依赖 Tauri/GTK/WebKit）"
+
+[[bin]]
+name = "astroman-agent"
+path = "src/main.rs"
+
+[dependencies]
+astroman-proto = { path = "../astroman-proto" }
+astroman-engine = { path = "../astroman-engine" }
+astroman-cluster = { path = "../astroman-cluster" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = [
+  "time", "sync", "rt", "rt-multi-thread", "net", "io-util", "io-std", "macros", "fs", "signal"
+] }
+parking_lot = "0.12"
+r2d2 = "0.8"
+r2d2_sqlite = "0.36"
+rusqlite = { version = "0.41", features = ["bundled"] }
+log = "0.4"
+env_logger = "0.11"
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk", "network"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "json", "stream", "native-tls", "gzip", "brotli", "deflate", "http2", "multipart", "socks"
+] }

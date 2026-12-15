@@ -138,6 +138,7 @@ import type {
   RelayPoolDevice,
   RelaySettingsView,
   RelayStatus,
+  RelayTaskCode,
   RelayTicket,
   StressBudget,
   VarAuditReport,
@@ -674,6 +675,22 @@ export const clusterRelayJobCancelInvites = (jobId: string) =>
 
 export const clusterRelayJobClose = (jobId: string) =>
   invoke<void>('cluster_relay_job_close', { jobId })
+
+/** 生成一次性任务码：临时施压端用短码自动登记并加入任务 */
+export const clusterRelayTaskCodeCreate = (
+  relayJobId: string,
+  ttlSec?: number,
+  maxUses?: number,
+) =>
+  invoke<RelayTaskCode>('cluster_relay_task_code_create', {
+    relayJobId,
+    ttlSec,
+    maxUses,
+  })
+
+/** 撤销任务码（不传 code 时撤销该任务全部任务码） */
+export const clusterRelayTaskCodeRevoke = (relayJobId: string, code?: string) =>
+  invoke<number>('cluster_relay_task_code_revoke', { relayJobId, code })
 
 /* ---------- P4：被邀请端（relay agent） ---------- */
 

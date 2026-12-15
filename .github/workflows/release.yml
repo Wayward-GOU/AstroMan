@@ -73,6 +73,314 @@ jobs:
           id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
+  agent_linux:
+    name: 打包 Linux 通用压测包
+    needs: [preflight, create_release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - name: 安装 Rust 构建依赖（无 GUI 库）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
+      - name: 构建 astroman-agent
+        working-directory: src-tauri
+        run: cargo build -p astroman-agent --bin astroman-agent --release
+      - name: 组装「解压即启动」包并自检
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          pkg="dist-agent/pkg-linux-x86_64"
+          rm -rf "$pkg"
+          mkdir -p "$pkg"
+          cp src-tauri/target/release/astroman-agent "$pkg/astroman-agent"
+          cp deploy/agent/package/start.sh deploy/agent/package/README.txt "$pkg/"
+          chmod +x "$pkg/astroman-agent" "$pkg/start.sh"
+          tar -czf "astroman-agent-${version}-linux-x86_64.tar.gz" -C "$pkg" .
+          cp "astroman-agent-${version}-linux-x86_64.tar.gz" astroman-agent-linux-x86_64.tar.gz
+          for file in "astroman-agent-${version}-linux-x86_64.tar.gz" astroman-agent-linux-x86_64.tar.gz; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
+          check="$(mktemp -d)"
+          tar -xzf "astroman-agent-${version}-linux-x86_64.tar.gz" -C "$check"
+          test -x "$check/start.sh"
+          "$check/start.sh" --help >/dev/null
+          rm -rf "$check"
+          mkdir -p dist-agent/out
+          mv astroman-agent-*.tar.gz astroman-agent-*.tar.gz.sha256 dist-agent/out/
+      - name: 上传 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${GITHUB_REF_NAME}" dist-agent/out/* --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-linux-x86_64
+          path: dist-agent/out
+
+  agent_macos:
+    name: 打包 macOS 通用压测包
+    needs: [preflight, create_release]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin aarch64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: agent-macos
+      - name: 构建双架构并合成 universal
+        working-directory: src-tauri
+        run: |
+          cargo build -p astroman-agent --bin astroman-agent --release --target x86_64-apple-darwin
+          cargo build -p astroman-agent --bin astroman-agent --release --target aarch64-apple-darwin
+          mkdir -p ../dist-agent/pkg-macos-universal
+          lipo -create \
+            target/x86_64-apple-darwin/release/astroman-agent \
+            target/aarch64-apple-darwin/release/astroman-agent \
+            -output ../dist-agent/pkg-macos-universal/astroman-agent
+          ../dist-agent/pkg-macos-universal/astroman-agent --version
+      - name: ad-hoc 签名并组装「解压即启动」包
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          pkg="dist-agent/pkg-macos-universal"
+          # Apple Silicon 要求至少 ad-hoc 签名；lipo 之后重新签名，避免合并后签名失效
+          codesign --force --sign - "$pkg/astroman-agent"
+          codesign --verify --strict --verbose=2 "$pkg/astroman-agent"
+          cp deploy/agent/package/start.sh deploy/agent/package/README.txt "$pkg/"
+          chmod +x "$pkg/astroman-agent" "$pkg/start.sh"
+          tar -czf "astroman-agent-${version}-macos-universal.tar.gz" -C "$pkg" .
+          cp "astroman-agent-${version}-macos-universal.tar.gz" astroman-agent-macos-universal.tar.gz
+          for file in "astroman-agent-${version}-macos-universal.tar.gz" astroman-agent-macos-universal.tar.gz; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
+          check="$(mktemp -d)"
+          tar -xzf "astroman-agent-${version}-macos-universal.tar.gz" -C "$check"
+          test -x "$check/start.sh"
+          "$check/start.sh" --help >/dev/null
+          rm -rf "$check"
+          mkdir -p dist-agent/out
+          mv astroman-agent-*.tar.gz astroman-agent-*.tar.gz.sha256 dist-agent/out/
+      - name: 上传 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${GITHUB_REF_NAME}" dist-agent/out/* --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-macos-universal
+          path: dist-agent/out
+
+  agent_windows:
+    name: 打包 Windows 通用压测包
+    needs: [preflight, create_release]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: agent-windows
+      - name: 构建 astroman-agent
+        working-directory: src-tauri
+        run: cargo build -p astroman-agent --bin astroman-agent --release
+      - name: 组装「解压即启动」包并自检
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = node -p "require('./package.json').version"
+          $pkg = "dist-agent/pkg-windows-x86_64"
+          if (Test-Path $pkg) { Remove-Item $pkg -Recurse -Force }
+          New-Item -ItemType Directory -Path $pkg -Force | Out-Null
+          Copy-Item src-tauri/target/release/astroman-agent.exe "$pkg\astroman-agent.exe" -Force
+          Copy-Item deploy/agent/package/start.bat,deploy/agent/package/README.txt $pkg -Force
+          $zip = "astroman-agent-$version-windows-x86_64.zip"
+          Compress-Archive -Path "$pkg\*" -DestinationPath $zip -Force
+          Copy-Item $zip "astroman-agent-windows-x86_64.zip" -Force
+          foreach ($file in @($zip, "astroman-agent-windows-x86_64.zip")) {
+            $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower()
+            "$hash  $file" | Out-File -Encoding ascii "$file.sha256"
+          }
+          $check = Join-Path $env:TEMP ("astroman-agent-check-" + [Guid]::NewGuid().ToString("N"))
+          Expand-Archive -Path $zip -DestinationPath $check -Force
+          if (-not (Test-Path "$check\start.bat")) { throw "package missing start.bat" }
+          & "$check\astroman-agent.exe" up --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "agent --help failed: $LASTEXITCODE" }
+          Remove-Item $check -Recurse -Force
+          New-Item -ItemType Directory -Path "dist-agent/out" -Force | Out-Null
+          Move-Item -Path $zip, "$zip.sha256", "astroman-agent-windows-x86_64.zip", "astroman-agent-windows-x86_64.zip.sha256" -Destination "dist-agent/out" -Force
+      - name: 上传 Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $files = Get-ChildItem dist-agent/out -File | ForEach-Object { $_.FullName }
+          gh release upload "${{ github.ref_name }}" $files --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-windows-x86_64
+          path: dist-agent/out
+
+  agent_manifest:
+    name: 生成通用包 manifest
+    needs: [agent_linux, agent_macos, agent_windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: 汇总 sha256 生成 manifest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p agent-dist
+          gh release download "${GITHUB_REF_NAME}" --pattern 'astroman-agent-*' --dir agent-dist --clobber
+          node <<'NODE'
+          const fs = require('fs')
+          const path = require('path')
+          const version = require('./package.json').version
+          const files = fs.readdirSync('agent-dist')
+          const platforms = {}
+          const pattern = /^astroman-agent-(.+)-(linux-x86_64|linux-aarch64|macos-universal|windows-x86_64)\.(?:tar\.gz|zip)$/
+          for (const name of files) {
+            const match = name.match(pattern)
+            if (!match) continue
+            const platform = match[2]
+            const shaName = `${name}.sha256`
+            if (!files.includes(shaName)) throw new Error(`missing sha256 for ${name}`)
+            const sha = fs.readFileSync(path.join('agent-dist', shaName), 'utf8').trim().split(/\s+/)[0]
+            const ext = name.endsWith('.zip') ? 'zip' : 'tar.gz'
+            const fixedFile = `astroman-agent-${platform}.${ext}`
+            const fixedShaFile = `${fixedFile}.sha256`
+            let fixedSha = ''
+            if (files.includes(fixedShaFile)) {
+              fixedSha = fs.readFileSync(path.join('agent-dist', fixedShaFile), 'utf8').trim().split(/\s+/)[0]
+            }
+            platforms[platform] = {
+              version: match[1],
+              file: name,
+              sha256: sha,
+              fixedFile,
+              fixedSha256: fixedSha,
+              start: platform === 'windows-x86_64' ? 'start.bat' : 'start.sh',
+              supported: ['linux-x86_64', 'macos-universal', 'windows-x86_64'].includes(platform),
+            }
+          }
+          for (const required of ['linux-x86_64', 'macos-universal', 'windows-x86_64']) {
+            if (!platforms[required]) throw new Error(`missing platform package: ${required}`)
+            if (!platforms[required].fixedSha256) throw new Error(`missing fixed alias sha256: ${required}`)
+          }
+          const manifest = {
+            schema: 1,
+            latest: version,
+            minSupported: version,
+            publishedAt: new Date().toISOString(),
+            platforms,
+          }
+          fs.writeFileSync('agent-dist/manifest.json', JSON.stringify(manifest, null, 2) + '\n')
+          NODE
+          cat agent-dist/manifest.json
+          gh release upload "${GITHUB_REF_NAME}" agent-dist/manifest.json --clobber
+      - name: 上传安装脚本到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}"             deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/install.ps1             --clobber
+
+  agent_dist:
+    name: 汇总分发目录并发布到服务器
+    needs: [agent_manifest]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载 Release 通用包资产并校验完整性
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf agent-dist
+          mkdir -p agent-dist
+          gh release download "${GITHUB_REF_NAME}" --pattern 'astroman-agent-*' --dir agent-dist --clobber
+          gh release download "${GITHUB_REF_NAME}" --pattern 'manifest.json' --dir agent-dist --clobber
+          node <<'NODE'
+          const fs = require('fs')
+          const path = require('path')
+          const crypto = require('crypto')
+          const manifest = JSON.parse(fs.readFileSync('agent-dist/manifest.json', 'utf8'))
+          if (manifest.latest !== require('./package.json').version) {
+            throw new Error(`manifest.latest ${manifest.latest} != package.json ${require('./package.json').version}`)
+          }
+          const verify = (file, expected) => {
+            const actual = crypto
+              .createHash('sha256')
+              .update(fs.readFileSync(path.join('agent-dist', file)))
+              .digest('hex')
+            if (actual !== String(expected).toLowerCase()) {
+              throw new Error(`sha256 mismatch: ${file}`)
+            }
+          }
+          for (const [platform, info] of Object.entries(manifest.platforms)) {
+            verify(info.file, info.sha256)
+            if (info.fixedFile && info.fixedSha256) verify(info.fixedFile, info.fixedSha256)
+            console.log(`✓ ${platform}: ${info.file} (${info.sha256.slice(0, 12)}…)`)
+          }
+          NODE
+          # 同步安装脚本到分发目录，方便直接用 http://<分发站>/install.sh 安装系统服务
+          cp deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/install.ps1 agent-dist/
+          ls -lh agent-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-dist
+          path: agent-dist
+          retention-days: 30
+      - name: 上传到分发服务器（配置 AGENT_DIST_* 后自动执行）
+        env:
+          AGENT_DIST_SSH_HOST: ${{ secrets.AGENT_DIST_SSH_HOST }}
+          AGENT_DIST_PATH: ${{ secrets.AGENT_DIST_PATH }}
+          AGENT_DIST_SSH_KEY: ${{ secrets.AGENT_DIST_SSH_KEY }}
+          AGENT_DIST_PORT: ${{ secrets.AGENT_DIST_PORT }}
+          AGENT_DIST_URL: ${{ vars.AGENT_DIST_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AGENT_DIST_SSH_HOST}" ]; then
+            echo "::notice::未配置 AGENT_DIST_SSH_HOST，跳过服务器上传；产物已在 GitHub Release 与 workflow artifact「agent-dist」中"
+            exit 0
+          fi
+          # 统一分发目录：服务器 /app/astroman（可用 AGENT_DIST_PATH 覆盖）
+          DIST_PATH="${AGENT_DIST_PATH:-/app/astroman}"
+          if [ -z "${AGENT_DIST_SSH_KEY}" ]; then
+            echo "::error::已配置 AGENT_DIST_SSH_HOST 但缺少 AGENT_DIST_SSH_KEY"; exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "${AGENT_DIST_SSH_KEY}" > ~/.ssh/agent_dist_key
+          chmod 600 ~/.ssh/agent_dist_key
+          PORT="${AGENT_DIST_PORT:-22}"
+          SSH_CMD=(ssh -i ~/.ssh/agent_dist_key -p "${PORT}" -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes "${AGENT_DIST_SSH_HOST}")
+          "${SSH_CMD[@]}" "mkdir -p '${DIST_PATH}'"
+          tar -czf - -C agent-dist . | "${SSH_CMD[@]}" "tar -xzf - -C '${DIST_PATH}'"
+          rm -f ~/.ssh/agent_dist_key
+          echo "已发布到 ${AGENT_DIST_SSH_HOST}:${DIST_PATH}"
+          if [ -n "${AGENT_DIST_URL}" ]; then
+            echo "分发地址：${AGENT_DIST_URL%/}/manifest.json"
+          fi
+
   publish:
     name: Build ${{ matrix.platform }} ${{ matrix.target }}
     needs: [preflight, create_release]

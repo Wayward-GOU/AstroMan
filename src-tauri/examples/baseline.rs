@@ -15,7 +15,7 @@ use astroman_lib::bench_api::{BenchDocsCache, BenchDocsPreparePayload};
 use rusqlite::{params, Connection};
 use serde_json::json;
 
-const SCHEMA: &str = include_str!("../src/db/schema.sql");
+const SCHEMA: &str = include_str!("../crates/astroman-proto/src/db/schema.sql");
 
 fn main() {
     let check = std::env::args().any(|arg| arg == "--check");

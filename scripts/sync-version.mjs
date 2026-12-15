@@ -2,10 +2,11 @@
 /**
  * 版本号同步脚本
  *
- * 版本号在三个文件里各存一份，发版时最容易漏改其中一个：
- *   - package.json            （前端与 package-lock）
- *   - src-tauri/tauri.conf.json（安装包 / 关于页显示的版本）
- *   - src-tauri/Cargo.toml     （Rust 侧版本）
+ * 版本号在多个文件里各存一份，发版时最容易漏改其中一个：
+ *   - package.json                         （前端与 package-lock）
+ *   - src-tauri/tauri.conf.json            （安装包 / 关于页显示的版本）
+ *   - src-tauri/Cargo.toml                 （桌面端 Rust 版本）
+ *   - src-tauri/crates/astroman-{proto,engine,cluster,agent}/Cargo.toml（通用包与核心 crate 版本）
  *
  * 用法：
  *   node scripts/sync-version.mjs            # 只校验，不一致就退出码 1（CI 用这个）
@@ -34,17 +35,21 @@ const targets = [
     write: (text, version) =>
       text.replace(/("version"\s*:\s*")[^"]+(")/, `$1${version}$2`),
   },
-  {
-    file: 'src-tauri/Cargo.toml',
+  ...['src-tauri/Cargo.toml',
+    'src-tauri/crates/astroman-proto/Cargo.toml',
+    'src-tauri/crates/astroman-engine/Cargo.toml',
+    'src-tauri/crates/astroman-cluster/Cargo.toml',
+    'src-tauri/crates/astroman-agent/Cargo.toml'].map((file) => ({
+    file,
     // 只取第一个顶层的 version，避免命中 [dependencies.x] 里的 version
     read: (text) => {
       const match = /^\s*version\s*=\s*"([^"]+)"/m.exec(text)
-      if (!match) throw new Error('Cargo.toml 里找不到顶层 version')
+      if (!match) throw new Error(`${file} 里找不到顶层 version`)
       return match[1]
     },
     write: (text, version) =>
       text.replace(/^(\s*version\s*=\s*")[^"]+(")/m, `$1${version}$2`),
-  },
+  })),
 ]
 
 const SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/

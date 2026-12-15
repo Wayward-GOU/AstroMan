@@ -94,8 +94,10 @@ mod tests {
 
     fn memory_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(include_str!("../db/schema.sql"))
-            .unwrap();
+        conn.execute_batch(include_str!(
+            "../../crates/astroman-proto/src/db/schema.sql"
+        ))
+        .unwrap();
         conn
     }
 

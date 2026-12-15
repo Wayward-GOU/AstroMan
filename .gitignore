@@ -112,6 +112,9 @@ config/local.*
 *.rar
 release/
 package/
+# 文档目录中的发布说明需要入库（release/ 仅忽略发布产物目录）
+!docs/release/
+!docs/release/**
 
 node_modules/
 dist/

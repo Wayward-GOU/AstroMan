@@ -206,10 +206,13 @@ dependencies = [
 
 [[package]]
 name = "astroman"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "astroman-cluster",
+ "astroman-engine",
+ "astroman-proto",
  "base64 0.22.1",
  "bytes",
  "calamine",
@@ -256,6 +259,101 @@ dependencies = [
  "windows-sys 0.60.2",
  "x25519-dalek",
  "zip",
+]
+
+[[package]]
+name = "astroman-agent"
+version = "2.0.2"
+dependencies = [
+ "astroman-cluster",
+ "astroman-engine",
+ "astroman-proto",
+ "env_logger",
+ "log",
+ "parking_lot",
+ "r2d2",
+ "r2d2_sqlite",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+]
+
+[[package]]
+name = "astroman-cluster"
+version = "2.0.2"
+dependencies = [
+ "aes-gcm",
+ "astroman-engine",
+ "astroman-proto",
+ "base64 0.22.1",
+ "futures-util",
+ "hkdf",
+ "hmac",
+ "log",
+ "native-tls",
+ "parking_lot",
+ "r2d2",
+ "r2d2_sqlite",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "tokio",
+ "tokio-native-tls",
+ "tokio-tungstenite",
+ "uuid",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "astroman-engine"
+version = "2.0.2"
+dependencies = [
+ "astroman-proto",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "libc",
+ "log",
+ "parking_lot",
+ "regex",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "astroman-proto"
+version = "2.0.2"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "base64 0.22.1",
+ "chrono",
+ "libc",
+ "log",
+ "parking_lot",
+ "r2d2",
+ "r2d2_sqlite",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "uuid",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

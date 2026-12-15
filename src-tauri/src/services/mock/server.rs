@@ -735,8 +735,10 @@ mod tests {
         let dir = crate::util::test_dir("mock-server");
         let db = dir.join("astroman.db");
         let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(include_str!("../../db/schema.sql"))
-            .unwrap();
+        conn.execute_batch(include_str!(
+            "../../../crates/astroman-proto/src/db/schema.sql"
+        ))
+        .unwrap();
         let now = crate::util::now_ms();
         conn.execute(
             "INSERT INTO projects (name, created_at, updated_at) VALUES ('Mock', ?1, ?1)",

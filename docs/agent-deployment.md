@@ -1,0 +1,373 @@
+# AstroMan 通用压测包（astroman-agent）使用与部署说明
+
+> 配套设计：[agent-universal-package-tech-plan.md](agent-universal-package-tech-plan.md)
+> 适用版本：v2.0.1+
+
+通用包是**不需要安装桌面客户端**的施压节点：下载解压后执行 `./start.sh`（Windows 为 `start.bat`）即可启动，复用主控同一套协议 v3、压测引擎、加密下发与报告口径。
+
+---
+
+## 0. 最快上手（一条命令）
+
+发布流水线会在推送 `v*` 标签时自动构建三个平台的「解压即启动」包，上传 GitHub Release，并在配置了服务器密钥后自动同步到你的公网 / 内网静态分发目录。
+
+下面的 `<分发地址>` 换成你的静态分发地址即可，例如：
+
+```text
+http://47.109.109.11:8000/api/version/download
+```
+
+（对应服务器上的统一分发目录 `/app/astroman`，详见第 5 节。）
+
+### Linux x86_64
+
+```bash
+mkdir -p ~/astroman-agent && cd ~/astroman-agent
+wget http://<分发地址>/astroman-agent-linux-x86_64.tar.gz
+tar -xzf astroman-agent-linux-x86_64.tar.gz
+./start.sh --name linux-01
+```
+
+一条命令版：
+
+```bash
+wget -qO- http://<分发地址>/astroman-agent-linux-x86_64.tar.gz | tar -xz && ./start.sh --name linux-01
+```
+
+### macOS（Apple Silicon / Intel 通用）
+
+```bash
+mkdir -p ~/astroman-agent && cd ~/astroman-agent
+curl -fLO http://<分发地址>/astroman-agent-macos-universal.tar.gz
+tar -xzf astroman-agent-macos-universal.tar.gz
+./start.sh --name mac-01
+```
+
+一条命令版：
+
+```bash
+curl -fsSL http://<分发地址>/astroman-agent-macos-universal.tar.gz | tar -xz && ./start.sh --name mac-01
+```
+
+> macOS 命令行下载默认不带隔离属性；如从浏览器下载后提示「无法验证开发者」，执行
+> `xattr -dr com.apple.quarantine ./astroman-agent` 或改用上面的命令行下载。
+
+### Windows x86_64（PowerShell）
+
+```powershell
+cd $HOME\Downloads
+Invoke-WebRequest -Uri "http://<分发地址>/astroman-agent-windows-x86_64.zip" -OutFile "astroman-agent-windows-x86_64.zip"
+Expand-Archive -Path "astroman-agent-windows-x86_64.zip" -DestinationPath "astroman-agent" -Force
+cd astroman-agent
+.\start.bat --name win-01
+```
+
+一条命令版：
+
+```powershell
+Invoke-WebRequest -Uri "http://<分发地址>/astroman-agent-windows-x86_64.zip" -OutFile "agent.zip"; Expand-Archive agent.zip -DestinationPath agent -Force; cd agent; .\start.bat --name win-01
+```
+
+### 启动后会发生什么
+
+1. 首次运行自动在包目录生成 / 读取 `agent.json`，数据放在包目录 `data/`；
+2. 默认以**局域网在线池**模式运行，监听 UDP/TCP 17803 广播与接收邀请，终端显示节点设备号与节点名；
+3. 主控（AstroMan 桌面端）进入「分布式压测 → 在线设备」，同网段会看到带 `AST-XXXXXX` 编号的节点；
+4. 默认邀请需要本机确认：另开终端执行 `./astroman-agent invites` 查看，`./astroman-agent accept <邀请ID>` 接受；启动时加 `--auto-accept` 可自动接受；
+5. 当前终端保持前台运行，按 `Ctrl+C` 停止；需要开机自启 / 后台服务时使用第 3 节的安装脚本。
+
+### 指定版本 / 校验完整性
+
+文件名带版本号可固定版本，例如当前 `2.0.1`：
+
+```bash
+# Linux 示例，macOS 把平台换成 macos-universal，Windows 换成 windows-x86_64.zip
+wget http://<分发地址>/astroman-agent-2.0.1-linux-x86_64.tar.gz
+wget http://<分发地址>/astroman-agent-2.0.1-linux-x86_64.tar.gz.sha256
+sha256sum -c astroman-agent-2.0.1-linux-x86_64.tar.gz.sha256
+tar -xzf astroman-agent-2.0.1-linux-x86_64.tar.gz
+./start.sh
+```
+
+固定文件名（`astroman-agent-linux-x86_64.tar.gz` 等）指向最新发布；`manifest.json` 里同时列出所有平台当前版本与 sha256。
+
+---
+
+## 1. 三种接入方式
+
+| 方式 | 场景 | 是否需要 relay | 启动命令 |
+| --- | --- | --- | --- |
+| 局域网在线池（默认） | 同网段空闲设备，主控在线设备发现并邀请 | 否 | `./start.sh` |
+| 局域网任务加入 | 临时加入某次任务的指定主节点 | 否 | `./start.sh --master 192.168.1.10:17801 --code 123456`（审批模式加 `--request`） |
+| relay 公网 / 跨网段 | 主控与施压机互不可达 | 是 | `./start.sh --relay 'astroman://relay?...'` |
+
+内网可路由的跨 VLAN 场景直接填写主控内网地址即可直连；只有双方确实无法互相访问时才需要部署 relay。
+
+启动参数（Linux / macOS 用 `./start.sh ...`，Windows 用 `.\start.bat ...`，参数一致）：
+
+| 参数 | 说明 |
+| --- | --- |
+| `--name NAME` | 节点展示名（默认主机名） |
+| `--labels a,b` | 设备标签 |
+| `--auto-accept` | 自动接受主控邀请（默认人工确认） |
+| `--max-concurrency N` | 并发硬上限（0 = 本机预算） |
+| `--trust owned\|borrowed` | 信任级别，默认 owned |
+| `--master HOST:PORT --code CODE` | 加入指定主节点任务（一次性，`--request` 可走审批配对） |
+| `--relay 'astroman://relay?...'` | 登记并进入 relay 模式（加入串由主控生成） |
+| `--task CODE --relay-url HOST:PORT` | 一次性任务码认领（可加 `--tunnel-port` / `--fingerprint`） |
+| `--config PATH` / `--data-dir PATH` | 覆盖配置 / 数据目录（默认包内 `agent.json` 与 `data/`） |
+| `--help` | 打印完整帮助 |
+
+---
+
+## 2. 包内文件与配置
+
+解压后的目录（所有平台内容一致）：
+
+```text
+astroman-agent / astroman-agent.exe   节点主程序（不依赖 Tauri / GTK / WebKit）
+start.sh / start.bat                  一键启动脚本
+README.txt                            离线说明
+agent.json                            首次启动自动生成（0600），之后可自行修改
+data/                                 首次启动自动创建的数据与状态目录
+```
+
+> 包内不预置 `agent.json`、不覆盖用户配置：升级时把新包的二进制 / 启动脚本覆盖到原目录即可，已有 `agent.json`、`data/`、`agent.token` 保持不变。
+
+首次启动生成的 `agent.json` 默认内容：
+
+```json
+{
+  "mode": "daemon",
+  "transport": "lan",
+  "relay": { "url": "", "tunnelPort": 8443, "fingerprint": "", "orgId": "", "tls": true },
+  "device": { "name": "", "labels": [], "trustLevel": "owned", "maxConcurrency": 0 },
+  "policy": { "autoAccept": false },
+  "tokenFile": "",
+  "dataDir": "data",
+  "logLevel": "info"
+}
+```
+
+- 启动脚本传入的 `--name` / `--labels` / `--auto-accept` 等参数会写回包内 `agent.json`，下次直接 `./start.sh` 沿用；
+- 可执行文件同目录存在 `agent.json` 时，包内执行 `./astroman-agent status` 等管理命令会自动使用它，无需手写 `--config`；
+- 令牌（relay 设备令牌）以 0600 保存在配置同目录 `agent.token`。
+
+---
+
+## 3. 长期后台运行（可选）
+
+`./start.sh` 是前台运行，适合临时节点、容器或终端值守。需要开机自启时使用系统服务安装脚本（同样从分发站下载安装包并校验 sha256）：
+
+### Linux + systemd
+
+```bash
+# 下载安装脚本（或使用仓库 deploy/agent/install.sh）
+curl -fsSL http://<分发地址>/install.sh -o install.sh
+sudo bash install.sh --lan --auto-accept --name web-01 \
+  --mirror http://<分发地址>
+```
+
+- `--mirror` 指向静态分发目录（含 `manifest.json` 与包）；
+- 离线安装：`sudo bash install.sh --offline ./astroman-agent-2.0.1-linux-x86_64.tar.gz --lan --auto-accept`；
+- 一次性加入任务：`sudo bash install.sh --master 192.168.1.10:17801 --code 123456 --mirror ...`。
+
+### macOS + launchd
+
+```bash
+bash install-mac.sh --user --lan --auto-accept --name mac-01 --mirror http://<分发地址>
+# 系统级服务：sudo bash install-mac.sh --lan --mirror ...
+```
+
+### Windows（管理员 PowerShell）
+
+```powershell
+.\install.ps1 -Lan -AutoAccept -Name win-01 -Mirror http://<分发地址>
+.\install.ps1 -Master 192.168.1.10:17801 -Code 123456 -Mirror http://<分发地址>
+```
+
+### Docker
+
+```bash
+docker build -f deploy/agent/Dockerfile -t astroman-agent:latest .
+docker run -d --name astroman-agent --restart unless-stopped --network host --stop-timeout 15 \
+  -e ASTROMAN_LAN=1 -e ASTROMAN_AUTO_ACCEPT=1 -e ASTROMAN_NAME=web-01 \
+  -v astroman-agent-data:/var/lib/astroman-agent \
+  astroman-agent:latest
+
+# 一次性任务码（跑完自动退出）
+docker run --rm --stop-timeout 15 \
+  -e ASTROMAN_TASK_CODE=ABCD2345 -e ASTROMAN_RELAY_URL=relay.example.com:18443 \
+  astroman-agent:latest join
+```
+
+> `install.sh` / `install-mac.sh` / `install.ps1` 位于仓库 `deploy/agent/`，也会随 Release 与分发目录同步（即 `http://<分发地址>/install.sh`）；它们不依赖包内 `start.sh`，会自行初始化系统服务与配置。
+
+---
+
+## 4. 常用管理命令
+
+在包目录内执行（`astroman-agent` 会自动发现同目录 `agent.json`）：
+
+```text
+./astroman-agent status [--json] [--quiet]     # 节点编号、设备号、IP、运行状态、待处理邀请
+./astroman-agent invites                        # 查看待处理邀请
+./astroman-agent accept <邀请ID>                # 人工确认接受（默认策略）
+./astroman-agent reject <邀请ID>                # 拒绝邀请
+./astroman-agent pause | resume                 # 暂停 / 恢复接受邀请
+./astroman-agent start | stop | restart         # 启停系统服务（使用安装脚本注册后可用）
+./astroman-agent logs                           # 查看最近日志（服务模式）
+./astroman-agent uninstall [--purge]            # 卸载服务与二进制；--purge 清配置/令牌/数据
+```
+
+Windows 把 `./astroman-agent` 换成 `.\astroman-agent.exe`。前台运行模式下管理命令通过本机控制文件提交给当前进程（邀请回复、暂停等即时生效）。
+
+---
+
+## 5. 发布与分发服务器（自动打包 + 自动上传）
+
+### 5.1 产物与命名
+
+每次推送 `v*` 标签由 `.github/workflows/release.yml` 自动构建，每个平台产出**版本化包** + **最新固定别名** + `.sha256`：
+
+| 平台 | 版本化文件 | 最新固定别名 |
+| --- | --- | --- |
+| Linux x86_64 | `astroman-agent-<version>-linux-x86_64.tar.gz` | `astroman-agent-linux-x86_64.tar.gz` |
+| macOS universal（arm64 + x86_64） | `astroman-agent-<version>-macos-universal.tar.gz` | `astroman-agent-macos-universal.tar.gz` |
+| Windows x86_64 | `astroman-agent-<version>-windows-x86_64.zip` | `astroman-agent-windows-x86_64.zip` |
+
+另有汇总 `manifest.json`（`latest` / 各平台 `file`、`sha256`、固定别名、`start` 脚本名）。包内顶层即 `astroman-agent`、`start.sh`/`start.bat`、`agent.json`、`README.txt`，解压后直接 `./start.sh`。
+
+### 5.2 发布流水线
+
+```text
+push tag v2.0.1
+  → preflight（版本号一致 + relay 测试）
+  → create_release
+  → agent_linux / agent_macos / agent_windows（编译、ad-hoc 签名、打包、自检 start.sh --help）
+  → agent_manifest（汇总 sha256 生成 manifest.json）
+  → agent_dist（下载并校验全部资产 → Actions artifact「agent-dist」→ 可选上传分发服务器）
+```
+
+- 构建通用包的 job **不再安装 WebKitGTK / GTK / 前端依赖**，只编译 Rust agent crate，验证不依赖桌面 GUI；
+- macOS 在 `lipo` 合并 universal 后会重新 ad-hoc `codesign`，避免 Apple Silicon 因签名失效无法执行；
+- 每个平台打包后会解压并运行 `start.sh --help` / `agent --help` 自检。
+
+### 5.3 自动上传到你的服务器（一次性配置）
+
+在 GitHub 仓库 `Settings → Secrets and variables → Actions` 配置：
+
+| 类型 | 名称 | 示例 / 说明 |
+| --- | --- | --- |
+| Secret | `AGENT_DIST_SSH_HOST` | `root@47.109.109.11`（服务端需有 ssh、tar、mkdir） |
+| Secret（可选） | `AGENT_DIST_PATH` | 默认 `/app/astroman`；只有服务器目录不是该路径时才需要覆盖 |
+| Secret | `AGENT_DIST_SSH_KEY` | 可登录该主机的私钥（PEM，不含口令） |
+| Secret（可选） | `AGENT_DIST_PORT` | SSH 端口，默认 22 |
+| Variable（可选） | `AGENT_DIST_URL` | `http://47.109.109.11:8000/api/version/download`（仅用于流水线日志回显） |
+
+配置后每次发版 `agent_dist` 会把整个 `agent-dist/`（包、固定别名、sha256、manifest、安装脚本）同步到服务器 `/app/astroman/`（可用 `AGENT_DIST_PATH` 覆盖），无需任何手工上传。该目录也是 relay 默认安装目录；agent 分发文件均以 `astroman-agent-*` / `manifest.json` / `install*` 命名，不会与 `relay/`、`data/`、`relay.json` 冲突。
+
+Nginx 静态映射示例（让下载地址变成 `http://<host>:8000/api/version/download/...`）：
+
+```nginx
+location /api/version/download/ {
+    alias /app/astroman/;
+    autoindex off;
+    add_header Cache-Control "no-cache";
+}
+```
+
+未配置 `AGENT_DIST_SSH_HOST` 时该步骤只打印 notice 并跳过，不影响 Release 产出；产物仍在 GitHub Release 与 Actions run 的 `agent-dist` artifact 中。
+
+> 若你的分发站是自有上传 API（而不是静态目录），可在 `agent_dist` job 末尾按你的 API 追加一个 `curl` 上传步骤，或使用下面的内网发布脚本落到静态目录。
+
+### 5.4 内网 / 手动发布
+
+内网机器无法被 GitHub Runner 直连时：
+
+1. 在 Actions 运行记录下载 `agent-dist` artifact（或从 GitHub Release 下载全部 `astroman-agent-*` 与 `manifest.json`）；
+2. 在内网跳板机执行：
+
+```bash
+bash deploy/agent/publish-dist.sh ./agent-dist root@47.109.109.11:/app/astroman
+# 或本机静态目录（默认 /app/astroman）
+bash deploy/agent/publish-dist.sh ./agent-dist /app/astroman
+```
+
+脚本会先按所有 `.sha256` 校验安装包，再通过 SSH + tar（或本地复制）发布到目标目录；远端目录可直接由 Nginx / Apache 提供静态下载。也可以给自建 runner 配置同一组 `AGENT_DIST_*` Secrets，让 tag 发布时自动上传到内网。
+
+---
+
+## 6. 一次性任务码与 relay
+
+主控在「公网设备池 → 当前公网任务」生成 8 位一次性任务码（默认 30 分钟有效、单次使用、可撤销），临时机器执行：
+
+```bash
+./start.sh --task ABCD2345 --relay-url relay.example.com:18443 --fingerprint <证书指纹>
+```
+
+流程：relay 原子消耗任务码 → 创建临时设备并签发设备令牌 → 通知主控授权该设备 → 签发隧道 → 临时节点加入任务；任务结束 / 过期 / 熔断 / 面板中止时 relay 自动清理临时设备。
+
+relay 常驻节点首次用加入串启动，令牌会保存在包内 `agent.token`，后续直接 `./start.sh` 即按已保存的 relay 配置重连：
+
+```bash
+./start.sh --auto-accept --relay 'astroman://relay?url=relay.example.com%3A18443&org=...&ticket=...&fp=...'
+```
+
+---
+
+## 7. 端口与网络要求
+
+- 局域网直连：Agent 主动出站到主控 TCP 17801–17860；在线池使用 UDP/TCP 17803（广播发现 + 邀请监听）；主控侧需放行 17801 段与 17803。
+- relay：Agent 只需出站访问 relay 控制面与隧道面端口（默认 443 / 8443，或自定义端口）。
+- 安装脚本默认不修改防火墙；Linux `install.sh` 支持 `--open-firewall` 显式放行 17803。
+
+---
+
+## 8. 安全与信息展示
+
+- 每个节点上报完整设备信息：节点编号 `AST-XXXXXX`（由硬件指纹稳定派生）、主机名、网卡 IP/MAC、网关、系统/内核/版本、CPU 型号与核数、内存、并发预算、运行形态（桌面端 / 通用包）、服务管理方式、容器信息、标签与信任级别。
+- 主控在线列表、设备池、节点详情、历史、报告与导出统一展示节点编号与网卡信息，可复制。
+- `trustLevel=borrowed` 的借用设备默认不允许接收敏感环境变量 / Cookie / 数据池，主控会以 `E_BORROWED_SENSITIVE` 拒绝，除非任务显式设置 `allowBorrowedSensitive=true`。
+- 设备令牌 / 配置以 0600 保存（Windows 走受保护目录），日志不输出令牌或变量明文；relay 自签证书必须配置 SHA-256 指纹。
+- 同机同时运行桌面端与通用包时按 `hardwareId` 识别重复实例，不会重复分配并发。
+
+---
+
+## 9. 平台支持与环境要求
+
+| 平台 | 状态 | 说明 |
+| --- | --- | --- |
+| Linux x86_64 | 已发布 | glibc 2.35+（Ubuntu 22.04+ / Debian 12+ / 同类发行版）；需 `libssl3`、`ca-certificates` |
+| macOS 11+（arm64 + x86_64） | 已发布 | universal 包；已做 ad-hoc 签名，命令行下载可直接运行 |
+| Windows 10/11 x86_64 | 已发布 | 生成 windows-x86_64.zip；Windows ARM64 可通过 x64 模拟运行 |
+| Linux arm64 / Windows arm64 | 未发布 | 需要时可在对应架构 runner/交叉编译环境中补构建矩阵 |
+| Android / iOS 手机客户端 | 未包含 | 手机端需要独立原生工程与签名分发（路线图）；当前手机浏览器只能访问主控的 Web 功能，不能作为原生施压节点 |
+
+Linux 构建机只需要 Rust 与 `pkg-config libssl-dev`，不安装 GTK / WebKit；CI 上执行 `ldd astroman-agent` 断言无图形库依赖。
+
+---
+
+## 10. 排障对照
+
+| 现象 | 常见原因 | 处理 |
+| --- | --- | --- |
+| 下载 404 | 分发目录没有同步、路径不对 | 确认服务器 `/app/astroman`（或自定义 `AGENT_DIST_PATH`）下有 `manifest.json` 与固定别名包，静态服务路径指向该目录 |
+| `./start.sh: Permission denied` | 解压工具丢了执行位 | `chmod +x start.sh astroman-agent` 后重试 |
+| macOS 提示无法验证开发者 / 已损坏 | 从浏览器下载带了隔离属性 | `xattr -dr com.apple.quarantine ./astroman-agent`，或改用 curl 命令下载 |
+| 局域网主控「在线设备」看不到节点 | 不同网段 / 未开设备发现 / UDP 17803 被防火墙拦 | 确认同网段并放行 UDP/TCP 17803；或改用 `./start.sh --master <IP:17801> --code <配对码>` |
+| 节点在线但邀请后一直待确认 | 默认人工确认策略 | `./astroman-agent invites` 后 `./astroman-agent accept <ID>`；或启动加 `--auto-accept` |
+| `start.sh --master` 报错连接失败 | 主控地址/端口错误、主控未创建任务、防火墙 | 核对主控页面的 `IP:端口`；放行主控 17801 段 |
+| relay 模式证书指纹错误 | 指纹与 relay 当前证书不一致 | 用 `relay-ctl info` 的指纹重新 `./start.sh --relay ...` |
+| 任务码提示无效/过期/已使用 | 超过 30 分钟、已被使用、任务已关闭或已撤销 | 主控重新生成；检查白名单与任务状态 |
+| `E_BORROWED_SENSITIVE` | 任务含敏感变量/Cookie/数据池且包含借用设备 | 换用 `trustLevel=owned` 设备，或任务显式设置 `allowBorrowedSensitive=true` |
+| 节点失联/报告标注不完整 | 网络中断、进程被杀、主控断线超过宽限期 | 看 `./astroman-agent status`/日志；公网宽限期默认 15 秒可配置 0–120 秒；重试任务 |
+| Linux 启动报缺共享库 | 精简系统缺 OpenSSL 运行库 | 安装 `libssl3 ca-certificates`（或使用 Docker 镜像）；通用包不依赖 GTK/WebKit |
+
+---
+
+## 11. 已知限制
+
+- 局域网节点失联后不自动重分配并发；公网任务沿用现有宽限期重连与采样补发（默认 15 秒，可配 0–120 秒）。
+- 手机客户端（Android / iOS 原生节点）未包含在本交付中；当前支持 Linux x86_64、macOS universal、Windows x86_64 三个平台。
+- 自动上传分发服务器当前走 SSH + tar（需要远端有 ssh/tar），尚未内置 S3/OSS 等对象存储 SDK；可在 `agent_dist` job 追加对应 CLI，或把静态目录挂载后使用 `publish-dist.sh`。

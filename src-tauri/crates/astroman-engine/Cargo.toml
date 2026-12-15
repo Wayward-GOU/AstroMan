@@ -1,0 +1,33 @@
+[package]
+name = "astroman-engine"
+version = "2.0.2"
+edition = "2021"
+description = "AstroMan 压测引擎与无界面宿主抽象"
+
+[dependencies]
+astroman-proto = { path = "../astroman-proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "json", "stream", "native-tls", "gzip", "brotli", "deflate", "http2", "multipart", "socks"
+] }
+tokio = { version = "1", features = [
+  "time", "sync", "rt", "rt-multi-thread", "net", "io-util", "io-std", "macros", "fs", "signal"
+] }
+futures-util = "0.3"
+rusqlite = { version = "0.41", features = ["bundled"] }
+parking_lot = "0.12"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk", "network"] }
+log = "0.4"
+tower = { version = "0.5", default-features = false }
+base64 = "0.22"
+sha2 = "0.10"
+regex = "1"
+bytes = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

@@ -124,7 +124,7 @@ jobs:
 
       # clippy -D warnings：warning 在本地会被忽略，进 CI 才知道攒了多少
       - name: cargo clippy
-        run: cargo clippy --lib --all-targets -- -D warnings
+        run: cargo clippy --workspace --lib --all-targets -- -D warnings
         working-directory: src-tauri
 
       # Rust 依赖漏洞审计；发现 advisory 直接阻断
@@ -135,7 +135,7 @@ jobs:
         run: cargo audit
         working-directory: src-tauri
 
-      - run: cargo test --lib
+      - run: cargo test --workspace --lib
         working-directory: src-tauri
       # 基准示例默认不参与 --all-targets（required-features = bench），单独编译防漂移
       - name: cargo check 基准示例
@@ -143,6 +143,26 @@ jobs:
         working-directory: src-tauri
       - run: cargo build --bin astroman-cli
         working-directory: src-tauri
+      - name: 构建通用压测包
+        run: cargo build -p astroman-agent --bin astroman-agent
+        working-directory: src-tauri
+      - name: 断言通用压测包不依赖 GTK / WebKit
+        working-directory: src-tauri
+        run: |
+          ldd target/debug/astroman-agent | tee /tmp/agent-ldd.txt
+          ! grep -E "libgtk|libwebkit|libjavascriptcore|libappindicator" /tmp/agent-ldd.txt
+      - name: 校验通用包一键启动模板与发布脚本
+        run: |
+          set -euo pipefail
+          for script in deploy/agent/package/start.sh deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/publish-dist.sh; do
+            bash -n "$script"
+          done
+          pkg="$(mktemp -d)"
+          cp src-tauri/target/debug/astroman-agent "$pkg/astroman-agent"
+          cp deploy/agent/package/start.sh deploy/agent/package/README.txt "$pkg/"
+          chmod +x "$pkg/astroman-agent" "$pkg/start.sh"
+          "$pkg/start.sh" --help >/dev/null
+          rm -rf "$pkg"
 
   # Windows 之外再保一条 macOS 编译/测试门禁：防止只在 macOS 上出问题的
   # cfg(target_os)/系统集成代码到发版才暴露（发版 workflow 只在打 tag 时跑）。
@@ -171,9 +191,12 @@ jobs:
       - run: node scripts/prepare-cli.mjs --target universal-apple-darwin
 
       - name: cargo clippy
-        run: cargo clippy --lib --all-targets -- -D warnings
+        run: cargo clippy --workspace --lib --all-targets -- -D warnings
         working-directory: src-tauri
-      - run: cargo test --lib
+      - run: cargo test --workspace --lib
+        working-directory: src-tauri
+      - name: 构建通用压测包（macOS）
+        run: cargo build -p astroman-agent --bin astroman-agent
         working-directory: src-tauri
 
   coverage:

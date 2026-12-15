@@ -1145,7 +1145,7 @@ flowchart TB
 
 - 用户手册：`README.md`、`docs/quick-start.md`、`docs/features.md`、`docs/faq.md`
 - 能力专题：`docs/load-testing.md`、`docs/capture.md`、`docs/automated-testing.md`、`docs/toolbox.md`、`docs/ai-agent.md`
-- 设计与发布：`docx/AstroMan 完整技术实现方案.md`（本文）、`docs/roadmap.md`、`CHANGELOG.md`、`docs/release-v1.1.8.md`
+- 设计与发布：`docx/AstroMan 完整技术实现方案.md`（本文）、`docs/roadmap.md`、`CHANGELOG.md`、`../docs/release/release-v1.1.8.md`
 - 开发约定：`docs/development.md`、`skill/*/SKILL.md`
 
 ---

@@ -1,6 +1,11 @@
+[workspace]
+members = [".", "crates/astroman-proto", "crates/astroman-engine", "crates/astroman-cluster", "crates/astroman-agent"]
+resolver = "2"
+default-members = ["."]
+
 [package]
 name = "astroman"
-version = "2.0.1"
+version = "2.0.2"
 description = "AstroMan - 本地 API 调试与压测工具"
 edition = "2021"
 # 新增 astroman-cli 后仍让 `cargo run`（tauri dev 使用）默认启动桌面端
@@ -32,6 +37,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
+astroman-proto = { path = "crates/astroman-proto" }
+astroman-engine = { path = "crates/astroman-engine" }
+astroman-cluster = { path = "crates/astroman-cluster" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 reqwest = { version = "0.12", default-features = false, features = [
@@ -60,7 +68,7 @@ thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 tokio = { version = "1", features = [
-  "time", "sync", "rt", "rt-multi-thread", "net", "io-util", "macros", "fs"
+  "time", "sync", "rt", "rt-multi-thread", "net", "io-util", "io-std", "macros", "fs", "signal"
 ] }
 md-5 = "0.10"
 sha1 = "0.10"

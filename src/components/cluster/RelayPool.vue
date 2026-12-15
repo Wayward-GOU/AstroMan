@@ -17,6 +17,7 @@ import type {
   RelayInviteOutcome,
   RelayJobInfo,
   RelayPoolDevice,
+  RelayTaskCode,
   RelaySettingsView,
   RelayState,
   RelayStatus,
@@ -725,6 +726,46 @@ async function cancelInvites() {
   }
 }
 
+const taskCodeBusy = ref(false)
+const taskCode = ref<RelayTaskCode | null>(null)
+
+async function generateTaskCode() {
+  const job = selectedJob.value
+  if (!job) return
+  taskCodeBusy.value = true
+  try {
+    taskCode.value = await api.clusterRelayTaskCodeCreate(job.relayJobId, 1800, 1)
+    message.success('已生成一次性任务码（30 分钟内有效、单次使用）')
+  } catch (error) {
+    message.error(`生成任务码失败：${String(error)}`)
+  } finally {
+    taskCodeBusy.value = false
+  }
+}
+
+async function revokeTaskCode() {
+  const job = selectedJob.value
+  if (!job || !taskCode.value) return
+  try {
+    await api.clusterRelayTaskCodeRevoke(job.relayJobId, taskCode.value.code)
+    taskCode.value = null
+    message.info('任务码已撤销')
+  } catch (error) {
+    message.error(`撤销任务码失败：${String(error)}`)
+  }
+}
+
+function taskCodeCommand(): string {
+  if (!taskCode.value) return ''
+  const url = relayUrl.value.trim() || '<relay地址>'
+  return `astroman-agent join --task ${taskCode.value.code} --relay-url ${url}`
+}
+
+async function copyTaskCodeCommand() {
+  await copyToClipboard(taskCodeCommand())
+  message.success('已复制任务码命令')
+}
+
 async function closeRelayJob() {
   const job = selectedJob.value
   if (!job) return
@@ -1098,6 +1139,14 @@ onBeforeUnmount(() => {
             >
               邀请全部空闲（{{ invitableIds.length }}）
             </a-button>
+            <a-button
+              size="small"
+              :loading="taskCodeBusy"
+              :disabled="!connected"
+              @click="generateTaskCode"
+            >
+              生成一次性任务码
+            </a-button>
             <a-button size="small" :disabled="!connected" @click="cancelInvites">
               取消待处理邀请
             </a-button>
@@ -1109,6 +1158,20 @@ onBeforeUnmount(() => {
             >
               <a-button size="small" danger :disabled="!connected">关闭公网任务</a-button>
             </a-popconfirm>
+          </a-space>
+        </div>
+        <div v-if="taskCode" class="task-code-box">
+          <div class="task-code-line">
+            <span>一次性任务码</span>
+            <b class="mono">{{ taskCode.code }}</b>
+            <span class="task-code-expire">
+              {{ Math.max(0, Math.round((taskCode.expiresAt - Date.now()) / 60000)) }} 分钟后过期
+            </span>
+          </div>
+          <code class="task-code-cmd">{{ taskCodeCommand() }}</code>
+          <a-space>
+            <a-button size="small" @click="copyTaskCodeCommand">复制命令</a-button>
+            <a-button size="small" danger @click="revokeTaskCode">撤销任务码</a-button>
           </a-space>
         </div>
       </div>
@@ -1719,5 +1782,45 @@ onBeforeUnmount(() => {
 .trust-reset.disabled {
   pointer-events: none;
   opacity: 0.6;
+}
+
+.task-code-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
+  background: var(--fm-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.task-code-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--fm-text-2);
+  font-size: 12px;
+}
+
+.task-code-line b {
+  color: var(--fm-text);
+  font-size: 16px;
+  letter-spacing: 1px;
+}
+
+.task-code-expire {
+  color: var(--fm-muted);
+}
+
+.task-code-cmd {
+  font-family: var(--fm-font-mono);
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-sm);
+  color: var(--fm-text);
+  word-break: break-all;
 }
 </style>

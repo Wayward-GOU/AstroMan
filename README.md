@@ -16,7 +16,7 @@
   <img alt="SQLite" src="https://img.shields.io/badge/SQLite-bundled-003B57?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4B5563?style=flat-square" />
-  <img alt="version" src="https://img.shields.io/badge/version-2.0.1-3B7DDD?style=flat-square" />
+  <img alt="version" src="https://img.shields.io/badge/version-2.0.2-3B7DDD?style=flat-square" />
 </p>
 
 AstroMan 是一款**本地优先**的 HTTP API 研发工具箱：接口调试、环境与变量、脚本签名、批量运行、性能压测、抓包分析、记事本与待办、离线工具箱与 AI Agent，收敛在同一个桌面工作台里。无需注册、无需后端服务，项目、历史、报告、待办与密钥全部保存在本机。
@@ -64,7 +64,7 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工具箱：接口调试、
 
 - **领先**：抓包归档与重发（HTTPS 解密、域名分组、HAR / ZIP、改参重发、断点改包 / Map Local / 弱网模拟；较 Charles 多 ZIP 归档，且调试 / 回归 / 压测在同一应用内）、离线工具箱、可实操的 AI Agent、本地数据、体积与资源占用、压测报告的展示与导出。
 - **持平**：单接口调试、环境变量、脚本、断言、批量回归——日常主力场景不输 Postman。
-- **待补齐**：链路编排 Flow、定时巡检、团队协作；抓包进阶能力（WebSocket 抓包 / HTTP3）尚未提供，分布式压测已到二期（自动发现、审批配对、能力分配、池切片），计划级编排、断线重连与跨网段仍在路线图中。团队协作与云端 Mock 类场景，当前不适合选它。
+- **待补齐**：链路编排 Flow、定时巡检、团队协作；抓包进阶能力（WebSocket 抓包 / HTTP3）尚未提供，分布式压测已支持局域网自动发现 / 审批配对 / 能力分配 / 池切片，以及经自建 relay 的跨网段公网中转与断线重连，计划级编排、任务级多 relay 冗余仍在路线图中。团队协作与云端 Mock 类场景，当前不适合选它。
 
 ### 差异化定位
 
@@ -116,7 +116,7 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工具箱：接口调试、
 - **批量运行**：集合级 Runner，迭代、间隔、CSV / JSON 数据驱动，脚本与断言全部生效
 - **自动化测试**：可保存的测试套件与用例（HTTP / Python / 压测），声明式断言、Python 前后置钩子、数据驱动、失败重试、运行历史与 HTML / JSON / JUnit 报告；套件包可在机器间导入导出
 - **本地压测**：固定并发 / 阶梯加压、RPS 限速、自动停止、SLA 验收、实时曲线、统一口径的 QPS 指标组（平均 / 峰值 / 90% 分布 / 单并发 / 目标达成率）；支持一次合并多个接口（最多 20 个，按权重分发流量、共享 Token / 参数池），产出一份含「按接口汇总」与「接口 QPS」曲线的报告；JSON / HTML / 经典 HTML / Excel 导出与横向对比，套件内压测用例支持 SLA 与基线回归门禁
-- **分布式压测（二期）**：局域网自动发现与审批配对、按本机预算自动 / 平均 / 权重分配并发、变量加密下发与变量体检、节点采样与集群峰值报告；v1.1.9 起按需下发引用变量与 Cookie（不再依赖从节点本机登录态）、per-VU 池按节点窗口切片、预检走与压测一致的代理与证书，并在任务结束后立即释放监听端口、预检期不再被心跳误判失联、失联节点连接自动回收；节点区默认「一台机器一张卡片」，配置、实时资源与本次配对以来的峰值一屏看完，可切回 13 列表格；参数池 / Token 池按全局 VU 切片下发，Token 刷新由主节点单飞
+- **分布式压测（局域网）**：局域网自动发现与审批配对、按本机预算自动 / 平均 / 权重分配并发、变量加密下发与变量体检、节点采样与集群峰值报告；v1.1.9 起按需下发引用变量与 Cookie（不再依赖从节点本机登录态）、per-VU 池按节点窗口切片、预检走与压测一致的代理与证书，并在任务结束后立即释放监听端口、预检期不再被心跳误判失联、失联节点连接自动回收；节点区默认「一台机器一张卡片」，配置、实时资源与本次配对以来的峰值一屏看完，可切回 13 列表格；参数池 / Token 池按全局 VU 切片下发，Token 刷新由主节点单飞
 - **公网 relay 与运维面板**：零参数一条命令完成安装（自动探测公网 IP 生成证书 SAN、默认不改主机防火墙、可按需 `--open-firewall`、生成组织密钥与面板令牌、打印加入串）；`relay-ctl info / join / org-key / panel` 管理加入串与凭据；面板提供在线/隧道趋势、relay 主机 CPU / 内存 / 网卡 / 数据目录磁盘与阈值告警、设备 CPU / 内存 / RTT 与详情曲线、任务邀请与隧道流量、组织与登记票据（可逐张或批量撤销、设备 / 票据可导出 CSV）、在线主控连接来源 IP、审计筛选导出与指标页；主控连接参数加密保存并自动重连，施压机粘贴加入串自动接入并记住设备令牌
 - **参数池 / Token 池**：建池先定自定义列，下载 Excel 模板填表导入；支持全部列同名注入、指定列映射、每 VU 固定 / 逐请求轮换 / 随机、401 换条目与 HTTP 刷新；敏感池逐列脱敏，开跑前强制预览分配
 - **抓包分析**：本机 MITM 代理解密 HTTP / HTTPS，按域名分组查看请求与响应、关键字过滤、全部 / 单条 / 分组导出 HAR 或 ZIP（ZIP 解压后打开 `index.html` 即可阅读）、保存请求与响应体；手机同 Wi-Fi 代理，支持根证书一键安装与系统代理接管；任意流量可改方法 / URL / 头 / Body 重发，未录制时也能直接重发；支持断点改包、Map Local / Map Remote、弱网模拟
@@ -154,7 +154,27 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工具箱：接口调试、
 
 - 下载入口：[GitHub Releases](https://github.com/Wayward-GOU/AstroMan/releases)
 - 系统下限、Gatekeeper / SmartScreen 放行、安装器报错处理：[docs/compatibility.md](docs/compatibility.md)
-- macOS 一键安装：`bash install-macos.sh v2.0.1`（Release 附件自带）
+- macOS 一键安装：`bash install-macos.sh v2.0.2`（Release 附件自带）
+
+### 通用压测包（astroman-agent，无界面施压节点）
+
+不想安装桌面端时，可把任意 Linux / macOS / Windows 机器接入分布式压测。发布流水线会为每个 `v*` 版本自动产出「解压即启动」包并同步到分发服务器 `/app/astroman`（固定最新名 + 版本化包 + `.sha256` + `manifest.json`）：
+
+```bash
+# Linux x86_64
+wget http://<分发地址>/astroman-agent-linux-x86_64.tar.gz && tar -xzf astroman-agent-linux-x86_64.tar.gz && ./start.sh --name linux-01
+# macOS（Apple Silicon / Intel 通用）
+curl -fLO http://<分发地址>/astroman-agent-macos-universal.tar.gz && tar -xzf astroman-agent-macos-universal.tar.gz && ./start.sh --name mac-01
+```
+
+```powershell
+# Windows x86_64（PowerShell）
+Invoke-WebRequest -Uri "http://<分发地址>/astroman-agent-windows-x86_64.zip" -OutFile agent.zip; Expand-Archive agent.zip -DestinationPath agent -Force; cd agent; .\start.bat --name win-01
+```
+
+- 首次运行自动生成 `agent.json` 与 `data/`；默认局域网在线池，加 `--auto-accept` 自动接受主控邀请；也支持 `--master <IP:端口> --code <配对码>`、`--relay 'astroman://relay?...'`、`--task <任务码>`。
+- 安装包不预置配置：升级覆盖二进制不会冲掉已有 `agent.json` / `data/` / `agent.token`。
+- 完整平台矩阵、各终端命令、服务器自动发布配置与排障：[docs/agent-deployment.md](docs/agent-deployment.md)。
 
 ## 快速开始
 
@@ -216,7 +236,8 @@ AstroMan/
 │  ├─ src/commands/          # IPC 命令：请求 / 压测 / 集群 / 抓包 / 池 / 报告
 │  ├─ src/services/          # 压测引擎、集群协议、数据池、抓包、测试运行器
 │  ├─ src/db/                # SQLite 迁移与数据访问
-│  └─ src/prompts/           # 航仔系统提示词与工具说明
+│  ├─ src/prompts/           # 航仔系统提示词与工具说明
+│  └─ crates/                # 独立 workspace：proto / engine / cluster / agent（无 Tauri 依赖）
 ├─ docs/                     # 使用文档与各版本发布说明
 ├─ scripts/                  # 安装与打包脚本
 ├─ CHANGELOG.md              # 版本变更与各版本发布说明入口
@@ -417,6 +438,7 @@ bash deploy/local-sim.sh clean    # 删除容器（加 --image 连镜像一起�
 | [完整功能清单](docs/features.md) | 按当前代码逐项列出的能力 |
 | [系统兼容性](docs/compatibility.md) | Windows / macOS 下限、安装包差异、兼容矩阵、长稳回归 |
 | [企业部署与交付](docs/enterprise.md) | 数据目录、policy.json、更新渠道与灰度、代码签名、离线安装、诊断包 |
+| [通用压测包部署与操作](docs/agent-deployment.md) | astroman-agent 下载即启动、各终端命令、Release 自动打包与 `/app/astroman` 分发 |
 | [公网 relay 部署与运维](docs/relay-deployment.md) | relay 服务端部署、证书指纹、配置、备份恢复、升级 drain、故障排查 |
 | [公网联网操作说明（用户指导书）](docs/relay-online-operation-guide.md) | 从部署到出报告的七步全流程：主控连接、施压机接入、同意、隧道与排障 |
 | [relay 控制与隧道协议](docs/relay-protocol.md) | 消息目录、字段、错误码、测试向量与握手时序 |
@@ -437,7 +459,7 @@ bash deploy/local-sim.sh clean    # 删除容器（加 --image 连镜像一起�
 
 ## 路线图
 
-已交付 M1–M18：请求调试、环境变量、历史、压测与报告、AI Agent、导入导出、品牌升级与双安装包、自动化测试与 CLI / CI、抓包分析（含断点 / 映射 / 弱网）、记事本与待办、压测计划中心与任务注册表、v1.1.2 的分布式压测二期（局域网发现 / 审批配对 / 能力分配 / 变量加密下发 / 池切片）与参数池 / Token 池（自定义列、Excel 导入、401 换条目与 HTTP 刷新），以及 v1.1.3 的分布式压测优化（采样裁剪 / 落库节流 / 通道背压 / 配对码限速 / 时钟漂移复测）、从机资源指标、主从历史记录与主节点渲染节流。
+已交付 M1–M19：请求调试、环境变量、历史、压测与报告、AI Agent、导入导出、品牌升级与双安装包、自动化测试与 CLI / CI、抓包分析（含断点 / 映射 / 弱网）、记事本与待办、压测计划中心与任务注册表、v1.1.2 的分布式压测二期（局域网发现 / 审批配对 / 能力分配 / 变量加密下发 / 池切片）与参数池 / Token 池（自定义列、Excel 导入、401 换条目与 HTTP 刷新），以及 v1.1.3 的分布式压测优化（采样裁剪 / 落库节流 / 通道背压 / 配对码限速 / 时钟漂移复测）、从机资源指标、主从历史记录与主节点渲染节流。
 v1.1.5 完成请求页交互重做（图标化顶栏、实际请求页签）、请求体解析容错（单引号 / 全角 / 尾逗号 / 多行表单 / Raw 与 XML 格式化）、大响应分块渲染与请求体 / 上传体积上限、工具箱与请求区双向分栏拖拽、分布式节点机器卡片，并修正 macOS 句柄上限导致的并发预算塌陷。
 
 v1.1.6 完成多接口合并压测（最多 20 个接口、按权重分发、共享 Token / 参数池、报告按接口汇总）、报告与导出改版（经典 HTML、完整时间轴与自动标签密度、应用内报告页布局）、局域网设备发现在线与邀请加入、并发预算与指标口径修正，并把航仔升级到 130 个工具（支持 `requestIds` / `requestWeights` 与 `format=classic`）。
@@ -452,10 +474,12 @@ v2.0.0 把分布式压测扩到公网：新增独立 relay 服务端（TLS 控�
 
 v2.0.1 把 relay 运维面板补到企业可用，并给分布式压测补上节点身份：面板新增 Prometheus 文本指标、审计服务端检索与游标分页、票据页与批量撤销、设备 / 票据 CSV 导出、在线主控来源 IP、数据目录磁盘告警，登录改为默认 12 小时的会话令牌并支持 TOTP 二次因子与长期令牌过期；修复面板破坏性操作协程未执行、注册表并发读取崩溃与搜索框失焦。分布式侧从节点上报 `NodeFacts`（系统 / 版本 / 架构 / 内网 IP / 设备指纹），新增节点详情抽屉、卡片与表格「系统 / 版本」「链路」列，历史任务、报告、HTML / Excel 导出与诊断包同口径，数据库升到 v27；旧任务、旧报告与旧节点显示「未上报」。relay 部署同时适配自定义端口与 CentOS 7：控制面 / 隧道面 / 面板三端口可用 `--control-port / --tunnel-port / --admin-port` 指定，加入串与 `relay-ctl` 跟随实际端口，`PYTHON_BIN` 可指定 3.9+ 解释器，证书生成兼容 OpenSSL 1.0.2；离线包内置五篇 relay 文档。
 
-本次重发把「不能出问题」的地方补实：局域网新增自动开始看门狗（就绪自动下发、全部就绪自动开跑，绑定参数池时停手确认），主节点可仅调度不施压，运行期采样按 3600 条/节点封顶并合并最旧两秒、结束后回落到 300 条，大池加密切片按 256MB 在途预算串行下发，快照带 `seq` 让前端丢弃迟到帧，集群端口限制并发连接数，`done` 按 7MB 预算裁剪避免报告被判「不完整」。公网侧补上真正的断线重连（`resumeToken` + 连接代数 + 宽限期内保留节点 + 采样按秒去重），隧道加配对看门狗与背压超时，任务关闭 / 过期 / 熔断 / 设备吊销级联关闭隧道，邀请接受后票据发放失败会回滚而不是把节点卡成「已接受但没有隧道」；relay 建组织与 `org.rotate` 的 PBKDF2 移入线程池，面板新增 `adminSessionIdleMinutes` 空闲上限并把会话绑定来源 IP，审计检索走只读连接、历史按 30/7/90 天分层清理。桌面端报告跟随 `retentionDays` 级联清理、启动按空闲页阈值自动 VACUUM。回归基线：Rust 573 项、relay Python 200 项、前端 vitest 484 项。发布说明见 [v2.0.1](docs/release-v2.0.1.md)。
+v2.0.2 完成通用压测包与核心 crate 拆分：`proto / engine / cluster / agent` 独立为 workspace crate，`astroman-agent` 不再依赖 Tauri，Linux 构建与运行不依赖 GTK / WebKit（CI 通过 `ldd` 断言）；通用包提供 `start.sh` / `start.bat` 一键启动、首次自动生成配置、局域网在线池 / 配对码 / relay / 一次性任务码，升级覆盖二进制不丢配置与令牌。Release 流水线在 tag 发布时自动产出 Linux x86_64、macOS universal、Windows x86_64 三端「解压即启动」包（版本化 + 固定最新别名 + sha256 + manifest），macOS 合并后重新 ad-hoc 签名，并可在配置 SSH 密钥后自动同步到服务器 `/app/astroman` 分发。同步修正版本号脚本覆盖全部 workspace crate、CI 脚本检查与启动模板自检、agent 日志级别生效等问题。发布说明见 [v2.0.2](docs/release/release-v2.0.2.md)。
+
+本次重发把「不能出问题」的地方补实：局域网新增自动开始看门狗（就绪自动下发、全部就绪自动开跑，绑定参数池时停手确认），主节点可仅调度不施压，运行期采样按 3600 条/节点封顶并合并最旧两秒、结束后回落到 300 条，大池加密切片按 256MB 在途预算串行下发，快照带 `seq` 让前端丢弃迟到帧，集群端口限制并发连接数，`done` 按 7MB 预算裁剪避免报告被判「不完整」。公网侧补上真正的断线重连（`resumeToken` + 连接代数 + 宽限期内保留节点 + 采样按秒去重），隧道加配对看门狗与背压超时，任务关闭 / 过期 / 熔断 / 设备吊销级联关闭隧道，邀请接受后票据发放失败会回滚而不是把节点卡成「已接受但没有隧道」；relay 建组织与 `org.rotate` 的 PBKDF2 移入线程池，面板新增 `adminSessionIdleMinutes` 空闲上限并把会话绑定来源 IP，审计检索走只读连接、历史按 30/7/90 天分层清理。桌面端报告跟随 `retentionDays` 级联清理、启动按空闲页阈值自动 VACUUM。回归基线：Rust 573 项、relay Python 200 项、前端 vitest 484 项。发布说明见 [v2.0.1](docs/release/release-v2.0.1.md)。
 
 
-规划中：链路编排 Flow、定时巡检与告警、分布式压测三期（计划级编排 / 断线重连 / 跨网段）、团队同步、Linux 桌面端。完整说明见 [路线图](docs/roadmap.md)。
+规划中：链路编排 Flow、定时巡检与告警、分布式压测后续（计划级编排 / 任务级多 relay 冗余）、团队同步、Linux 桌面端。完整说明见 [路线图](docs/roadmap.md)。
 
 ## 参与贡献
 

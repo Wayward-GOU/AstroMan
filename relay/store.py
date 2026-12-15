@@ -86,12 +86,30 @@ CREATE INDEX IF NOT EXISTS idx_jobs_org ON jobs(org_id);
 CREATE INDEX IF NOT EXISTS idx_invites_job ON invites(job_id);
 CREATE INDEX IF NOT EXISTS idx_invites_device ON invites(org_id, device_id);
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at);
+
+CREATE TABLE IF NOT EXISTS job_codes (
+  code_hash BLOB PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  org_id TEXT NOT NULL,
+  max_uses INTEGER NOT NULL DEFAULT 1,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_job_codes_job ON job_codes(job_id);
+CREATE INDEX IF NOT EXISTS idx_job_codes_org ON job_codes(org_id);
 """
 
 
 def now_ms() -> int:
     """毫秒时间戳。"""
     return int(time.time() * 1000)
+
+
+def _text_or(value: Any, default: str) -> str:
+    text = str(value).strip() if value is not None else ""
+    return text or default
 
 
 # 历史数据保留窗口（天）：relay 定时分批清理，避免 jobs / invites / audit 无限增长
@@ -117,6 +135,7 @@ class Store:
         # 写事务遇到 WAL 检查点或面板读连接时等待而不是立刻抛 database is locked
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
+        self._migrate()
         self._conn.commit()
         # 面板审计检索用独立只读连接：LIKE 全表扫描绝不能持有写锁，
         # 否则事件循环上的心跳 / 审计写入会被长时间阻塞（WAL 下读写互不阻塞）
@@ -124,6 +143,23 @@ class Store:
         self._read_conn = sqlite3.connect(db_path, check_same_thread=False)
         self._read_conn.row_factory = sqlite3.Row
         self._read_conn.execute("PRAGMA busy_timeout=5000")
+
+    def _migrate(self) -> None:
+        """幂等补列：旧库升级后补齐设备运行形态与临时设备字段。"""
+        columns = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(devices)").fetchall()
+        }
+        additions = [
+            ("runtime", "TEXT DEFAULT 'desktop'"),
+            ("trust_level", "TEXT DEFAULT 'owned'"),
+            ("hardware_id", "TEXT"),
+            ("node_no", "TEXT"),
+            ("ephemeral", "INTEGER DEFAULT 0"),
+            ("ephemeral_job", "TEXT"),
+        ]
+        for name, ddl in additions:
+            if name not in columns:
+                self._conn.execute("ALTER TABLE devices ADD COLUMN %s %s" % (name, ddl))
 
     def close(self) -> None:
         """关闭连接。"""
@@ -403,6 +439,12 @@ class Store:
         cores: int,
         mem_gb: float,
         budget: int,
+        runtime: str = "desktop",
+        trust_level: str = "owned",
+        hardware_id: str = "",
+        node_no: str = "",
+        ephemeral: int = 0,
+        ephemeral_job: str = "",
     ) -> None:
         at = now_ms()
         labels_json = json.dumps(list(labels or []), ensure_ascii=False)
@@ -410,12 +452,16 @@ class Store:
             self._conn.execute(
                 "INSERT INTO devices"
                 " (org_id, device_id, token_hash, name, labels, os, arch, cores, mem_gb, budget,"
-                "  status, created_at, last_seen)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)"
+                "  status, created_at, last_seen, runtime, trust_level, hardware_id, node_no,"
+                "  ephemeral, ephemeral_job)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(org_id, device_id) DO UPDATE SET"
                 "  token_hash=excluded.token_hash, name=excluded.name, labels=excluded.labels,"
                 "  os=excluded.os, arch=excluded.arch, cores=excluded.cores, mem_gb=excluded.mem_gb,"
-                "  budget=excluded.budget, status='active', last_seen=excluded.last_seen",
+                "  budget=excluded.budget, status='active', last_seen=excluded.last_seen,"
+                "  runtime=excluded.runtime, trust_level=excluded.trust_level,"
+                "  hardware_id=excluded.hardware_id, node_no=excluded.node_no,"
+                "  ephemeral=excluded.ephemeral, ephemeral_job=excluded.ephemeral_job",
                 (
                     org_id,
                     device_id,
@@ -429,9 +475,108 @@ class Store:
                     int(budget or 0),
                     at,
                     at,
+                    _text_or(runtime, "desktop"),
+                    _text_or(trust_level, "owned"),
+                    _text_or(hardware_id, ""),
+                    _text_or(node_no, ""),
+                    int(ephemeral or 0),
+                    _text_or(ephemeral_job, ""),
                 ),
             )
             self._conn.commit()
+
+    # ---- 一次性任务码 / 临时设备 ----
+
+    def create_job_code(
+        self,
+        job_id: str,
+        org_id: str,
+        code_hash: bytes,
+        expires_at: int,
+        max_uses: int = 1,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO job_codes"
+                " (code_hash, job_id, org_id, max_uses, used_count, expires_at, revoked, created_at)"
+                " VALUES (?, ?, ?, ?, 0, ?, 0, ?)",
+                (bytes(code_hash), job_id, org_id, int(max_uses), int(expires_at), now_ms()),
+            )
+            self._conn.commit()
+
+    def find_job_code(self, code_hash: bytes) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM job_codes WHERE code_hash = ?", (bytes(code_hash),)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "jobId": row["job_id"],
+            "orgId": row["org_id"],
+            "maxUses": row["max_uses"],
+            "usedCount": row["used_count"],
+            "expiresAt": row["expires_at"],
+            "revoked": bool(row["revoked"]),
+            "createdAt": row["created_at"],
+        }
+
+    def consume_job_code(self, code_hash: bytes, now: Optional[int] = None) -> Optional[dict]:
+        """原子消耗一次任务码；已撤销 / 过期 / 用尽返回 None。"""
+        at = int(now if now is not None else now_ms())
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE job_codes SET used_count = used_count + 1"
+                " WHERE code_hash = ? AND revoked = 0 AND expires_at > ? AND used_count < max_uses",
+                (bytes(code_hash), at),
+            )
+            if cursor.rowcount <= 0:
+                self._conn.rollback()
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM job_codes WHERE code_hash = ?", (bytes(code_hash),)
+            ).fetchone()
+            self._conn.commit()
+        if row is None:
+            return None
+        return {
+            "jobId": row["job_id"],
+            "orgId": row["org_id"],
+            "maxUses": row["max_uses"],
+            "usedCount": row["used_count"],
+            "expiresAt": row["expires_at"],
+            "revoked": bool(row["revoked"]),
+        }
+
+    def revoke_job_codes(self, job_id: str, code_hash: Optional[bytes] = None) -> int:
+        with self._lock:
+            if code_hash is None:
+                cursor = self._conn.execute(
+                    "UPDATE job_codes SET revoked = 1 WHERE job_id = ? AND revoked = 0",
+                    (job_id,),
+                )
+            else:
+                cursor = self._conn.execute(
+                    "UPDATE job_codes SET revoked = 1 WHERE job_id = ? AND code_hash = ? AND revoked = 0",
+                    (job_id, bytes(code_hash)),
+                )
+            self._conn.commit()
+            return int(cursor.rowcount or 0)
+
+    def cleanup_ephemeral_devices(self, job_id: str) -> List[str]:
+        """任务结束时清理该任务签发的临时设备，返回被清理的设备号。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT device_id FROM devices WHERE ephemeral = 1 AND ephemeral_job = ?",
+                (job_id,),
+            ).fetchall()
+            device_ids = [row["device_id"] for row in rows]
+            self._conn.execute(
+                "DELETE FROM devices WHERE ephemeral = 1 AND ephemeral_job = ?", (job_id,)
+            )
+            self._conn.execute("DELETE FROM job_codes WHERE job_id = ?", (job_id,))
+            self._conn.commit()
+        return device_ids
 
     def get_device(self, org_id: str, device_id: str) -> Optional[dict]:
         with self._lock:

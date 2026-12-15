@@ -1,5 +1,6 @@
 """store 模块单测：组织、票据、设备、任务、邀请与审计。"""
 
+import hashlib
 import shutil
 import tempfile
 import unittest
@@ -316,6 +317,45 @@ class StoreSchemaTest(unittest.TestCase):
             shutil.rmtree(data_dir, ignore_errors=True)
         for table in ("orgs", "devices", "enroll_tickets", "jobs", "invites", "audit"):
             self.assertIn(table, names)
+
+
+class JobCodeStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="relay-jobcode-")
+        self.store = Store(self.dir)
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_job_code_single_use_and_expiry(self):
+        code_hash = hashlib.sha256(b"ABCD2345").digest()
+        self.store.create_job_code("job-1", "org-1", code_hash, now_ms() + 60_000, 1)
+        first = self.store.consume_job_code(code_hash)
+        self.assertIsNotNone(first)
+        self.assertEqual(first["jobId"], "job-1")
+        self.assertIsNone(self.store.consume_job_code(code_hash), "任务码只能使用一次")
+        expired_hash = hashlib.sha256(b"EXPIRED1").digest()
+        self.store.create_job_code("job-1", "org-1", expired_hash, now_ms() - 1000, 1)
+        self.assertIsNone(self.store.consume_job_code(expired_hash))
+
+    def test_revoke_and_cleanup_ephemeral_devices(self):
+        code_hash = hashlib.sha256(b"REVOKE12").digest()
+        self.store.create_job_code("job-2", "org-1", code_hash, now_ms() + 60_000, 1)
+        self.assertEqual(self.store.revoke_job_codes("job-2"), 1)
+        self.assertIsNone(self.store.consume_job_code(code_hash))
+        self.store.upsert_device(
+            "org-1", "dev-temp", b"t" * 32, "temp", [], "linux", "x86_64", 4, 8.0, 100,
+            runtime="headless", trust_level="borrowed", hardware_id="hw-1",
+            node_no="AST-000001", ephemeral=1, ephemeral_job="job-2",
+        )
+        self.store.upsert_device(
+            "org-1", "dev-keep", b"t" * 32, "keep", [], "linux", "x86_64", 4, 8.0, 100,
+        )
+        cleaned = self.store.cleanup_ephemeral_devices("job-2")
+        self.assertEqual(cleaned, ["dev-temp"])
+        self.assertIsNone(self.store.get_device("org-1", "dev-temp"))
+        self.assertIsNotNone(self.store.get_device("org-1", "dev-keep"))
 
 
 if __name__ == "__main__":

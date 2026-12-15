@@ -1538,7 +1538,9 @@ function nodeFactsText(node: ClusterNodeInfo): string {
   const facts = node.facts
   if (!facts?.os) return '未上报'
   const system = `${facts.os}${facts.osVersion ? ` ${facts.osVersion}` : ''}`
-  return `${system} · ${facts.arch || '—'} · v${facts.appVersion || '—'}`
+  const prefix = facts.nodeNo ? `${facts.nodeNo} · ` : ''
+  const runtime = facts.runtime === 'headless' ? ' · 通用包' : ''
+  return `${prefix}${system} · ${facts.arch || '—'} · v${facts.appVersion || '—'}${runtime}`
 }
 
 /** 节点真实内网 IP：公网节点不再显示 127.0.0.1 */

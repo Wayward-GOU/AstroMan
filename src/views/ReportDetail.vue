@@ -1267,11 +1267,22 @@ function fmtBytes(v: number | undefined | null) {
 }
 
 /** 施压机系统 / 架构 / 版本：旧报告显示「未上报」 */
-function nodeFactsText(node: { facts?: { os?: string; osVersion?: string; arch?: string; appVersion?: string } | null }): string {
+function nodeFactsText(node: {
+  facts?: {
+    os?: string
+    osVersion?: string
+    arch?: string
+    appVersion?: string
+    nodeNo?: string
+    runtime?: string
+  } | null
+}): string {
   const facts = node.facts
   if (!facts?.os) return '未上报'
   const system = `${facts.os}${facts.osVersion ? ` ${facts.osVersion}` : ''}`
-  return `${system} · ${facts.arch || '—'} · v${facts.appVersion || '—'}`
+  const prefix = facts.nodeNo ? `${facts.nodeNo} · ` : ''
+  const runtime = facts.runtime === 'headless' ? ' · 通用包' : ''
+  return `${prefix}${system} · ${facts.arch || '—'} · v${facts.appVersion || '—'}${runtime}`
 }
 
 function fmtTime(ts?: number | null) {

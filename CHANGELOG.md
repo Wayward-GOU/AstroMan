@@ -4,24 +4,38 @@
 
 | 版本 | 日期 | 发布说明 |
 |---|---|---|
-| 2.0.1 | 2026-12-14 | [v2.0.1 发布说明](docs/release-v2.0.1.md) |
-| 2.0.0 | 2026-12-11 | [v2.0.0 发布说明](docs/release-v2.0.0.md) |
-| 1.1.9 | 2026-12-11 | [v1.1.9 发布说明](docs/release-v1.1.9.md) |
-| 1.1.8 | 2026-12-10 | [v1.1.8 发布说明](docs/release-v1.1.8.md) |
-| 1.1.7 | 2026-11-27 | [v1.1.7 发布说明](docs/release-v1.1.7.md) |
-| 1.1.6 | 2026-11-27 | [v1.1.6 发布说明](docs/release-v1.1.6.md) |
-| 1.1.5 | 2026-11-25 | [v1.1.5 发布说明](docs/release-v1.1.5.md) |
-| 1.1.4 | 2026-11-23 | [v1.1.4 发布说明](docs/release-v1.1.4.md) |
-| 1.1.3 | 2026-11-22 | [v1.1.3 发布说明](docs/release-v1.1.3.md) |
-| 1.1.2 | 2026-11-22 | [v1.1.2 发布说明](docs/release-v1.1.2.md) |
-| 1.0.9 | 2026-11-04 | [v1.0.9 发布说明](docs/release-v1.0.9.md) |
-| 1.0.8 | 2026-11-02 | [v1.0.8 发布说明](docs/release-v1.0.8.md) |
+| 2.0.2 | 2026-12-15 | [v2.0.2 发布说明](docs/release/release-v2.0.2.md) |
+| 2.0.1 | 2026-12-14 | [v2.0.1 发布说明](docs/release/release-v2.0.1.md) |
+| 2.0.0 | 2026-12-11 | [v2.0.0 发布说明](docs/release/release-v2.0.0.md) |
+| 1.1.9 | 2026-12-11 | [v1.1.9 发布说明](docs/release/release-v1.1.9.md) |
+| 1.1.8 | 2026-12-10 | [v1.1.8 发布说明](docs/release/release-v1.1.8.md) |
+| 1.1.7 | 2026-11-27 | [v1.1.7 发布说明](docs/release/release-v1.1.7.md) |
+| 1.1.6 | 2026-11-27 | [v1.1.6 发布说明](docs/release/release-v1.1.6.md) |
+| 1.1.5 | 2026-11-25 | [v1.1.5 发布说明](docs/release/release-v1.1.5.md) |
+| 1.1.4 | 2026-11-23 | [v1.1.4 发布说明](docs/release/release-v1.1.4.md) |
+| 1.1.3 | 2026-11-22 | [v1.1.3 发布说明](docs/release/release-v1.1.3.md) |
+| 1.1.2 | 2026-11-22 | [v1.1.2 发布说明](docs/release/release-v1.1.2.md) |
+| 1.0.9 | 2026-11-04 | [v1.0.9 发布说明](docs/release/release-v1.0.9.md) |
+| 1.0.8 | 2026-11-02 | [v1.0.8 发布说明](docs/release/release-v1.0.8.md) |
 
 > 1.1.1 / 1.1.0 / 1.0.7 未单独出发布说明，变更见对应小节。
 
+## 2.0.2 — 2026-12-15
+
+发布说明：[v2.0.2 发布说明](docs/release/release-v2.0.2.md)
+
+本版完成通用压测包（astroman-agent）的独立拆分与「下载即启动」交付：把 `proto / engine / cluster / agent` 拆为独立 workspace crate，通用包二进制不再依赖 Tauri / GTK / WebKit；Release 在 tag 发布时自动打出三端解压即启动包并可选同步到服务器 `/app/astroman` 统一分发，同时补齐操作手册、版本同步与 CI 门禁。
+
+- **核心 crate 拆分**：新增 `astroman-proto`、`astroman-engine`、`astroman-cluster`、`astroman-agent` 四个 workspace crate；`EngineHost` / `ClusterState` / `ClusterApp` 解耦桌面宿主；桌面端通过 `TauriHost` 与 `pub use` 兼容层保持原模块路径与行为。
+- **无 GUI 依赖**：Linux 构建通用包只需 Rust + `pkg-config` + `libssl-dev`，不再安装/链接 GTK、WebKit 或前端依赖；CI 执行 `ldd` 断言无图形库依赖并检查依赖树无 `tauri`。
+- **通用包一键启动**：新增 `astroman-agent up`；包内提供 `start.sh` / `start.bat` / `README.txt`；首次运行自动生成 `agent.json` 与 `data/`，升级不覆盖已有配置、令牌与数据；支持局域网在线池、配对码/审批加入、relay 常驻与一次性任务码；配置 `logLevel` 生效。
+- **Release 自动打包与分发**：`v*` tag 自动产出 Linux x86_64、macOS universal、Windows x86_64 三端包（版本化 + 固定最新别名 + `.sha256` + `manifest.json`）；macOS `lipo` 后重新 ad-hoc 签名并校验；打包后解压自检 `start.sh --help`；`agent_manifest` 上传安装脚本；新增 `agent_dist` 校验全部 sha256、上传 `agent-dist` artifact，并在配置 `AGENT_DIST_SSH_HOST` / `AGENT_DIST_SSH_KEY` 后自动同步到服务器 `/app/astroman`（`AGENT_DIST_PATH` 可覆盖）；新增 `deploy/agent/publish-dist.sh` 支持内网发布。
+- **修复与门禁**：`sync-version.mjs` 覆盖全部 workspace crate 版本，防止包名与二进制版本漂移；CI 修复 shell 语法检查并新增启动模板冒烟；修正 README 运行库说明、安装脚本帮助与 Windows ARM64 提示；`.gitignore` 修正 `docs/release/` 被误忽略。
+- **文档**：重写 `docs/agent-deployment.md`（各终端一条命令、服务器发布配置、Nginx 示例、平台矩阵、排障），同步更新 `README.md`、`docs/roadmap.md` 与通用包技术方案。
+
 ## 2.0.1 — 2026-12-14
 
-发布说明：[v2.0.1 发布说明](docs/release-v2.0.1.md)
+发布说明：[v2.0.1 发布说明](docs/release/release-v2.0.1.md)
 
 本版不改变压测协议与运行方式，重点是三件事：把公网 relay 运维面板补到企业可用（Prometheus 指标、审计服务端检索、票据批量撤销与 CSV、在线主控来源、磁盘告警、面板会话 + TOTP 二次因子），给分布式压测补上节点身份与追溯（从节点上报系统 / 版本 / 内网 IP / 设备指纹，节点详情抽屉与报告导出同口径，数据库升到 v27），以及让 relay 部署适配自定义端口与 CentOS 7（三端口可配、`relay-ctl` 读实际端口、`PYTHON_BIN` 与 OpenSSL 1.0.2 兼容）。同时修正面板异步动作失效、注册表并发读取、样式令牌与 CI 门禁。
 
@@ -96,7 +110,7 @@
 
 ## 2.0.0 — 2026-12-11
 
-发布说明：[v2.0.0 发布说明](docs/release-v2.0.0.md)
+发布说明：[v2.0.0 发布说明](docs/release/release-v2.0.0.md)
 
 本版把分布式压测从局域网搬到公网：新增独立 relay 服务端（TLS 控制面、隧道、运维面板）与桌面端公网集群接入，配套目标白名单、主控仅调度、调度审计与 relay 指纹信任、任务 journal、断线宽限与引擎级采样补发；部署收敛为一条命令装到 `/app/astroman`、以执行 `sudo` 的登录用户运行且不再新建系统用户，每次发版附带 relay 最小离线包；抓包在 Windows 上补齐 PAC 按域名分流，CI 增加 macOS Rust 门禁。数据库升到 v26（新增集群审计、信任 relay、任务 journal 三表，启动自动创建），主从协议为 v3，主从节点需同版本；旧报告、旧计划保持可读。
 
@@ -164,11 +178,11 @@
 
 ### 文档
 
-- README 新增「relay 服务端部署（只拉必要文件）」四种方式（引导脚本 / 最小集合 / Release 离线包 / 本地模拟）与公网 relay 能力、安全默认说明；`docs/roadmap.md` 记录 M17，新增 `docs/release-v2.0.0.md` 与运维 skill，`release.yml` 的发版说明改为只写本版内容。
+- README 新增「relay 服务端部署（只拉必要文件）」四种方式（引导脚本 / 最小集合 / Release 离线包 / 本地模拟）与公网 relay 能力、安全默认说明；`docs/roadmap.md` 记录 M17，新增 `docs/release/release-v2.0.0.md` 与运维 skill，`release.yml` 的发版说明改为只写本版内容。
 
 ## 1.1.9 — 2026-12-11
 
-发布说明：[v1.1.9 发布说明](docs/release-v1.1.9.md)
+发布说明：[v1.1.9 发布说明](docs/release/release-v1.1.9.md)
 
 本版专注「分布式压测开箱即用」：把配置下发链路（变量 / 密钥 / Cookie / 数据池）补全，修正准备阶段的超时与失联误判，让从节点的预检与真实请求走同一条代理与证书路径；同时透传思考时间、预热曲线与 VU 起始抖动，`cluster_start` 支持多接口与计划内池绑定。本次重发补齐错误诊断与长任务稳定性，收尾补齐终态端口释放、预检误判、失联落库与合并口径；数据库为 v25，主从协议为 v3，主从节点需同版本；旧报告、旧计划保持可读。
 
@@ -231,7 +245,7 @@
 
 ## 1.1.8 — 2026-12-10
 
-发布说明：[v1.1.8 发布说明](docs/release-v1.1.8.md)
+发布说明：[v1.1.8 发布说明](docs/release/release-v1.1.8.md)
 
 本版补全「计划迁移 + 多接口压测 + 报告口径 + 航仔工具」四条链路：计划导出携带全部接口定义并可跨机器导入重建，多接口计划按可用接口判断健康度，报告按接口汇总改用引擎终态统计，航仔扩到 147 个工具。数据库仍为 v24，主从协议仍为 v2（新增字段可选），旧报告 / 旧计划 / 旧节点保持兼容。
 
@@ -271,7 +285,7 @@
 
 ## 1.1.7 — 2026-11-27
 
-发布说明：[v1.1.7 发布说明](docs/release-v1.1.7.md)
+发布说明：[v1.1.7 发布说明](docs/release/release-v1.1.7.md)
 
 本版在 1.1.6 基础上补齐「按接口看吞吐」：多接口压测报告现在能按接口查看每秒 QPS 曲线，单机与分布式同口径，报告详情页、标准 HTML / Excel 与经典 HTML 三处导出一致。数据库从 v23 升到 v24（新增 `report_interface_samples` 表，启动自动迁移）；集群协议仍为 v2（`SamplePayload` 仅新增可选 `interfaces` 字段，旧节点照常参与，只是接口曲线标记不完整）。
 
@@ -286,7 +300,7 @@
 
 ## 1.1.6 — 2026-11-27
 
-发布说明：[v1.1.6 发布说明](docs/release-v1.1.6.md)
+发布说明：[v1.1.6 发布说明](docs/release/release-v1.1.6.md)
 
 > 2026-11-27 覆盖重发：同一版本号下的安装包已替换为本次构建，新增「多接口合并压测 / 报告改版 / 航仔多接口能力」等内容。数据库仍为 v23、主从协议仍为 v2，无破坏性变化，直接覆盖安装即可。
 
@@ -399,7 +413,7 @@
 
 ## 1.1.5 — 2026-11-25
 
-发布说明：[v1.1.5 发布说明](docs/release-v1.1.5.md)
+发布说明：[v1.1.5 发布说明](docs/release/release-v1.1.5.md)
 
 > 2026-11-25 覆盖重发：同一版本号下的安装包已替换为本次构建，新增「请求体解析容错」一节的内容（单引号 JSON、全角标点、表单多行粘贴等）。功能与数据库结构无破坏性变化，直接覆盖安装即可。
 
@@ -463,7 +477,7 @@
 
 ## 1.1.4 — 2026-11-23
 
-发布说明：[v1.1.4 发布说明](docs/release-v1.1.4.md)
+发布说明：[v1.1.4 发布说明](docs/release/release-v1.1.4.md)
 
 本版围绕「压测报告企业级重构 + 图表增强 + 依赖安全」交付：报告改为纯事实展示，新增 URL 聚合、施压机明细、分时段趋势与完整时间轴，页面与 HTML / Excel 导出同步升级；数据库升级到 v23，主从协议仍为 v2（新字段全部可选，旧节点照常参与）。
 
@@ -497,7 +511,7 @@
 
 ## 1.1.3 — 2026-11-22
 
-发布说明：[v1.1.3 发布说明](docs/release-v1.1.3.md)
+发布说明：[v1.1.3 发布说明](docs/release/release-v1.1.3.md)
 
 本版围绕「分布式压测优化 + 配对/执行历史 + 从机资源指标 + 主节点渲染节流」交付，数据库升级到 v21，主从协议仍为 v2（新字段全部 `#[serde(default)]`，旧节点照常参与）。
 
@@ -548,7 +562,7 @@
 
 ## 1.1.2 — 2026-11-22
 
-发布说明：[v1.1.2 发布说明](docs/release-v1.1.2.md)
+发布说明：[v1.1.2 发布说明](docs/release/release-v1.1.2.md)
 
 本版围绕「分布式压测二期 + 参数池 / Token 池」交付，数据库升级到 v20，主从协议仍为 v2。
 
@@ -708,7 +722,7 @@
 
 ## 1.0.9 — 2026-11-04
 
-发布说明：[v1.0.9 发布说明](docs/release-v1.0.9.md)
+发布说明：[v1.0.9 发布说明](docs/release/release-v1.0.9.md)
 
 ### 抓包分析（新增模块 M9）
 
@@ -776,7 +790,7 @@
 
 ## 1.0.8 — 2026-11-02
 
-发布说明：[v1.0.8 发布说明](docs/release-v1.0.8.md)
+发布说明：[v1.0.8 发布说明](docs/release/release-v1.0.8.md)
 
 ### 自动化测试（新增模块）
 

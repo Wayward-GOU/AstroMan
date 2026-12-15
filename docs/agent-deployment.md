@@ -351,7 +351,7 @@ ssh root@<服务器IP>
 bash /app/astroman/install-dist-server.sh --dir /app/astroman --port 18765
 ```
 
-脚本会创建 `astroman-dist.service`（非 root 运行、只读文件系统加固、异常自动重启），并在启动前检查端口占用、启动后等待 `/healthz` 就绪；重复执行会平滑更新服务，支持 `sudo bash /app/astroman/install-dist-server.sh --uninstall` 卸载 systemd 服务（不删除分发目录文件）。它只暴露白名单类型文件（安装包、`start-agent.sh/.bat`、`manifest.json`、`.sha256` 等），**不会暴露** `relay.json`、`relay.key`、`relay.crt`、`data/`、`relay/` 或目录列表。
+脚本会创建 `astroman-dist.service`（非 root 运行、只读文件系统加固、异常自动重启），并在启动前检查端口占用、启动后等待 `/healthz` 就绪；重复执行会平滑更新服务，支持 `sudo bash /app/astroman/install-dist-server.sh --uninstall` 卸载 systemd 服务（默认不删除分发目录文件）；需要连同本脚本安装的分发文件一起清理时执行 `sudo bash /app/astroman/install-dist-server.sh --uninstall --purge`（只删除 `dist-server.py`、`start-agent.*`、`astroman-agent-*` 等本脚本管理的文件，不会动 `relay/`、`data/`、`relay.json`、`relay.key`、`relay.crt`）。它只暴露白名单类型文件（安装包、`start-agent.sh/.bat`、`manifest.json`、`.sha256` 等），**不会暴露** `relay.json`、`relay.key`、`relay.crt`、`data/`、`relay/` 或目录列表。
 
 3）放行 TCP 18765：脚本会自动尝试对本机已启用的 `ufw` / `firewalld` 执行放行；云服务器还需在控制台安全组入站规则放行 TCP 18765（未自动放行时可按下面命令手动执行）：
 

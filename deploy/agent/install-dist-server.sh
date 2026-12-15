@@ -6,7 +6,7 @@
 #
 # 用法：
 #   sudo bash install-dist-server.sh [--dir /app/astroman] [--port 18765] [--host 0.0.0.0]
-#   sudo bash install-dist-server.sh --uninstall [--dir /app/astroman]
+#   sudo bash install-dist-server.sh --uninstall [--purge] [--dir /app/astroman]
 #
 # 环境变量：
 #   ASTROMAN_DIST_USER   运行服务的系统用户（默认执行 sudo 的登录用户）
@@ -20,6 +20,7 @@ PORT="${ASTROMAN_DIST_PORT:-18765}"
 HOST="0.0.0.0"
 SERVICE_NAME="astroman-dist"
 UNINSTALL=0
+PURGE=0
 
 usage() {
   cat <<'USAGE'
@@ -27,13 +28,14 @@ AstroMan 通用压测包下载服务安装脚本（无需 nginx）
 
 用法：
   sudo bash install-dist-server.sh [选项]
-  sudo bash install-dist-server.sh --uninstall [--dir DIR]
+  sudo bash install-dist-server.sh --uninstall [--purge] [--dir DIR]
 
 选项：
   --dir DIR      分发文件目录（默认 /app/astroman）
   --port PORT    HTTP 监听端口（默认 18765）
   --host HOST    监听地址（默认 0.0.0.0）
-  --uninstall    卸载 systemd 服务（不删除分发目录中的文件）
+  --uninstall    卸载 systemd 服务（默认不删除分发目录中的文件）
+  --purge        配合 --uninstall：额外删除本脚本复制的分发文件（不动 relay/data）
   -h, --help     显示本帮助
 
 安装完成后：
@@ -69,6 +71,10 @@ while [[ $# -gt 0 ]]; do
       UNINSTALL=1
       shift
       ;;
+    --purge)
+      PURGE=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -83,6 +89,11 @@ done
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   echo "错误：请使用 root 运行（sudo bash $0）" >&2
+  exit 1
+fi
+
+if [[ "${PURGE}" == "1" && "${UNINSTALL}" != "1" ]]; then
+  echo "错误：--purge 需要与 --uninstall 一起使用" >&2
   exit 1
 fi
 
@@ -102,8 +113,27 @@ if [[ "${UNINSTALL}" == "1" ]]; then
     rm -f "${SERVICE_FILE}"
   fi
   echo "✓ 已停止并移除服务 ${SERVICE_NAME}"
-  echo "  分发目录与文件未删除: ${INSTALL_DIR}"
-  echo "  如需删除文件请手动清理（勿删除 /app/astroman 下的 relay 与 data 目录）"
+  if [[ "${PURGE}" == "1" ]]; then
+    echo "==> 清理本脚本安装的分发文件（保留 relay/data）..."
+    for name in dist-server.py install-dist-server.sh start-agent.sh start-agent.bat \
+                install.sh install-mac.sh install.ps1 manifest.json; do
+      if [[ -f "${INSTALL_DIR}/${name}" ]]; then
+        rm -f "${INSTALL_DIR}/${name}"
+      fi
+    done
+    if [[ -d "${INSTALL_DIR}" ]]; then
+      for file in "${INSTALL_DIR}"/astroman-agent-*; do
+        [[ -e "${file}" ]] || continue
+        rm -f "${file}"
+      done
+    fi
+    echo "✓ 已清理本脚本安装的分发文件"
+    echo "  以下文件/目录未删除：relay/、data/、relay.json、relay.key、relay.crt 等"
+  else
+    echo "  分发目录与文件未删除: ${INSTALL_DIR}"
+    echo "  如需连同本脚本安装的文件一起清理，请执行：sudo bash $0 --uninstall --purge"
+  fi
+  echo "  如需重新安装：sudo bash $0 --dir ${INSTALL_DIR} --port ${PORT}"
   exit 0
 fi
 
@@ -304,7 +334,8 @@ echo "  Windows ：http://<服务器IP>:${PORT}/api/version/download/start-agent
 echo "  健康检查：http://127.0.0.1:${PORT}/healthz"
 echo "  服务状态：systemctl status ${SERVICE_NAME} --no-pager"
 echo "  查看日志：journalctl -u ${SERVICE_NAME} -f"
-echo "  卸载服务：sudo bash $0 --uninstall"
+echo "  卸载服务：sudo bash $0 --uninstall          # 仅移除 systemd 服务"
+echo "  彻底清理：sudo bash $0 --uninstall --purge  # 额外删除脚本/分发包（不动 relay/data）"
 echo
 if [[ "${FIREWALL_OPENED}" -eq 0 ]]; then
   echo "本机防火墙未自动放行，请按实际情况执行："

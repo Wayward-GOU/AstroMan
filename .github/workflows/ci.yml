@@ -173,7 +173,7 @@ jobs:
       - name: 校验通用包一键启动模板与发布脚本
         run: |
           set -euo pipefail
-          for script in deploy/agent/package/start.sh deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/publish-dist.sh; do
+          for script in deploy/agent/package/start.sh deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/publish-dist.sh deploy/agent/oneclick/start-agent.sh deploy/agent/install-dist-server.sh; do
             bash -n "$script"
           done
           pkg="$(mktemp -d)"
@@ -182,7 +182,43 @@ jobs:
           chmod +x "$pkg/astroman-agent" "$pkg/start.sh"
           "$pkg/start.sh" --help >/dev/null
           test ! -e "$pkg/agent.json"
-          rm -rf "$pkg"
+          pkg_tar="$(mktemp).tar.gz"
+          tar -czf "$pkg_tar" -C "$pkg" .
+          home="$(mktemp -d)"
+          ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$home" bash deploy/agent/oneclick/start-agent.sh --help >/dev/null
+          test -x "$home/start.sh"
+          test ! -e "$home/agent.json"
+          printf '{"name":"keep"}\n' > "$home/agent.json"
+          ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$home" bash deploy/agent/oneclick/start-agent.sh --help >/dev/null
+          grep -q '"name":"keep"' "$home/agent.json"
+          rm -rf "$pkg" "$home" "$pkg_tar"
+      - name: 校验无 Nginx 轻量下载服务
+        run: |
+          set -euo pipefail
+          python3 -m py_compile deploy/agent/dist-server.py
+          rm -rf deploy/agent/__pycache__
+          dist="$(mktemp -d)"
+          echo '#!/usr/bin/env bash' > "$dist/start-agent.sh"
+          echo '{"latest":"test"}' > "$dist/manifest.json"
+          echo '{"adminToken":"secret"}' > "$dist/relay.json"
+          echo 'PRIVATE KEY' > "$dist/relay.key"
+          python3 deploy/agent/dist-server.py --dir "$dist" --host 127.0.0.1 --port 18765 >/tmp/dist-server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$dist"' EXIT
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18765/healthz >/dev/null 2>&1 && break
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:18765/healthz | grep -q ok
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/api/version/download/start-agent.sh)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/api/version/download/manifest.json)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/api/version/download/relay.json)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/api/version/download/relay.key)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18765/api/version/download/..%2Frelay.json')" = 404
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          rm -rf "$dist"
+          trap - EXIT
 
   # Windows 之外再保一条 macOS 编译/测试门禁：防止只在 macOS 上出问题的
   # cfg(target_os)/系统集成代码到发版才暴露（发版 workflow 只在打 tag 时跑）。

@@ -7,14 +7,64 @@
 
 ---
 
-## 0. 最快上手（一条命令）
+## 0. 最简方式：一键脚本（推荐给终端用户）
+
+把仓库里的两个一键脚本上传到服务器分发目录 `/app/astroman/`（和安装包放一起）：
+
+- `deploy/agent/oneclick/start-agent.sh`：macOS / Linux 通用
+- `deploy/agent/oneclick/start-agent.bat`：Windows
+
+例如上传到服务器：
+
+```bash
+scp deploy/agent/oneclick/start-agent.sh deploy/agent/oneclick/start-agent.bat root@<服务器IP>:/app/astroman/
+```
+
+脚本顶部已经固定好平台包地址；**每次发版只需要改脚本里的地址一行**（如果使用固定最新别名 `astroman-agent-<平台>.*`，通常长期不用改）。脚本会自动下载、解压到 `~/astroman-agent`（Windows 为 `%USERPROFILE%\astroman-agent`）并直接执行 `start.sh` / `start.bat`，重复执行即覆盖二进制完成升级，已有 `agent.json`、`data/`、`agent.token` 会保留。
+
+### macOS / Linux
+
+```bash
+# 下载一键脚本并执行（默认启动局域网在线池）
+curl -fLO http://<服务器IP>:18765/api/version/download/start-agent.sh
+bash start-agent.sh
+
+# 或使用 wget
+wget http://<服务器IP>:18765/api/version/download/start-agent.sh
+bash start-agent.sh
+
+# 常用参数直接透传给 start.sh
+bash start-agent.sh --name mac-01 --auto-accept
+bash start-agent.sh --master 192.168.1.10:17801 --code 123456
+bash start-agent.sh --relay 'astroman://relay?...'
+```
+
+### Windows
+
+```powershell
+Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/start-agent.bat" -OutFile "start-agent.bat"
+.\start-agent.bat
+```
+
+也可以把 `start-agent.bat` 下载到桌面后直接双击运行，参数同样透传给 `start.bat`（如 `start-agent.bat --name win-01`）。Windows 脚本兼容本地文件路径或 `file://` 地址，便于内网离线测试：
+
+```powershell
+$env:ASTROMAN_AGENT_PACKAGE_URL = "D:\dist\astroman-agent-windows-x86_64.zip"
+.\start-agent.bat --name win-01
+```
+
+环境变量：`ASTROMAN_AGENT_DIR` 可改安装目录；`ASTROMAN_AGENT_PACKAGE_URL` 可临时覆盖下载地址（macOS / Linux 同理）。
+
+---
+
+## 0.1 手动方式（一条命令）
 
 发布流水线会在推送 `v*` 标签时自动构建三个平台的「解压即启动」包，上传 GitHub Release，并在配置了服务器密钥后自动同步到你的公网 / 内网静态分发目录。
 
 下面的 `<分发地址>` 换成你的静态分发地址即可，例如：
 
 ```text
-http://47.109.109.11:8000/api/version/download
+http://<服务器IP>:18765/api/version/download
 ```
 
 （对应服务器上的统一分发目录 `/app/astroman`，详见第 5 节。）
@@ -259,15 +309,72 @@ push tag v2.0.1
 
 | 类型 | 名称 | 示例 / 说明 |
 | --- | --- | --- |
-| Secret | `AGENT_DIST_SSH_HOST` | `root@47.109.109.11`（服务端需有 ssh、tar、mkdir） |
+| Secret | `AGENT_DIST_SSH_HOST` | `root@<服务器IP>`（服务端需有 ssh、tar、mkdir） |
 | Secret（可选） | `AGENT_DIST_PATH` | 默认 `/app/astroman`；只有服务器目录不是该路径时才需要覆盖 |
 | Secret | `AGENT_DIST_SSH_KEY` | 可登录该主机的私钥（PEM，不含口令） |
 | Secret（可选） | `AGENT_DIST_PORT` | SSH 端口，默认 22 |
-| Variable（可选） | `AGENT_DIST_URL` | `http://47.109.109.11:8000/api/version/download`（仅用于流水线日志回显） |
+| Variable（可选） | `AGENT_DIST_URL` | `http://<服务器IP>:18765/api/version/download`（仅用于流水线日志回显） |
 
 配置后每次发版 `agent_dist` 会把整个 `agent-dist/`（包、固定别名、sha256、manifest、安装脚本）同步到服务器 `/app/astroman/`（可用 `AGENT_DIST_PATH` 覆盖），无需任何手工上传。该目录也是 relay 默认安装目录；agent 分发文件均以 `astroman-agent-*` / `manifest.json` / `install*` 命名，不会与 `relay/`、`data/`、`relay.json` 冲突。
 
-Nginx 静态映射示例（让下载地址变成 `http://<host>:8000/api/version/download/...`）：
+#### 服务器没有 Nginx 时：用内置轻量下载服务（推荐）
+
+不需要安装 Nginx / Apache / 任何第三方包，只用服务器上已有的 Python 3 标准库即可把 `/app/astroman` 暴露成下载目录，并保持地址为 `http://<服务器IP>:18765/api/version/download/<文件名>`。
+
+1）把下载服务、安装脚本和通用包文件放到服务器 `/app/astroman/`（包已上传的话只需补前两个和两个一键脚本）：
+
+```bash
+scp deploy/agent/dist-server.py deploy/agent/install-dist-server.sh \
+    deploy/agent/oneclick/start-agent.sh deploy/agent/oneclick/start-agent.bat \
+    root@<服务器IP>:/app/astroman/
+```
+
+2）在服务器上安装并启动 systemd 服务（在 `/app/astroman` 内会同时把一键脚本整理到根目录）：
+
+```bash
+ssh root@<服务器IP>
+bash /app/astroman/install-dist-server.sh --dir /app/astroman --port 18765
+```
+
+脚本会创建 `astroman-dist.service`（非 root 运行、只读文件系统加固、异常自动重启），并自动做 `/healthz` 健康检查。它只暴露白名单类型文件（安装包、`start-agent.sh/.bat`、`manifest.json`、`.sha256` 等），**不会暴露** `relay.json`、`relay.key`、`relay.crt`、`data/`、`relay/` 或目录列表。
+
+3）放行 TCP 18765：脚本会自动尝试对本机已启用的 `ufw` / `firewalld` 执行放行；云服务器还需在控制台安全组入站规则放行 TCP 18765（未自动放行时可按下面命令手动执行）：
+
+```bash
+# ufw
+sudo ufw allow 18765/tcp
+# firewalld
+sudo firewall-cmd --permanent --add-port=18765/tcp && sudo firewall-cmd --reload
+```
+
+4）验证并给终端用户一键启动命令：
+
+```bash
+curl -fsS http://<服务器IP>:18765/healthz
+
+# macOS / Linux 用户
+curl -fLO http://<服务器IP>:18765/api/version/download/start-agent.sh
+bash start-agent.sh
+
+# Windows 用户（PowerShell）
+Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/start-agent.bat" -OutFile "start-agent.bat"
+.\start-agent.bat
+```
+
+日常运维：
+
+```bash
+systemctl status astroman-dist --no-pager
+journalctl -u astroman-dist -f
+systemctl restart astroman-dist
+systemctl disable --now astroman-dist   # 卸载服务（不删除分发文件）
+```
+
+> 如果服务器没有 systemd，可前台/自行用 nohup 运行：
+> `python3 /app/astroman/dist-server.py --dir /app/astroman --host 0.0.0.0 --port 18765`。
+> 端口 18765 被占用时，把 `--port` 换成可用端口，同时同步修改两个一键脚本顶部的下载地址。
+
+如果以后部署了 Nginx，也可以改用静态映射（功能等价）：
 
 ```nginx
 location /api/version/download/ {
@@ -277,7 +384,7 @@ location /api/version/download/ {
 }
 ```
 
-未配置 `AGENT_DIST_SSH_HOST` 时该步骤只打印 notice 并跳过，不影响 Release 产出；产物仍在 GitHub Release 与 Actions run 的 `agent-dist` artifact 中。
+未配置 `AGENT_DIST_SSH_HOST` 时自动上传步骤只打印 notice 并跳过，不影响 Release 产出；产物仍在 GitHub Release 与 Actions run 的 `agent-dist` artifact 中。
 
 > 若你的分发站是自有上传 API（而不是静态目录），可在 `agent_dist` job 末尾按你的 API 追加一个 `curl` 上传步骤，或使用下面的内网发布脚本落到静态目录。
 
@@ -289,7 +396,7 @@ location /api/version/download/ {
 2. 在内网跳板机执行：
 
 ```bash
-bash deploy/agent/publish-dist.sh ./agent-dist root@47.109.109.11:/app/astroman
+bash deploy/agent/publish-dist.sh ./agent-dist root@<服务器IP>:/app/astroman
 # 或本机静态目录（默认 /app/astroman）
 bash deploy/agent/publish-dist.sh ./agent-dist /app/astroman
 ```
@@ -317,6 +424,8 @@ relay 常驻节点首次用加入串启动，令牌会保存在包内 `agent.tok
 ---
 
 ## 7. 端口与网络要求
+
+- 通用包下载服务（无 Nginx 方案）默认使用 **TCP 18765**（HTTP，`http://<服务器IP>:18765/api/version/download/...`），需放行防火墙 / 云安全组。
 
 - 局域网直连：Agent 主动出站到主控 TCP 17801–17860；在线池使用 UDP/TCP 17803（广播发现 + 邀请监听）；主控侧需放行 17801 段与 17803。
 - relay：Agent 只需出站访问 relay 控制面与隧道面端口（默认 443 / 8443，或自定义端口）。
@@ -352,7 +461,9 @@ Linux 构建机只需要 Rust 与 `pkg-config libssl-dev`，不安装 GTK / WebK
 
 | 现象 | 常见原因 | 处理 |
 | --- | --- | --- |
-| 下载 404 | 分发目录没有同步、路径不对 | 确认服务器 `/app/astroman`（或自定义 `AGENT_DIST_PATH`）下有 `manifest.json` 与固定别名包，静态服务路径指向该目录 |
+| 下载 404 | 分发目录没有同步、路径不对，或文件名不在白名单类型 | 确认服务器 `/app/astroman`（或自定义 `AGENT_DIST_PATH`）下有 `manifest.json` 与固定别名包；无 Nginx 方案检查 `systemctl status astroman-dist`，并确认访问 `/api/version/download/<文件名>` |
+| 下载连接超时 | 防火墙 / 云安全组未放行 | 放行 TCP 18765（`ufw allow 18765/tcp` 或 firewall-cmd），云服务器同时检查安全组入站规则 |
+| 无 Nginx 下载服务启动失败 | 端口被占用或目录无权限 | `journalctl -u astroman-dist -n 50 --no-pager`；换 `--port` 或修正 `/app/astroman` 权限后 `systemctl restart astroman-dist` |
 | `./start.sh: Permission denied` | 解压工具丢了执行位 | `chmod +x start.sh astroman-agent` 后重试 |
 | macOS 提示无法验证开发者 / 已损坏 | 从浏览器下载带了隔离属性 | `xattr -dr com.apple.quarantine ./astroman-agent`，或改用 curl 命令下载 |
 | 局域网主控「在线设备」看不到节点 | 不同网段 / 未开设备发现 / UDP 17803 被防火墙拦 | 确认同网段并放行 UDP/TCP 17803；或改用 `./start.sh --master <IP:17801> --code <配对码>` |

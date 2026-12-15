@@ -37,7 +37,7 @@
   - `agent_dist`：下载并逐个校验所有包与固定别名 sha256，上传 Actions artifact `agent-dist`；配置服务器 Secrets 后自动同步到服务器统一分发目录 `/app/astroman`。
 - 每个平台在打包后会解压并执行 `start.sh --help` / `agent --help` 自检，避免发出缺失启动脚本的包。
 - 自动上传服务器配置（GitHub Actions Secrets）：
-  - 必填：`AGENT_DIST_SSH_HOST`（如 `root@47.109.109.11`）、`AGENT_DIST_SSH_KEY`；
+  - 必填：`AGENT_DIST_SSH_HOST`（如 `root@<服务器IP>`）、`AGENT_DIST_SSH_KEY`；
   - 可选：`AGENT_DIST_PATH`（默认 `/app/astroman`）、`AGENT_DIST_PORT`（默认 22）；仓库 Variable `AGENT_DIST_URL` 用于日志回显；
   - 未配置时仅跳过服务器上传，不影响 GitHub Release 与 artifact 产出。
 - 新增 `deploy/agent/publish-dist.sh`：支持内网 / 手动发布到本地静态目录或 SSH 目标（默认 `/app/astroman`），发布前按 `.sha256` 校验完整性。

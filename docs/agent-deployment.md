@@ -123,6 +123,24 @@ mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器I
 4. 默认邀请需要本机确认：另开终端执行 `./astroman-agent invites` 查看，`./astroman-agent accept <邀请ID>` 接受；启动时加 `--auto-accept` 可自动接受；
 5. 当前终端保持前台运行，按 `Ctrl+C` 停止；需要开机自启 / 后台服务时使用第 3 节的安装脚本。
 
+### 如何确认节点已经启动
+
+- **看终端**：局域网模式启动成功会打印 `局域网在线池已启动：端口 UDP/TCP 17803`、设备号、节点名、邀请策略，并提示等待主控「在线设备」发现并邀请；relay 模式会打印 relay 连接状态。
+- **看状态命令**：另开一个终端进入节点目录执行 `./astroman-agent status`（Windows 为 `.\astroman-agent.exe status --config .\agent.json`），可看到节点名、设备号、运行状态、待处理邀请；`./astroman-agent invites` 查看待处理邀请。
+- **终端交互命令**：局域网模式直接在当前终端输入 `status` / `accept <邀请ID>` / `reject <邀请ID>` / `pause` / `resume` / `quit`；输入 `quit` 或按 `Ctrl+C` 退出（一键脚本默认退出后清理目录，保留数据用 `--keep-data`）。
+- **看进程与端口**：`ps -ef | grep astroman-agent`；Linux 可用 `ss -lunpt | grep 17803` 或 `lsof -i :17803`；Windows 可用 `tasklist | findstr astroman-agent`、`netstat -ano | findstr 17803`。
+
+> 注意：服务器上只启动 `astroman-dist` 下载服务只是提供文件下载，不会把这台服务器变成施压节点；要让服务器参与压测，仍需在服务器上启动 `start-agent.sh` / `start-agent.bat` 或安装 `astroman-agent` 服务。识别下载服务用 `systemctl status astroman-dist` 与 `curl http://127.0.0.1:18765/healthz`。
+
+### 主控会自动发现吗
+
+- **同一局域网 / 同一广播域**：会。通用包默认以局域网在线池运行，每 3 秒向 UDP 17803 广播/多播 `239.255.77.89`，并监听 TCP 17803 接收主控邀请；主控端打开 AstroMan 桌面端「分布式压测 → 在线设备」即可看到节点（通常几秒内出现，显示 `AST-XXXXXX` 节点编号、主机名、IP、系统/架构、并发预算等）。
+- **发现前提**：两端在同一内网且防火墙放行 UDP/TCP 17803；主控侧还需放行任务端口 17801–17860。Docker 运行 agent 做局域网发现需要 `--network host`。
+- **不同网段 / 云服务器 / 跨公网**：不会自动发现（UDP 广播/多播无法跨公网或跨网段）。请用下面两种方式之一：
+  1. 直连主控：主控创建任务生成配对码后，节点执行 `./start-agent.sh --master <主控可达IP:17801> --code <配对码>`（审批模式加 `--request`）；
+  2. 公网 relay：主控生成加入串后执行 `./start-agent.sh --relay 'astroman://relay?...'`，连接成功后主控「公网设备池」可见，不依赖局域网广播。
+- 主控邀请后：默认人工确认，在当前终端输入 `accept <邀请ID>`（或启动时加 `--auto-accept`）；接受后节点会主动出站连接主控任务端口开始施压。
+
 ### 指定版本 / 校验完整性
 
 文件名带版本号可固定版本，例如当前 `2.0.2`：

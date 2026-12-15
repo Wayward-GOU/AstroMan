@@ -297,10 +297,12 @@ else
   echo "    附加参数: （无）"
 fi
 RUN_STARTED=1
+# 显式保留标准输入：后台子进程默认会被重定向到 /dev/null，
+# 而节点在局域网模式需要从终端读取 accept / reject / status / quit 等交互命令。
 if (( ${#ARGS[@]} )); then
-  "${AGENT_DIR}/start.sh" "${ARGS[@]}" &
+  "${AGENT_DIR}/start.sh" "${ARGS[@]}" <&0 &
 else
-  "${AGENT_DIR}/start.sh" &
+  "${AGENT_DIR}/start.sh" <&0 &
 fi
 CHILD_PID=$!
 echo "${CHILD_PID}" > "${PID_FILE}"

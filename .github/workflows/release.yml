@@ -302,7 +302,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}"             deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/install.ps1             --clobber
+          gh release upload "${GITHUB_REF_NAME}"             deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/install.ps1             deploy/agent/oneclick/start-agent.sh deploy/agent/oneclick/start-agent.bat             deploy/agent/dist-server.py deploy/agent/install-dist-server.sh             --clobber
 
   agent_dist:
     name: 汇总分发目录并发布到服务器
@@ -342,8 +342,10 @@ jobs:
             console.log(`✓ ${platform}: ${info.file} (${info.sha256.slice(0, 12)}…)`)
           }
           NODE
-          # 同步安装脚本到分发目录，方便直接用 http://<分发站>/install.sh 安装系统服务
+          # 同步安装脚本与一键启动脚本到分发目录，方便直接用 http://<分发站>/start-agent.sh 一键启动
           cp deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/install.ps1 agent-dist/
+          cp deploy/agent/oneclick/start-agent.sh deploy/agent/oneclick/start-agent.bat agent-dist/
+          cp deploy/agent/dist-server.py deploy/agent/install-dist-server.sh agent-dist/
           ls -lh agent-dist
       - uses: actions/upload-artifact@v4
         with:

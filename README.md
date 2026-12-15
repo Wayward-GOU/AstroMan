@@ -172,9 +172,11 @@ curl -fLO http://<分发地址>/astroman-agent-macos-universal.tar.gz && tar -xz
 Invoke-WebRequest -Uri "http://<分发地址>/astroman-agent-windows-x86_64.zip" -OutFile agent.zip; Expand-Archive agent.zip -DestinationPath agent -Force; cd agent; .\start.bat --name win-01
 ```
 
+- 最简一键启动：把 `deploy/agent/oneclick/start-agent.sh`（macOS/Linux）或 `start-agent.bat`（Windows）放到分发目录，用户执行 `curl -fLO http://<分发地址>/start-agent.sh && bash start-agent.sh` 或 `Invoke-WebRequest http://<分发地址>/start-agent.bat -OutFile start-agent.bat; .\start-agent.bat` 即可；脚本顶部已固定平台包地址，每次发版只改那一行地址。
 - 首次运行自动生成 `agent.json` 与 `data/`；默认局域网在线池，加 `--auto-accept` 自动接受主控邀请；也支持 `--master <IP:端口> --code <配对码>`、`--relay 'astroman://relay?...'`、`--task <任务码>`。
 - 安装包不预置配置：升级覆盖二进制不会冲掉已有 `agent.json` / `data/` / `agent.token`。
 - 完整平台矩阵、各终端命令、服务器自动发布配置与排障：[docs/agent-deployment.md](docs/agent-deployment.md)。
+- 服务器没有 Nginx 时，可用仓库内置的 `deploy/agent/dist-server.py` + `install-dist-server.sh`（仅 Python 标准库，监听 18765 映射 `/api/version/download/` 到 `/app/astroman`）直接提供下载，不暴露 `relay.json` / 密钥 / 数据目录。
 
 ## 快速开始
 

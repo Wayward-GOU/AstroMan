@@ -20,7 +20,9 @@
 scp deploy/agent/oneclick/start-agent.sh deploy/agent/oneclick/start-agent.bat root@<服务器IP>:/app/astroman/
 ```
 
-脚本顶部已经固定好平台包地址；**每次发版只需要改脚本里的地址一行**（如果使用固定最新别名 `astroman-agent-<平台>.*`，通常长期不用改）。脚本会自动下载、解压到 `~/astroman-agent`（Windows 为 `%USERPROFILE%\astroman-agent`）并直接执行 `start.sh` / `start.bat`，重复执行即覆盖二进制完成升级，已有 `agent.json`、`data/`、`agent.token` 会保留。
+脚本顶部已经固定好平台包地址；**每次发版只需要改脚本里的地址一行**（如果使用固定最新别名 `astroman-agent-<平台>.*`，通常长期不用改）。脚本会自动下载、解压到 `~/astroman-agent`（Windows 为 `%USERPROFILE%\astroman-agent`）并启动节点。
+
+> **默认退出即清理**：节点退出（Ctrl+C 或任务结束）后，脚本会自动停止节点并清理本机节点目录与数据。若需要保留 `agent.json`、`data/`、`agent.token` 供下次复用，请启动时加 `--keep-data`（Windows 设置环境变量 `ASTROMAN_AGENT_KEEP_DATA=1`）。
 
 ### macOS / Linux
 
@@ -53,7 +55,21 @@ $env:ASTROMAN_AGENT_PACKAGE_URL = "D:\dist\astroman-agent-windows-x86_64.zip"
 .\start-agent.bat --name win-01
 ```
 
-环境变量：`ASTROMAN_AGENT_DIR` 可改安装目录；`ASTROMAN_AGENT_PACKAGE_URL` 可临时覆盖下载地址（macOS / Linux 同理）。
+环境变量：`ASTROMAN_AGENT_DIR` 可改安装目录；`ASTROMAN_AGENT_PACKAGE_URL` 可临时覆盖下载地址；`ASTROMAN_AGENT_KEEP_DATA=1` 等价于 `--keep-data`；`ASTROMAN_NO_PAUSE=1` 可关闭 Windows 退出后的按键等待。
+
+### 退出与清理
+
+| 场景 | macOS / Linux | Windows |
+| --- | --- | --- |
+| 启动（退出默认清理） | `bash start-agent.sh --name mac-01` | `start-agent.bat --name win-01` |
+| 退出后保留配置与数据 | `bash start-agent.sh --keep-data` | 先 `set ASTROMAN_AGENT_KEEP_DATA=1` 再运行 |
+| 强制停止节点并清理残留 | `bash start-agent.sh --exit` | `start-agent.bat --exit` |
+| 查看一键脚本帮助 | `bash start-agent.sh --help` | `start-agent.bat --help` |
+
+- 默认清理范围：默认目录（`~/astroman-agent` / `%USERPROFILE%\astroman-agent`）整体删除；若通过 `ASTROMAN_AGENT_DIR` 自定义了目录，只删除脚本管理的文件（`data/`、`agent.json`、`agent.token`、二进制、`start.sh` / `start.bat` 等），目录内其他文件不会被删除。
+- 运行中按 `Ctrl+C`：会先终止节点进程并等待安全退出，再清理目录 / 数据并打印结果。
+- 终端异常关闭（如直接关窗口）：重新执行 `--exit` / `--clean` 可停止残留节点进程并完成清理。
+- macOS / Linux 启动初期会校验下载地址：若脚本顶部仍是示例占位符 `YOUR_SERVER_IP`，会直接提示修改而不是静默下载失败。
 
 ---
 
@@ -97,7 +113,7 @@ mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器I
 
 带节点名 / 自动接受邀请：把末尾 `./start.sh` 换成 `./start.sh --name linux-01 --auto-accept`（下同）。
 
-> 重复执行同一条命令即覆盖二进制完成升级，`agent.json`、`data/`、`agent.token` 会保留；关闭终端即停止前台进程，长期后台运行见第 3 节。
+> 手动直接解压启动不会自动清理节点目录（适合需要保留配置/令牌的场景）；如需退出后自动清理，请使用第 0 节一键脚本，或退出后执行 `rm -rf ~/astroman-agent`。关闭终端即停止前台进程，长期后台运行见第 3 节。
 
 ### 启动后会发生什么
 
@@ -317,7 +333,7 @@ ssh root@<服务器IP>
 bash /app/astroman/install-dist-server.sh --dir /app/astroman --port 18765
 ```
 
-脚本会创建 `astroman-dist.service`（非 root 运行、只读文件系统加固、异常自动重启），并自动做 `/healthz` 健康检查。它只暴露白名单类型文件（安装包、`start-agent.sh/.bat`、`manifest.json`、`.sha256` 等），**不会暴露** `relay.json`、`relay.key`、`relay.crt`、`data/`、`relay/` 或目录列表。
+脚本会创建 `astroman-dist.service`（非 root 运行、只读文件系统加固、异常自动重启），并在启动前检查端口占用、启动后等待 `/healthz` 就绪；重复执行会平滑更新服务，支持 `sudo bash /app/astroman/install-dist-server.sh --uninstall` 卸载 systemd 服务（不删除分发目录文件）。它只暴露白名单类型文件（安装包、`start-agent.sh/.bat`、`manifest.json`、`.sha256` 等），**不会暴露** `relay.json`、`relay.key`、`relay.crt`、`data/`、`relay/` 或目录列表。
 
 3）放行 TCP 18765：脚本会自动尝试对本机已启用的 `ufw` / `firewalld` 执行放行；云服务器还需在控制台安全组入站规则放行 TCP 18765（未自动放行时可按下面命令手动执行）：
 

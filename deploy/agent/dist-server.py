@@ -60,6 +60,9 @@ CONTENT_TYPES = {
     ".pkg": "application/octet-stream",
     ".json": "application/json; charset=utf-8",
 }
+SORTED_SUFFIXES = sorted(
+    (suffix for suffix in CONTENT_TYPES if suffix != ".json"), key=len, reverse=True
+)
 CHUNK_SIZE = 64 * 1024
 
 
@@ -72,24 +75,41 @@ class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
 
 class DistServer(ThreadingHTTPServer):
     def __init__(self, addr, handler, root_dir: Path):
-        self.root_dir = root_dir
+        self.root_dir = root_dir.resolve()
         super().__init__(addr, handler)
 
 
+def content_type_for(name: str) -> str:
+    if name == "manifest.json":
+        return CONTENT_TYPES[".json"]
+    for suffix in SORTED_SUFFIXES:
+        if name.endswith(suffix):
+            return CONTENT_TYPES[suffix]
+    return "application/octet-stream"
+
+
 class DistHandler(BaseHTTPRequestHandler):
-    server_version = "AstroManDist/1.0"
+    server_version = "AstroManDist/1.1"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args) -> None:
         logger.info("%s %s", self.client_address[0], fmt % args)
 
-    def _send_text(self, status: HTTPStatus, text: str) -> None:
+    def _send_text(
+        self,
+        status: HTTPStatus,
+        text: str,
+        extra_headers: Optional[dict] = None,
+    ) -> None:
         body = (text + "\n").encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
             try:
@@ -110,11 +130,11 @@ class DistHandler(BaseHTTPRequestHandler):
             return None
         if "/" in name or "\\" in name or "\x00" in name:
             return None
-        if name.startswith(".") or name != os.path.basename(name):
+        if name in (".", "..") or name.startswith(".") or name != os.path.basename(name):
             return None
         if name not in ALLOWED_EXACT and not name.endswith(ALLOWED_SUFFIXES):
             return None
-        root = self.server.root_dir.resolve()
+        root = self.server.root_dir
         candidate = root / name
         # 拒绝符号链接，避免目录内链接指向 relay.json / relay.key 等文件
         if candidate.is_symlink() or not candidate.is_file():
@@ -156,8 +176,18 @@ class DistHandler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self._send_text(HTTPStatus.OK, "ok")
             return
+        if path in ("", "/"):
+            self._send_text(
+                HTTPStatus.OK,
+                "AstroMan agent download server. Use /api/version/download/<filename>",
+            )
+            return
         if self.command not in ("GET", "HEAD"):
-            self._send_text(HTTPStatus.METHOD_NOT_ALLOWED, "Method Not Allowed")
+            self._send_text(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                "Method Not Allowed",
+                {"Allow": "GET, HEAD"},
+            )
             return
         file_path = self._extract_filename()
         if file_path is None:
@@ -170,33 +200,35 @@ class DistHandler(BaseHTTPRequestHandler):
             return
         size = stat.st_size
         name = os.path.basename(file_path)
-        content_type = CONTENT_TYPES.get(".json" if name == "manifest.json" else "", "")
-        if not content_type:
-            for suffix, value in CONTENT_TYPES.items():
-                if name.endswith(suffix):
-                    content_type = value
-                    break
-        if not content_type:
-            content_type = "application/octet-stream"
+        content_type = content_type_for(name)
 
         start, end, status = 0, size - 1, HTTPStatus.OK
         range_header = self.headers.get("Range")
         if range_header and size > 0:
             parsed = self._parse_range(range_header, size)
-            if parsed is not None:
-                start, end = parsed
-                status = HTTPStatus.PARTIAL_CONTENT
+            if parsed is None:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", "bytes */%d" % size)
+                self.send_header("Content-Length", "0")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                return
+            start, end = parsed
+            status = HTTPStatus.PARTIAL_CONTENT
 
         length = 0 if size == 0 else end - start + 1
+        safe_name = name.replace('"', "").replace("\\", "_").replace("\r", "").replace("\n", "")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % safe_name)
         self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Last-Modified", formatdate(stat.st_mtime, usegmt=True))
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         if status == HTTPStatus.PARTIAL_CONTENT:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.end_headers()
         if self.command == "HEAD" or length == 0:
             return
@@ -220,7 +252,11 @@ class DistHandler(BaseHTTPRequestHandler):
         self._handle()
 
     def do_POST(self) -> None:
-        self._send_text(HTTPStatus.METHOD_NOT_ALLOWED, "Method Not Allowed")
+        self._send_text(
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            "Method Not Allowed",
+            {"Allow": "GET, HEAD"},
+        )
 
     do_PUT = do_DELETE = do_PATCH = do_POST
 
@@ -247,7 +283,7 @@ def main() -> int:
 
     root_dir = Path(args.dir).expanduser()
     if not root_dir.is_dir():
-        print(f"错误：分发目录不存在或不是目录：{root_dir}", file=sys.stderr)
+        print("错误：分发目录不存在或不是目录：%s" % root_dir, file=sys.stderr)
         return 2
     root_dir = root_dir.resolve()
 
@@ -258,7 +294,10 @@ def main() -> int:
     try:
         server = DistServer((args.host, args.port), DistHandler, root_dir)
     except OSError as exc:
-        print(f"错误：监听 {args.host}:{args.port} 失败：{exc}", file=sys.stderr)
+        print(
+            "错误：监听 %s:%s 失败：%s" % (args.host, args.port, exc),
+            file=sys.stderr,
+        )
         return 2
 
     def _stop(_signum, _frame) -> None:
@@ -275,7 +314,7 @@ def main() -> int:
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
-        pass
+        logger.info("收到退出信号，下载服务已停止")
     finally:
         server.server_close()
     return 0

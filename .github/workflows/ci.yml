@@ -146,6 +146,11 @@ jobs:
       - name: 构建通用压测包
         run: cargo build -p astroman-agent --bin astroman-agent
         working-directory: src-tauri
+      - name: 校验 Windows 一键脚本帮助
+        shell: pwsh
+        run: |
+          cmd /c "deploy\agent\oneclick\start-agent.bat --help >nul"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   agent_linux:
     name: 通用压测包门禁（Linux）
@@ -182,16 +187,34 @@ jobs:
           chmod +x "$pkg/astroman-agent" "$pkg/start.sh"
           "$pkg/start.sh" --help >/dev/null
           test ! -e "$pkg/agent.json"
+          fake="$(mktemp -d)"
+          cat > "$fake/start.sh" <<'FAKE'
+          #!/usr/bin/env bash
+          printf '%s\n' "$*" > "${ONECLICK_MARK:?}"
+          exit 0
+          FAKE
+          chmod +x "$fake/start.sh"
+          : > "$fake/astroman-agent"
           pkg_tar="$(mktemp).tar.gz"
-          tar -czf "$pkg_tar" -C "$pkg" .
-          home="$(mktemp -d)"
-          ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$home" bash deploy/agent/oneclick/start-agent.sh --help >/dev/null
-          test -x "$home/start.sh"
-          test ! -e "$home/agent.json"
-          printf '{"name":"keep"}\n' > "$home/agent.json"
-          ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$home" bash deploy/agent/oneclick/start-agent.sh --help >/dev/null
-          grep -q '"name":"keep"' "$home/agent.json"
-          rm -rf "$pkg" "$home" "$pkg_tar"
+          tar -czf "$pkg_tar" -C "$fake" .
+          work="$(mktemp -d)"
+          mark="$work/called.txt"
+          # 默认退出后清理节点目录
+          ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$work/agent" ONECLICK_MARK="$mark" bash deploy/agent/oneclick/start-agent.sh --name smoke >/dev/null
+          grep -q -- "--name smoke" "$mark"
+          test ! -e "$work/agent"
+          # --keep-data 退出后保留
+          ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$work/agent" ONECLICK_MARK="$mark" bash deploy/agent/oneclick/start-agent.sh --keep-data --name smoke2 >/dev/null
+          grep -q -- "--name smoke2" "$mark"
+          test -f "$work/agent/start.sh"
+          test -f "$work/agent/astroman-agent"
+          # --exit 停止并清理
+          ASTROMAN_AGENT_PACKAGE_URL="file://$pkg_tar" ASTROMAN_AGENT_DIR="$work/agent" bash deploy/agent/oneclick/start-agent.sh --exit >/dev/null
+          test ! -e "$work/agent"
+          # --help 不创建目录
+          ASTROMAN_AGENT_DIR="$work/help-agent" bash deploy/agent/oneclick/start-agent.sh --help >/dev/null
+          test ! -e "$work/help-agent"
+          rm -rf "$pkg" "$fake" "$work" "$pkg_tar"
       - name: 校验无 Nginx 轻量下载服务
         run: |
           set -euo pipefail
@@ -215,6 +238,7 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/api/version/download/relay.json)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/api/version/download/relay.key)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18765/api/version/download/..%2Frelay.json')" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=99-100' http://127.0.0.1:18765/api/version/download/start-agent.sh)" = 416
           kill "$pid" 2>/dev/null || true
           wait "$pid" 2>/dev/null || true
           rm -rf "$dist"

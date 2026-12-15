@@ -6,6 +6,7 @@
 #
 # 用法：
 #   sudo bash install-dist-server.sh [--dir /app/astroman] [--port 18765] [--host 0.0.0.0]
+#   sudo bash install-dist-server.sh --uninstall [--dir /app/astroman]
 #
 # 环境变量：
 #   ASTROMAN_DIST_USER   运行服务的系统用户（默认执行 sudo 的登录用户）
@@ -18,6 +19,7 @@ INSTALL_DIR="${ASTROMAN_DIST_DIR:-/app/astroman}"
 PORT="${ASTROMAN_DIST_PORT:-18765}"
 HOST="0.0.0.0"
 SERVICE_NAME="astroman-dist"
+UNINSTALL=0
 
 usage() {
   cat <<'USAGE'
@@ -25,17 +27,24 @@ AstroMan 通用压测包下载服务安装脚本（无需 nginx）
 
 用法：
   sudo bash install-dist-server.sh [选项]
+  sudo bash install-dist-server.sh --uninstall [--dir DIR]
 
 选项：
-  --dir DIR     分发文件目录（默认 /app/astroman）
-  --port PORT   HTTP 监听端口（默认 18765）
-  --host HOST   监听地址（默认 0.0.0.0）
-  -h, --help    显示本帮助
+  --dir DIR      分发文件目录（默认 /app/astroman）
+  --port PORT    HTTP 监听端口（默认 18765）
+  --host HOST    监听地址（默认 0.0.0.0）
+  --uninstall    卸载 systemd 服务（不删除分发目录中的文件）
+  -h, --help     显示本帮助
 
 安装完成后：
   http://<服务器IP>:<端口>/api/version/download/<文件名>
   http://<服务器IP>:<端口>/api/version/download/start-agent.sh
   健康检查：http://127.0.0.1:<端口>/healthz
+
+日常运维：
+  systemctl status astroman-dist --no-pager
+  journalctl -u astroman-dist -f
+  systemctl restart astroman-dist
 USAGE
 }
 
@@ -56,6 +65,10 @@ while [[ $# -gt 0 ]]; do
       HOST="$2"
       shift 2
       ;;
+    --uninstall)
+      UNINSTALL=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -72,18 +85,55 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   echo "错误：请使用 root 运行（sudo bash $0）" >&2
   exit 1
 fi
+
+SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+
+has_systemd() {
+  command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]
+}
+
+if [[ "${UNINSTALL}" == "1" ]]; then
+  echo "==> 卸载下载服务 ${SERVICE_NAME}..."
+  if has_systemd; then
+    systemctl disable --now "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    rm -f "${SERVICE_FILE}"
+    systemctl daemon-reload
+  else
+    rm -f "${SERVICE_FILE}"
+  fi
+  echo "✓ 已停止并移除服务 ${SERVICE_NAME}"
+  echo "  分发目录与文件未删除: ${INSTALL_DIR}"
+  echo "  如需删除文件请手动清理（勿删除 /app/astroman 下的 relay 与 data 目录）"
+  exit 0
+fi
+
+if [[ ! "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+  echo "错误：端口不合法：${PORT}（应为 1-65535 的数字）" >&2
+  exit 1
+fi
+if [[ -z "${HOST}" ]]; then
+  echo "错误：--host 不能为空" >&2
+  exit 1
+fi
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "错误：未找到 python3，请先安装 python3" >&2
+  echo "错误：未找到 python3，请先安装 python3（3.6+）" >&2
+  exit 1
+fi
+PYTHON_BIN="$(command -v python3)"
+if ! "${PYTHON_BIN}" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; then
+  echo "错误：Python 版本过低，需要 Python 3.6+（当前 $("${PYTHON_BIN}" -V 2>&1)）" >&2
   exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_SERVER="${SCRIPT_DIR}/dist-server.py"
 if [[ ! -f "${SRC_SERVER}" ]]; then
-  echo "错误：未找到 ${SRC_SERVER}，请把 install-dist-server.sh 与 dist-server.py 放在同一目录" >&2
+  echo "错误：未找到 ${SRC_SERVER}" >&2
+  echo "请把 install-dist-server.sh 与 dist-server.py 放在同一目录后再执行" >&2
   exit 1
 fi
 
+echo "==> [1/5] 准备分发目录并复制文件..."
 mkdir -p "${INSTALL_DIR}"
 INSTALL_DIR="$(cd "${INSTALL_DIR}" && pwd)"
 DEST_SERVER="${INSTALL_DIR}/dist-server.py"
@@ -102,10 +152,17 @@ for name in start-agent.sh start-agent.bat; do
     fi
   done
 done
+echo "    已安装: ${DEST_SERVER}"
 
-if ! command -v systemctl >/dev/null 2>&1 || [[ ! -d /run/systemd/system ]]; then
+for file in start-agent.sh start-agent.bat; do
+  if [[ -f "${INSTALL_DIR}/${file}" ]] && grep -q "YOUR_SERVER_IP" "${INSTALL_DIR}/${file}"; then
+    echo "提示：${INSTALL_DIR}/${file} 中仍是示例占位符 YOUR_SERVER_IP，请记得替换为实际服务器地址"
+  fi
+done
+
+if ! has_systemd; then
   echo "未检测到 systemd；可手工前台运行："
-  echo "  python3 ${DEST_SERVER} --dir ${INSTALL_DIR} --host ${HOST} --port ${PORT}"
+  echo "  ${PYTHON_BIN} ${DEST_SERVER} --dir ${INSTALL_DIR} --host ${HOST} --port ${PORT}"
   exit 0
 fi
 
@@ -113,10 +170,41 @@ SERVICE_USER="${ASTROMAN_DIST_USER:-${SUDO_USER:-$(id -un)}}"
 if ! id "${SERVICE_USER}" >/dev/null 2>&1; then
   SERVICE_USER="root"
 fi
+if [[ "${SERVICE_USER}" != "root" ]] && command -v su >/dev/null 2>&1; then
+  if ! su -s /bin/sh "${SERVICE_USER}" -c "test -r '${DEST_SERVER}' && test -x '${INSTALL_DIR}'" >/dev/null 2>&1; then
+    echo "提示：运行用户 ${SERVICE_USER} 无法读取 ${INSTALL_DIR}，将改用 root 运行下载服务"
+    SERVICE_USER="root"
+  fi
+fi
 SERVICE_GROUP="$(id -gn "${SERVICE_USER}" 2>/dev/null || echo root)"
-PYTHON_BIN="$(command -v python3)"
-SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
+echo "==> [2/5] 检查端口 ${HOST}:${PORT}..."
+if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+  echo "    检测到已有 ${SERVICE_NAME} 正在运行，先停止以便更新..."
+  systemctl stop "${SERVICE_NAME}"
+fi
+if ! "${PYTHON_BIN}" - "${HOST}" "${PORT}" <<'PYBIND'
+import socket
+import sys
+
+host, port = sys.argv[1], int(sys.argv[2])
+family = socket.AF_INET6 if ":" in host else socket.AF_INET
+sock = socket.socket(family, socket.SOCK_STREAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    sock.bind((host, port))
+except OSError as exc:
+    print(f"错误：{host}:{port} 已被占用或无法绑定（{exc}）", file=sys.stderr)
+    raise SystemExit(1)
+finally:
+    sock.close()
+PYBIND
+then
+  echo "请先停止占用该端口的进程，或用 --port 指定其他端口" >&2
+  exit 1
+fi
+
+echo "==> [3/5] 写入 systemd 服务 ${SERVICE_NAME}..."
 cat > "${SERVICE_FILE}" <<UNIT
 [Unit]
 Description=AstroMan Agent Dist Download Server (stdlib, no nginx)
@@ -137,7 +225,7 @@ RestartSec=3
 
 NoNewPrivileges=true
 ProtectSystem=strict
-ProtectHome=true
+ProtectHome=read-only
 PrivateTmp=true
 PrivateDevices=true
 ProtectKernelTunables=true
@@ -154,35 +242,47 @@ SyslogIdentifier=astroman-dist
 WantedBy=multi-user.target
 UNIT
 
-echo "==> 安装 systemd 服务 ${SERVICE_NAME}"
+echo "==> [4/5] 启动服务并等待就绪..."
 systemctl daemon-reload
-systemctl enable --now "${SERVICE_NAME}"
+systemctl enable "${SERVICE_NAME}" >/dev/null 2>&1 || true
+if ! systemctl restart "${SERVICE_NAME}"; then
+  echo "错误：systemd 启动 ${SERVICE_NAME} 失败，最近日志：" >&2
+  journalctl -u "${SERVICE_NAME}" -n 40 --no-pager >&2 || true
+  exit 1
+fi
 
 CHECK_HOST="${HOST}"
 if [[ "${CHECK_HOST}" == "0.0.0.0" || "${CHECK_HOST}" == "::" ]]; then
   CHECK_HOST="127.0.0.1"
 fi
-sleep 1
-if ! python3 - "${CHECK_HOST}" "${PORT}" <<'PYCHECK'
+if ! "${PYTHON_BIN}" - "${CHECK_HOST}" "${PORT}" <<'PYCHECK'
 import sys
+import time
 import urllib.request
 
 host, port = sys.argv[1], sys.argv[2]
-try:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(f"http://{host}:{port}/healthz", timeout=3) as response:
-        if response.read().strip() != b"ok":
-            raise SystemExit(1)
-except Exception:
-    raise SystemExit(1)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+url = f"http://{host}:{port}/healthz"
+last_error = None
+deadline = time.time() + 10
+while time.time() < deadline:
+    try:
+        with opener.open(url, timeout=2) as response:
+            if response.read().strip() == b"ok":
+                raise SystemExit(0)
+    except Exception as exc:
+        last_error = exc
+    time.sleep(0.5)
+print(f"错误：健康检查失败（{url}）：{last_error}", file=sys.stderr)
+raise SystemExit(1)
 PYCHECK
 then
-  echo "错误：下载服务健康检查失败，最近日志：" >&2
+  echo "最近日志：" >&2
   journalctl -u "${SERVICE_NAME}" -n 40 --no-pager >&2 || true
   exit 1
 fi
 
-# 尝试自动放行本机防火墙；云服务器安全组仍需在控制台放行
+echo "==> [5/5] 检查防火墙并输出访问地址..."
 FIREWALL_OPENED=0
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
   if ufw allow "${PORT}/tcp" >/dev/null 2>&1; then
@@ -202,6 +302,9 @@ echo "  分发目录：${INSTALL_DIR}"
 echo "  一键脚本：http://<服务器IP>:${PORT}/api/version/download/start-agent.sh"
 echo "  Windows ：http://<服务器IP>:${PORT}/api/version/download/start-agent.bat"
 echo "  健康检查：http://127.0.0.1:${PORT}/healthz"
+echo "  服务状态：systemctl status ${SERVICE_NAME} --no-pager"
+echo "  查看日志：journalctl -u ${SERVICE_NAME} -f"
+echo "  卸载服务：sudo bash $0 --uninstall"
 echo
 if [[ "${FIREWALL_OPENED}" -eq 0 ]]; then
   echo "本机防火墙未自动放行，请按实际情况执行："
@@ -209,5 +312,3 @@ if [[ "${FIREWALL_OPENED}" -eq 0 ]]; then
   echo "  firewalld: sudo firewall-cmd --permanent --add-port=${PORT}/tcp && sudo firewall-cmd --reload"
 fi
 echo "云服务器请在控制台安全组放行 TCP ${PORT}（入站）。"
-echo "查看状态：systemctl status ${SERVICE_NAME} --no-pager"
-echo "查看日志：journalctl -u ${SERVICE_NAME} -f"

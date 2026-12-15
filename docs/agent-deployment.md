@@ -27,19 +27,23 @@ scp deploy/agent/oneclick/start-agent.sh deploy/agent/oneclick/start-agent.bat r
 ### macOS / Linux
 
 ```bash
-# 下载一键脚本并执行（默认启动局域网在线池）
+# 一条龙：下载一键脚本并执行（默认启动局域网在线池）
+wget -qO start-agent.sh http://<服务器IP>:18765/api/version/download/start-agent.sh && bash start-agent.sh
+
+# 或使用 curl（macOS 默认不带 wget）
+curl -fsSL http://<服务器IP>:18765/api/version/download/start-agent.sh -o start-agent.sh && bash start-agent.sh
+
+# 也可拆成两步手动执行
 curl -fLO http://<服务器IP>:18765/api/version/download/start-agent.sh
 bash start-agent.sh
 
-# 或使用 wget
-wget http://<服务器IP>:18765/api/version/download/start-agent.sh
-bash start-agent.sh
-
-# 常用参数直接透传给 start.sh
-bash start-agent.sh --name mac-01 --auto-accept
-bash start-agent.sh --master 192.168.1.10:17801 --code 123456
-bash start-agent.sh --relay 'astroman://relay?...'
+# 一条龙并带参数（参数直接透传给 start.sh）
+wget -qO start-agent.sh http://<服务器IP>:18765/api/version/download/start-agent.sh && bash start-agent.sh --name mac-01 --auto-accept
+wget -qO start-agent.sh http://<服务器IP>:18765/api/version/download/start-agent.sh && bash start-agent.sh --master 192.168.1.10:17801 --code 123456
+wget -qO start-agent.sh http://<服务器IP>:18765/api/version/download/start-agent.sh && bash start-agent.sh --relay 'astroman://relay?...'
 ```
+
+> 不要使用 `wget -O- ... | bash`：脚本通过标准输入读取时可能影响后续节点的交互行为，建议先落盘再执行。
 
 ### Windows
 
@@ -367,13 +371,13 @@ sudo firewall-cmd --permanent --add-port=18765/tcp && sudo firewall-cmd --reload
 ```bash
 curl -fsS http://<服务器IP>:18765/healthz
 
-# macOS / Linux 用户
-curl -fLO http://<服务器IP>:18765/api/version/download/start-agent.sh
-bash start-agent.sh
+# macOS / Linux 用户（一条龙）
+wget -qO start-agent.sh http://<服务器IP>:18765/api/version/download/start-agent.sh && bash start-agent.sh
+# 或
+curl -fsSL http://<服务器IP>:18765/api/version/download/start-agent.sh -o start-agent.sh && bash start-agent.sh
 
-# Windows 用户（PowerShell）
-Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/start-agent.bat" -OutFile "start-agent.bat"
-.\start-agent.bat
+# Windows 用户（PowerShell，一条龙）
+Invoke-WebRequest -Uri "http://<服务器IP>:18765/api/version/download/start-agent.bat" -OutFile "start-agent.bat"; .\start-agent.bat
 ```
 
 日常运维：

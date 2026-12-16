@@ -23,6 +23,7 @@ pub trait EngineHost: Send + Sync {
         connect_timeout_ms: u64,
         follow_redirects: bool,
         pool_max_idle: Option<usize>,
+        protocol: &str,
     ) -> Result<Client, String>;
     /// (最多任务数, 本机并发预算)
     fn stress_limits(&self) -> (usize, u32);

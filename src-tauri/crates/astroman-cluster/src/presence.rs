@@ -287,6 +287,7 @@ pub fn local_facts_with(
 ) -> super::protocol::NodeFacts {
     let budget = state.map(|item| item.budget());
     let sources = budget.as_ref().map(|item| &item.sources);
+    let max_concurrency = meta.max_concurrency;
     let hardware_id = super::identity::hardware_id();
     let node_no = super::identity::node_no_from_hardware_id(&hardware_id);
     let (interfaces, gateway) = super::identity::collect_interfaces();
@@ -342,7 +343,26 @@ pub fn local_facts_with(
             .map(|item| device_id_for(item.data_dir()))
             .unwrap_or_default(),
         fd_limit: sources.map(|item| item.fd_limit).filter(|value| *value > 0),
-        budget: budget.map(|item| item.machine_limit).unwrap_or(0),
+        budget: budget
+            .as_ref()
+            .map(|item| {
+                if max_concurrency > 0 {
+                    item.machine_limit.min(max_concurrency)
+                } else {
+                    item.machine_limit
+                }
+            })
+            .unwrap_or(0),
+        limited_by: budget
+            .as_ref()
+            .map(|item| {
+                if max_concurrency > 0 && max_concurrency < item.machine_limit {
+                    "config".to_string()
+                } else {
+                    item.sources.limited_by.clone()
+                }
+            })
+            .unwrap_or_default(),
         hardware_id,
         node_no,
         runtime: runtime.to_string(),

@@ -18,7 +18,7 @@
   "publicUrl": "relay.example.com:443",
   "limits": {
     "maxOnlineAgentsPerOrg": 200,
-    "maxNodesPerJob": 16,
+    "maxNodesPerJob": 64,
     "maxConcurrentJobsPerOrg": 20,
     "invitesPerMinutePerOrg": 60,
     "jobsPerDayPerOrg": 200,

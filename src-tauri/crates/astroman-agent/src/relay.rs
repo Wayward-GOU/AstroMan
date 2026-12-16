@@ -358,6 +358,8 @@ pub async fn run_relay(
         token.device_id.clone()
     };
     let local_budget = host.state().budget().machine_limit;
+    let runtime_budget =
+        control::budget_snapshot(&host.state().budget(), config.device.max_concurrency);
     let device = config::relay_device(
         device_id,
         node_name.clone(),
@@ -520,6 +522,7 @@ pub async fn run_relay(
                 active_job_id: latest.active_job_id.clone(),
                 allow_invite: latest.allow_invite,
                 last_error: latest.last_error.clone(),
+                budget: Some(runtime_budget.clone()),
             },
         );
         for command in control::drain_commands(paths) {

@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bo
 ```bash
 SERVER_IP=203.0.113.10   # 换成你的公网 IP
 curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bootstrap-relay.sh \
-  | sudo bash -s -- --domain "${SERVER_IP}" --ref develop-master-v2.0.1
+  | sudo bash -s -- --domain "${SERVER_IP}" --ref develop-master-v2.0.2
 ```
 
 **代码已经在服务器上**：
@@ -49,7 +49,7 @@ ssh ${SSH_USER}@${SERVER_IP} "sudo mkdir -p /app/astroman && \
 
 ```bash
 sudo bash deploy/relay-ctl.sh install --domain relay.example.com --open-firewall
-sudo bash deploy/relay-ctl.sh info          # 面板地址/令牌/指纹/组织密钥/组织 ID
+sudo bash deploy/relay-ctl.sh info          # 面板地址/指纹/组织 ID（令牌与组织密钥默认掩码；完整用 handoff）
 sudo bash deploy/relay-ctl.sh join --count 3 # 签发 astroman:// 加入串
 sudo bash deploy/relay-ctl.sh status
 sudo bash deploy/relay-ctl.sh backup
@@ -116,7 +116,7 @@ sudo bash deploy/install-relay.sh \
 
 > 私有仓库无法用上面的 raw / codeload 地址，请先把代码上传到服务器，再执行 `sudo bash deploy/install-relay.sh`。生产环境建议固定 `--ref` 到标签并配合 `--sha256`。
 >
-> 当前 relay 代码在 `develop-master-v2.0.1` 分支；如果该分支尚未推送到远端，上面的 `--ref` 会 404。此时可以先把仓库打包上传，再用 bootstrap 的本地包模式：
+> 当前 relay 代码在 `develop-master-v2.0.2` 分支；如果该分支尚未推送到远端，上面的 `--ref` 会 404。此时可以先把仓库打包上传，再用 bootstrap 的本地包模式：
 >
 > ```bash
 > curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --domain relay.example.com --archive /root/astroman.tar.gz
@@ -940,4 +940,3 @@ relay 自带运维面板（`relay/admin.html`），默认监听 `127.0.0.1:9443`
 | Windows 施压机 | 未在 Windows 实机登记与同意 |
 | 规模 | 未做 100 设备 / 160 隧道并发压测 |
 | 会话级 E2E | 当前 relay 可见隧道字节，边界见操作手册 §11 |
-

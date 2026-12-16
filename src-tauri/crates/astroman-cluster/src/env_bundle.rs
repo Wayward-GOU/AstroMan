@@ -54,8 +54,7 @@ pub fn digest_hex(bytes: &[u8]) -> String {
 /// 带密钥的摘要（HMAC-SHA256）：用于报告中的环境指纹。
 /// 裸 SHA-256 会让低熵 secret 可被离线字典攻击，这里用仅在内存中的会话密钥。
 pub fn keyed_digest_hex(key: &[u8], bytes: &[u8]) -> String {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-        .expect("HMAC 支持任意 key 长度");
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC 支持任意 key 长度");
     mac.update(bytes);
     mac.finalize()
         .into_bytes()

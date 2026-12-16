@@ -127,7 +127,7 @@
 | R-03 | P2 | 自动重连、采样补发、任务 journal | **已完成**：控制面 8 秒自动重连、设备令牌跨重启恢复、15 秒宽限与 `reconnecting` 状态、任务 journal，以及引擎级采样补发（relay 自动续签票据 → 主控自动重拨 → 带 `resumeToken` 重连 → 本地缓冲补发 + 主控按 elapsed 去重） |
 | R-04 | P2 | 目标归属验证（DNS TXT / 文件）、AUP、授权记录 | P5 + 法务；目标白名单（默认拒绝）已完成 |
 | R-05 | P2 | relay 可见控制面与采样（可选会话级 E2E 未实现） | P5 |
-| R-06 | P3 | 单任务 16 节点上限 | 后续版本评估 |
+| R-06 | P3 | 单任务节点上限 | **已从 16 提升到 64**（主从协议 v4；relay `limits.maxNodesPerJob` 可配），更大规模后续评估 |
 | R-07 | P3 | 单 relay、Python 单进程 | 规模增长后按协议换 Rust/多实例 |
 | R-08 | P3 | `cargo audit` 6 个 unmaintained 传递依赖 | 持续跟踪上游 |
 | R-09 | P3 | 本机无 shellcheck，安装脚本仅 `bash -n` | CI 增加 shellcheck |

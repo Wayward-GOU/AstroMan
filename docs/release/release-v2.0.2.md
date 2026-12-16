@@ -1,8 +1,35 @@
 # AstroMan v2.0.2 发布说明
 
 - 发布日期：2026-12-15
+- 重发日期：2026-12-16（版本号仍为 v2.0.2）
 - 主题：通用压测包（astroman-agent）独立拆分、下载即启动、发布即打包并自动分发到服务器 `/app/astroman`
 - 配套文档：[通用压测包使用与部署](../agent-deployment.md)、[通用包技术方案](../agent-universal-package-tech-plan.md)
+
+## 0. 重发说明（2026-12-16）
+
+本次为同版本 v2.0.2 覆盖重发：初版的 crate 拆分、通用包与 Release 自动分发保持不变；重发包补充了单机施压利用率、协议偏好、自动饱和、集群并发与稳定性改动。因为版本号不变，应用内更新不会提示，请重新下载安装包覆盖安装。
+
+### 0.1 压测引擎与单机施压利用率
+
+- agent 启动时自动提升文件描述符软上限；systemd / launchd / Docker 示例设置 `LimitNOFILE=100000`，避免服务默认 1024 把自动并发预算压到 768。
+- 无模板、无池绑定的请求预构建静态请求并在发送时复用；状态码计数改为原子槽位，URL 聚合使用 `Arc` 原子计数 + 线程内缓存，降低高 QPS 热路径的锁竞争与逐请求分配。
+- 压测协议偏好支持 `auto` / `http1` / `http2`：`auto` 在 HTTPS 目标支持时按 ALPN 使用 HTTP/2，HTTP/2 语义下自动剔除 `Connection` / `Keep-Alive` / `Transfer-Encoding` 等连接级头；分布式随 Prepare 下发到每个节点。
+- 阶梯模式新增单机「自动饱和」：按 2 倍递增生成阶段，连续两档 QPS 增幅不足 5% 或单档错误率超过 5% 自动停止并写入报告原因；分布式明确不接受自动饱和，按峰值固定并发运行。
+- 压测前预检与节点预算展示补充 `limitedBy` / 预算受限来源；从节点整机指标改为每 2 秒刷新并复用缓存，降低遥测开销。
+
+### 0.2 分布式与通用包
+
+- 配对阶段支持按每节点并发换算总并发：当前参与节点（主控参与 + 有效从节点）数量参与换算，新增 `cluster_master_set_total` 命令并同步 `cluster_jobs.total_concurrent`；仅 `pairing` 阶段可调，配置下发后锁定。
+- 池切片 v4 起按 256 KB 分块下发并强制加密，单节点切片上限 16 MB；未启用池加密的旧从节点明确失败并提示升级；`done` 帧按预算裁剪，采样桶 / 接口数量设上限。
+- 通用包新增 `--budget-mode auto|manual` / `--budget-max N`，也可用 `ASTROMAN_STRESS_BUDGET_MODE` / `ASTROMAN_STRESS_MAX_CONCURRENT`；便携包、oneclick 与安装脚本透传或写入服务环境（systemd / launchd / Windows 机器环境）。
+- 通用包默认自动接受邀请，`--no-auto-accept` / `--manual-accept` 可改回人工确认；注册宿主 Tokio 运行时句柄并补充无运行时上下文的任务派生兜底，修复同步命令 / 发现线程引发的闪退。
+- relay 邀请失败 / 任务关闭时清理加入授权并 detach 隧道；oneclick / 包内启动脚本完善 `--keep-data`、`--exit`、交互输入与帮助提示。
+
+### 0.3 航仔、文档与验证
+
+- 航仔新增 `cluster_set_total` 工具；`plan_save` / `stress_start` 增加 `protocol` 与 `autoSaturation` 校验（单机、至少 4 个递增阶段）；工具描述、提示词、确认卡标签与 `tool_search` 关键词同步。
+- 航仔工具数更新为 148（135 业务 + 12 工具箱 + `tool_search`），集群域 23 个；README、CHANGELOG、路线图、`docs/quick-start.md`、`docs/load-testing.md`、`docs/agent-deployment.md`、`docs/ai-agent.md` 与相关 skill 同步。
+- 重发验证：前端 `vue-tsc` 与 vitest 486 项通过；Rust `cargo check` 通过，引擎 / 集群 / agent 测试分别为 38 / 115 / 6 通过；重发前在本地运行安装脚本语法与参数校验。
 
 ## 1. 通用压测包与核心 crate 拆分
 

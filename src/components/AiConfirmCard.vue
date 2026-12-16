@@ -29,6 +29,12 @@ const labelMap: Record<string, string> = {
   rampUpSec: '爬坡（秒）',
   thinkTimeMs: '思考时间（毫秒）',
   targetRps: '目标 QPS',
+  protocol: 'HTTP 协议',
+  autoSaturation: '自动饱和',
+  stages: '加压阶段',
+  totalConcurrent: '总并发',
+  perNodeConcurrent: '每节点并发',
+  jobId: '集群任务',
   recordDetail: '明细记录（full/sample/off/auto）',
   rounds: '轮数',
   limit: '条数上限',
@@ -146,6 +152,7 @@ const targets = computed(() => {
   push(args.runId, '运行记录')
   push(args.datasetId, '数据集')
   push(args.artifactId, '附件')
+  push(args.jobId, '集群任务')
   // test_* 的删除 / 修改只传 id，按工具前缀说清它是什么对象
   push(
     args.id,

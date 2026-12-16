@@ -619,6 +619,7 @@ pub fn run() {
             commands::cluster::cluster_var_audit,
             commands::cluster::cluster_master_reject,
             commands::cluster::cluster_master_auto_accept,
+            commands::cluster::cluster_master_set_total,
             commands::cluster::cluster_discovery_start,
             commands::cluster::cluster_discovery_stop,
             commands::cluster::cluster_discovery_status,

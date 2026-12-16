@@ -127,7 +127,7 @@ sudo bash deploy/relay-ctl.sh install \
 
 ```bash
 sudo bash deploy/relay-ctl.sh handoff           # 完整交付块（含新加入串，整段复制）
-sudo bash deploy/relay-ctl.sh info              # 面板地址/令牌/指纹/组织密钥/组织 ID
+sudo bash deploy/relay-ctl.sh info              # 面板地址/指纹/组织 ID（令牌与组织密钥默认掩码；完整用 handoff）
 sudo bash deploy/relay-ctl.sh join --count 3    # 只补签发 3 张加入串
 sudo bash deploy/relay-ctl.sh panel             # 只查看面板访问方式
 sudo bash deploy/relay-ctl.sh org-key --rotate  # 轮换组织密钥（新组织）
@@ -222,7 +222,7 @@ sudo bash deploy/relay-ctl.sh info
 
 ```bash
 ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com
-# 浏览器打开 http://127.0.0.1:9443/，粘贴 relay-ctl info 里的令牌
+# 浏览器打开 http://127.0.0.1:9443/，粘贴 relay-ctl handoff 输出的令牌（info 默认掩码）
 ```
 
 需要长期在管理网直接访问时，可重装加 `--panel-public`（`0.0.0.0:9443` + 自签 HTTPS），或在本机反向代理后只对管理网开放。不要把 9443 直接暴露到公网。
@@ -259,7 +259,7 @@ curl -sS http://127.0.0.1:9443/healthz
 | 字段 | 示例 | 说明 |
 | --- | --- | --- |
 | 中转地址 | `relay.example.com:443` | 只填 host:port，不带路径 |
-| 组织密钥 | `relay-ctl info` 输出的 64 位 hex | 首次连接后 AES 加密保存，可留空复用 |
+| 组织密钥 | 安装输出 / `relay-ctl handoff` 给出的 64 位 hex | 首次连接后 AES 加密保存，可留空复用 |
 | 证书指纹 | `AB:CD:...` | 自签证书必填，与服务器输出一致 |
 | 隧道端口 | `8443` | 与 `listen.tunnel` 一致 |
 | 使用 TLS | 开启 | 公网必须开启 |
@@ -380,7 +380,7 @@ sudo bash deploy/relay-ctl.sh <命令>
 | 命令 | 作用 |
 | --- | --- |
 | `handoff` | 一次性输出完整交付块：中转地址、组织密钥、指纹、面板地址/令牌、加入串（整段可复制） |
-| `info` | 上手信息：面板地址/令牌、指纹、组织密钥、组织 ID |
+| `info` | 上手信息：面板地址、指纹、组织 ID；令牌与组织密钥默认掩码（完整值用 `handoff`） |
 | `join --count N` | 预置组织并签发 N 张加入串（默认 24 小时、一次性） |
 | `org-key [--rotate]` | 查看/生成/轮换组织密钥 |
 | `panel` | 打印面板监听与访问方式 |
@@ -401,7 +401,7 @@ sudo bash deploy/relay-ctl.sh <命令>
 
 ```bash
 ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com
-# 浏览器打开 http://127.0.0.1:9443/，粘贴 relay-ctl info 里的令牌
+# 浏览器打开 http://127.0.0.1:9443/，粘贴 relay-ctl handoff 输出的令牌（info 默认掩码）
 ```
 
 安装时加 `--panel-public` 会监听 `0.0.0.0:9443` 并自动启用 HTTPS（自签证书）。
@@ -435,7 +435,7 @@ sudo bash deploy/relay-ctl.sh restart
 - **指标**：计数器与瞬时值全量查看；`/metrics` 同时提供 Prometheus 文本；
 - 右上角可切换 5 / 15 / 30 秒自动刷新；任一接口失败会在状态栏列出失败路径（不再把 500 当成"没有数据"）。
 
-面板令牌在 `relay.json` 的 `adminToken`，`relay-ctl info` 会直接打印；吊销组织、中止任务、强制下线、撤销票据都需要输入目标 ID 二次确认（批量撤销输入「确认」）。
+面板令牌在 `relay.json` 的 `adminToken`，`relay-ctl handoff` 输出完整令牌（`info` 默认掩码）；吊销组织、中止任务、强制下线、撤销票据都需要输入目标 ID 二次确认（批量撤销输入「确认」）。
 
 > 组织页的「来源 IP」是 relay 看到的 TCP 对端地址：relay 部署在反向代理或 NAT 之后时显示的是代理地址，不能当作真实客户端 IP；异常登录可结合审计里 `org.auth_failed` 的 peer 字段一起看。
 
@@ -646,7 +646,7 @@ sudo bash deploy/relay-ctl.sh uninstall --purge --yes
 - [ ] `relay-ctl check` 通过；
 - [ ] 443、8443 监听，9443 仅管理网（或 SSH 隧道）；
 - [ ] `/healthz` 返回 200；
-- [ ] `relay-ctl info` 能取到面板令牌、指纹、组织密钥与组织 ID；
+- [ ] `relay-ctl info` 能取到指纹与组织 ID（面板令牌 / 组织密钥默认掩码，完整值用 `relay-ctl handoff`）；
 - [ ] 指纹已分发，主控/施压机一致；
 - [ ] 主控连接成功，重启后自动恢复连接；
 - [ ] 生成票据并复制加入串（或安装时自动签发）；
@@ -1081,4 +1081,3 @@ asyncio.run(main())
 ```
 
 预期末尾输出 `E2E_OK`，且第 12 步两个方向均为 `True`。
-

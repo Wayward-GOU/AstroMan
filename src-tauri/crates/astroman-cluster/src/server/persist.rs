@@ -194,6 +194,20 @@ pub(super) fn update_job_start(pool: &DbPool, job_id: i64, at_ms: i64) -> Result
     Ok(())
 }
 
+pub(super) fn update_job_total_concurrent(
+    pool: &DbPool,
+    job_id: i64,
+    total: u32,
+) -> Result<(), String> {
+    let conn = pool.get().map_err(err)?;
+    conn.execute(
+        "UPDATE cluster_jobs SET total_concurrent = ?2 WHERE id = ?1",
+        params![job_id, total],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
 pub(super) fn update_pair_expiry(
     pool: &DbPool,
     job_id: i64,

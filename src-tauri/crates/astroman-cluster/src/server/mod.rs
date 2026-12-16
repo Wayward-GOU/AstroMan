@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -62,7 +62,8 @@ use pairing::{new_pair_code, register_pair_failure};
 pub use persist::recover_stale_jobs;
 use persist::{
     insert_job, save_cluster_samples, update_job, update_job_finished, update_job_start,
-    update_pair_expiry, update_weights, update_worker, upsert_worker, WorkerRow,
+    update_job_total_concurrent, update_pair_expiry, update_weights, update_worker, upsert_worker,
+    WorkerRow,
 };
 
 /// 任务开跑前的统一提前量：留出网络单程与从节点建引擎的时间
@@ -453,6 +454,7 @@ impl NodeState {
             } else {
                 machine_limit
             },
+            limited_by: item.limited_by.clone(),
         });
         Self {
             id: "master".to_string(),
@@ -762,7 +764,7 @@ struct MasterSession {
     /// 报告环境指纹的 HMAC 密钥：避免把 secret 值的裸摘要暴露在报告里
     env_digest_key: [u8; 32],
     required_vars: Vec<String>,
-    total_concurrent: u32,
+    total_concurrent: AtomicU32,
     port: u16,
     pair_code_ttl_sec: i64,
     created_at: i64,
@@ -971,7 +973,7 @@ impl ClusterMaster {
             env_name: payload.env_name,
             env_digest_key,
             required_vars,
-            total_concurrent,
+            total_concurrent: AtomicU32::new(total_concurrent),
             port,
             pair_code_ttl_sec: pair_code_ttl,
             created_at,
@@ -1218,6 +1220,17 @@ impl ClusterMaster {
         Ok(session.snapshot())
     }
 
+    /// 调整配对阶段的总并发（「每节点并发 × 参与节点数」换算后调用）
+    pub fn set_total_concurrent(
+        &self,
+        job_id: i64,
+        total: u32,
+    ) -> Result<ClusterMasterSnapshot, String> {
+        let session = self.session(job_id)?;
+        session.set_total_concurrent(total)?;
+        Ok(session.snapshot())
+    }
+
     /// 开启/关闭自动开始：全部从机就绪后由主控自动下发配置并开跑
     pub fn set_auto_start(
         &self,
@@ -1344,7 +1357,7 @@ impl MasterSession {
             pair_code_expires_at: pair_expires,
             pair_code_ttl_sec: self.pair_code_ttl_sec,
             local_addresses: self.local_addresses.clone(),
-            total_concurrent: self.total_concurrent,
+            total_concurrent: self.total_concurrent.load(Ordering::Relaxed),
             allocation_mode: self.allocation_mode.lock().clone(),
             budget: self.budget,
             start_at_ms: state.start_at_ms,
@@ -1710,7 +1723,9 @@ impl MasterSession {
                 .filter(|node| node.role == "slave")
                 .count();
             if slaves >= MAX_NODES {
-                return Err(format!("单任务最多 {MAX_NODES} 个从节点（含已失联 / 已拒绝）"));
+                return Err(format!(
+                    "单任务最多 {MAX_NODES} 个从节点（含已失联 / 已拒绝）"
+                ));
             }
             let id = format!("node-{}", state.next_node);
             state.next_node += 1;
@@ -2160,7 +2175,9 @@ impl MasterSession {
                 .filter(|node| node.role == "slave")
                 .count();
             if slaves >= MAX_NODES {
-                return Err(format!("单任务最多 {MAX_NODES} 个从节点（含已失联 / 已拒绝）"));
+                return Err(format!(
+                    "单任务最多 {MAX_NODES} 个从节点（含已失联 / 已拒绝）"
+                ));
             }
             let id = format!("node-{}", state.next_node);
             state.next_node += 1;
@@ -2367,6 +2384,25 @@ impl MasterSession {
     fn set_auto_accept(&self, enabled: bool) {
         self.auto_accept.store(enabled, Ordering::SeqCst);
         self.emit_snapshot();
+    }
+
+    /// 只允许在配对阶段改总并发；配置下发后各节点的切分已固定
+    fn set_total_concurrent(&self, total: u32) -> Result<(), String> {
+        if !(1..=100_000).contains(&total) {
+            return Err("总并发必须在 1..100000 之间".to_string());
+        }
+        let status = self.state.lock().status.clone();
+        if status != "pairing" {
+            return Err(
+                "当前任务已下发配置，只能在配对阶段调整总并发；请关闭任务后重新创建".to_string(),
+            );
+        }
+        self.total_concurrent.store(total, Ordering::Relaxed);
+        if let Err(error) = update_job_total_concurrent(&self.db, self.job_id, total) {
+            log::warn!("更新集群任务总并发失败：{error}");
+        }
+        self.emit_snapshot();
+        Ok(())
     }
 
     /// 开启/关闭自动开始：只允许在配对或就绪阶段操作
@@ -3312,7 +3348,7 @@ impl MasterSession {
                 })
                 .collect();
             let allocations = allocate_concurrency_capped(
-                self.total_concurrent,
+                self.total_concurrent.load(Ordering::Relaxed),
                 &participants,
                 &weights,
                 &caps,
@@ -3652,7 +3688,7 @@ impl MasterSession {
                 .to_string(),
                 required_vars: self.required_vars.clone(),
                 concurrent: *concurrent,
-                total_concurrent: self.total_concurrent,
+                total_concurrent: self.total_concurrent.load(Ordering::Relaxed),
                 env_bundle,
                 vu_start: node.vu_start,
                 vu_count: node.vu_count,
@@ -3777,7 +3813,10 @@ impl MasterSession {
                 state.message = Some(detail);
             }
             for (tx, offset_ms) in senders {
-                let _ = try_send(&tx, ClusterMessage::Start(StartPayload { at_ms, offset_ms }));
+                let _ = try_send(
+                    &tx,
+                    ClusterMessage::Start(StartPayload { at_ms, offset_ms }),
+                );
             }
             if let Some(master) = state.nodes.iter_mut().find(|node| node.role == "master") {
                 master.status = "running".to_string();
@@ -4619,7 +4658,7 @@ impl MasterSession {
                 run_group_id: local
                     .as_ref()
                     .and_then(|(_, run_group_id, _)| *run_group_id),
-                total_concurrent: self.total_concurrent,
+                total_concurrent: self.total_concurrent.load(Ordering::Relaxed),
                 node_target_rps: self
                     .local_config
                     .target_rps
@@ -5021,9 +5060,12 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
                     log::warn!("集群连接非法消息过多（{peer}），断开");
                     break;
                 }
-                let _ = try_send(&tx, ClusterMessage::Error(ErrorPayload {
-                    message: "集群协议只接受 JSON 文本消息".to_string(),
-                }));
+                let _ = try_send(
+                    &tx,
+                    ClusterMessage::Error(ErrorPayload {
+                        message: "集群协议只接受 JSON 文本消息".to_string(),
+                    }),
+                );
                 continue;
             }
             Err(error) => {
@@ -5063,9 +5105,12 @@ async fn handle_connection(session: Arc<MasterSession>, stream: TcpStream, peer:
                     log::warn!("集群连接非法消息过多（{peer}），断开");
                     break;
                 }
-                let _ = try_send(&tx, ClusterMessage::Error(ErrorPayload {
-                    message: format!("消息解析失败：{error}"),
-                }));
+                let _ = try_send(
+                    &tx,
+                    ClusterMessage::Error(ErrorPayload {
+                        message: format!("消息解析失败：{error}"),
+                    }),
+                );
                 continue;
             }
         };
@@ -5240,6 +5285,9 @@ pub(crate) fn shared_config(
     }
     if !config.stages.is_empty() {
         return Err("分布式压测一期仅支持单场景，请先取消阶梯加压".to_string());
+    }
+    if config.auto_saturation {
+        return Err("自动饱和模式仅支持单机；分布式请关闭自动饱和后按固定并发运行".to_string());
     }
     if !config.vars.is_empty() {
         return Err("分布式压测不携带运行期变量，请把变量放进环境后重试".to_string());
@@ -5550,8 +5598,7 @@ fn setup_ready(state: &SessionState) -> bool {
         .nodes
         .iter()
         .filter(|node| {
-            node.role == "slave"
-                && !matches!(node.status.as_str(), "lost" | "left" | "rejected")
+            node.role == "slave" && !matches!(node.status.as_str(), "lost" | "left" | "rejected")
         })
         .collect();
     !slaves.is_empty() && slaves.iter().all(|node| node.status == "ready")

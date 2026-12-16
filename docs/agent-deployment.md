@@ -1,9 +1,9 @@
 # AstroMan 通用压测包（astroman-agent）使用与部署说明
 
 > 配套设计：[agent-universal-package-tech-plan.md](agent-universal-package-tech-plan.md)
-> 适用版本：v2.0.1+
+> 适用版本：v2.0.2+（主从协议 v4，主从必须同版本）
 
-通用包是**不需要安装桌面客户端**的施压节点：下载解压后执行 `./start.sh`（Windows 为 `start.bat`）即可启动，复用主控同一套协议 v3、压测引擎、加密下发与报告口径。
+通用包是**不需要安装桌面客户端**的施压节点：下载解压后执行 `./start.sh`（Windows 为 `start.bat`）即可启动，复用主控同一套主从协议 v4、压测引擎、加密下发与报告口径。
 
 ---
 
@@ -182,12 +182,16 @@ tar -xzf astroman-agent-2.0.2-linux-x86_64.tar.gz
 | `--labels a,b` | 设备标签 |
 | `--auto-accept` | 自动接受主控邀请（默认已开启，保留该参数用于兼容显式写法） |
 | `--max-concurrency N` | 并发硬上限（0 = 本机预算） |
+| `--budget-mode auto\|manual` | 本机并发预算模式；默认自动按 CPU / 内存 / 句柄估算 |
+| `--budget-max N` | 手动预算并发（1..100000）；传入时如未指定模式自动切到 manual |
 | `--trust owned\|borrowed` | 信任级别，默认 owned |
 | `--master HOST:PORT --code CODE` | 加入指定主节点任务（一次性，`--request` 可走审批配对） |
 | `--relay 'astroman://relay?...'` | 登记并进入 relay 模式（加入串由主控生成） |
 | `--task CODE --relay-url HOST:PORT` | 一次性任务码认领（可加 `--tunnel-port` / `--fingerprint`） |
 | `--config PATH` / `--data-dir PATH` | 覆盖配置 / 数据目录（默认包内 `agent.json` 与 `data/`） |
 | `--help` | 打印完整帮助 |
+
+无头节点没有设置页，可用 `--budget-mode manual --budget-max 8000` 手动放宽本机预算；也可以直接给进程设置环境变量 `ASTROMAN_STRESS_BUDGET_MODE` 与 `ASTROMAN_STRESS_MAX_CONCURRENT`。便携包 `start.sh` / `start.bat` 与 oneclick 脚本会原样透传这些参数与环境变量；服务安装脚本 `install.sh` / `install-mac.sh` 支持 `--budget-mode` / `--budget-max`，`install.ps1` 支持 `-BudgetMode` / `-BudgetMax`，会写入 systemd / launchd 服务环境（Windows 写入机器级环境变量，由计划任务继承）。参数不会写入 `settings.json`；自行编排非标准服务时仍需把参数或环境变量写入服务配置。`--max-concurrency` 是对外的节点并发硬上限，不会抬高本机预算。
 
 ---
 
@@ -240,13 +244,16 @@ sudo bash install.sh --lan --auto-accept --name web-01 \
 ```
 
 - `--mirror` 指向静态分发目录（含 `manifest.json` 与包）；
-- 离线安装：`sudo bash install.sh --offline ./astroman-agent-2.0.1-linux-x86_64.tar.gz --lan --auto-accept`；
+- 离线安装：`sudo bash install.sh --offline ./astroman-agent-2.0.2-linux-x86_64.tar.gz --lan --auto-accept`；
 - 一次性加入任务：`sudo bash install.sh --master 192.168.1.10:17801 --code 123456 --mirror ...`。
+- 手动放宽本机预算：`sudo bash install.sh --lan --budget-mode manual --budget-max 8000 --mirror ...`（写入 systemd `Environment=`）。
+- systemd 单元会写入 `LimitNOFILE=100000`，agent 启动时也会把 `RLIMIT_NOFILE` 软上限抬到硬上限（最多 100000），避免自动并发预算被服务默认的 1024 句柄压在 768 并发；macOS launchd 与 Docker 示例同样放宽了句柄上限。
 
 ### macOS + launchd
 
 ```bash
 bash install-mac.sh --user --lan --auto-accept --name mac-01 --mirror http://<分发地址>
+bash install-mac.sh --user --lan --budget-mode manual --budget-max 8000 --mirror http://<分发地址>
 # 系统级服务：sudo bash install-mac.sh --lan --mirror ...
 ```
 
@@ -254,6 +261,7 @@ bash install-mac.sh --user --lan --auto-accept --name mac-01 --mirror http://<�
 
 ```powershell
 .\install.ps1 -Lan -AutoAccept -Name win-01 -Mirror http://<分发地址>
+.\install.ps1 -Lan -AutoAccept -Name win-01 -BudgetMode manual -BudgetMax 8000 -Mirror http://<分发地址>
 .\install.ps1 -Master 192.168.1.10:17801 -Code 123456 -Mirror http://<分发地址>
 ```
 
@@ -307,12 +315,12 @@ Windows 把 `./astroman-agent` 换成 `.\astroman-agent.exe`。前台运行模�
 | macOS universal（arm64 + x86_64） | `astroman-agent-<version>-macos-universal.tar.gz` | `astroman-agent-macos-universal.tar.gz` |
 | Windows x86_64 | `astroman-agent-<version>-windows-x86_64.zip` | `astroman-agent-windows-x86_64.zip` |
 
-另有汇总 `manifest.json`（`latest` / 各平台 `file`、`sha256`、固定别名、`start` 脚本名）。包内顶层即 `astroman-agent`、`start.sh`/`start.bat`、`agent.json`、`README.txt`，解压后直接 `./start.sh`。
+另有汇总 `manifest.json`（`latest` / 各平台 `file`、`sha256`、固定别名、`start` 脚本名）。包内顶层即 `astroman-agent`、`start.sh`/`start.bat`、`README.txt`（不预置 `agent.json`，首次启动生成），解压后直接 `./start.sh`。
 
 ### 5.2 发布流水线
 
 ```text
-push tag v2.0.1
+push tag v2.0.2
   → preflight（版本号一致 + relay 测试）
   → create_release
   → agent_linux / agent_macos / agent_windows（编译、ad-hoc 签名、打包、自检 start.sh --help）
@@ -516,6 +524,7 @@ Linux 构建机只需要 Rust 与 `pkg-config libssl-dev`，不安装 GTK / WebK
 | 任务码提示无效/过期/已使用 | 超过 30 分钟、已被使用、任务已关闭或已撤销 | 主控重新生成；检查白名单与任务状态 |
 | `E_BORROWED_SENSITIVE` | 任务含敏感变量/Cookie/数据池且包含借用设备 | 换用 `trustLevel=owned` 设备，或任务显式设置 `allowBorrowedSensitive=true` |
 | 节点失联/报告标注不完整 | 网络中断、进程被杀、主控断线超过宽限期 | 看 `./astroman-agent status`/日志；公网宽限期默认 15 秒可配置 0–120 秒；重试任务 |
+| 主/从 CPU 很闲、QPS 上不去 | 总并发拆分后偏小、目标/网络先饱和，或从节点预算被文件句柄上限压住 | 集群节点详情看「预算并发 / 预算受限 / 文件句柄上限」；`./astroman-agent status` 看「本机预算」与受限项；按 `QPS ≈ 活跃并发 ÷ 平均 RT` 估算所需并发，再检查目标端 CPU、连接数与响应时间 |
 | Linux 启动报缺共享库 | 精简系统缺 OpenSSL 运行库 | 安装 `libssl3 ca-certificates`（或使用 Docker 镜像）；通用包不依赖 GTK/WebKit |
 
 ---

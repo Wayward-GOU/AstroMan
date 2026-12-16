@@ -582,6 +582,10 @@ export const clusterMasterReject = (jobId: number, nodeId: string, reason?: stri
 export const clusterMasterAutoAccept = (jobId: number, enabled: boolean) =>
   invoke<ClusterMasterSnapshot>('cluster_master_auto_accept', { jobId, enabled })
 
+/** 调整配对阶段的总并发（每节点并发 × 参与节点数） */
+export const clusterMasterSetTotal = (jobId: number, total: number) =>
+  invoke<ClusterMasterSnapshot>('cluster_master_set_total', { jobId, total })
+
 /** 启动 / 停止 / 查询局域网发现 */
 export const clusterDiscoveryStart = () => invoke<DiscoveryStatus>('cluster_discovery_start')
 

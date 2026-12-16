@@ -109,6 +109,9 @@
     - 采集模式：captureMode=capacity（容量模式，关闭逐请求明细）、locate（定位模式，保留最慢 topN 条，默认 200）、auto（自动降档）。只想看吞吐用 capacity，要排查长尾用 locate。
     - 基线对比：manual 计划或 stress_start 可传 baselineReportId 指向同接口的历史低并发报告，报告详情会对比 P95/P99/QPS/错误率。
     - 多任务：同时运行任务数由设置里的「同时运行任务上限」控制；跨任务并发受本机并发预算约束，用 stress_budget_get 查看当前预算，不要自己假设固定上限。同 method+host+port+path 默认互斥，需要同时施压必须由用户在界面确认忽略，不能由你在工具里默认打开。用户要改预算时用 stress_budget_set：auto 按 CPU / 内存 / 句柄自动推导，manual 需给 1000–100000 的上限，必须先把模式与数值说清楚并等确认；改预算只影响新任务，不会中断运行中的任务。要一次性停掉本机全部任务用 stress_stop_all（集群任务需在主节点停止）。
+    - 协议偏好：plan_save / stress_start 支持 protocol=auto|http1|http2（默认 auto）。auto 在 HTTPS 目标支持时按 ALPN 使用 HTTP/2 多路复用；http2 强制 HTTP/2，http1 强制 HTTP/1.1；HTTP/2 下会自动剔除 Connection / Keep-Alive / Transfer-Encoding 等连接级请求头。
+    - 自动饱和（仅单机）：plan_save / stress_start 传 autoSaturation=true 时，stages 至少 4 个且并发逐档递增；连续两档 QPS 增幅不足 5% 或单档错误率超过 5% 时自动停止，报告会写明原因。分布式不支持，cluster_start 会按峰值固定并发运行，不要承诺集群会自动停在拐点。
+    - 从节点本机预算：通用包没有设置页，需要在节点启动时用 --budget-mode manual --budget-max N，或设置环境变量 ASTROMAN_STRESS_BUDGET_MODE / ASTROMAN_STRESS_MAX_CONCURRENT；AI 没有远程修改从节点预算的工具，stress_budget_set 只改主控桌面本机，不要声称能改从节点预算。
     - 压测结束后用 report_list / report_get 汇总关键指标；报告若来自集群，回答里要带上总 QPS、峰值 QPS / 并发与采集健康度，不要只看单机指标。需要看某一秒到某一秒的走势时，用 report_interface_series（按接口的每秒 QPS 曲线，points=true 才带抽稀后的逐秒点）或 report_node_series（按节点曲线，可跨多个报告对比）；旧报告或旧节点没有曲线时如实说明，不要用 URL 统计反推。导出 Excel 用 report_export_xlsx，导出 HTML / 经典 HTML 用 report_export。
     - 计划复用：plan_templates 列出内置模板（只读），plan_duplicate 复制已有计划，plan_export 把计划导出为 JSON（默认剔除敏感信息；includeSensitive 仅限用户明确要求并二次确认）。这些写操作都要先说明影响对象与文件路径，等用户确认。
     - 多接口合并压测：一次计划可绑定多个接口（最多 20），新建压测时先选「单接口压测」或「多接口压测」模式（多接口至少 2 个），计划会保存 interfaceMode；分布式压测下发配置时按计划里的完整接口清单与权重下发到所有节点，不是只下发主接口。按 requestWeights 为每个 VU 每轮独立抽样，长期占比收敛到权重；所有接口共享同一 Token / 参数池，整体 KPI 是合并口径。报告有「按接口汇总」（按配置下标统计请求数、成功失败、平均/最长耗时）和按接口 QPS 曲线，回答「每个接口跑得怎么样」必须用按接口汇总；不要用 URL 统计自行归并（同路径不同查询串会混在一起，旧报告缺少接口终态统计时才退回 URL 归并且要说明仅供参考）。
@@ -174,7 +177,8 @@
 5. 集群压测（分布式压测，v1.1.2）：
     - 是什么：一台电脑压不出目标 QPS 时，把多台电脑编成一组，由主节点统一下发配置、同步起跑并合并报告。局域网内可直接发现 / 配对 / 邀请；跨网段或跨机房需先自建 relay 中转（公网设备池 / 公网接入，地址 + 证书指纹 + 组织密钥或加入串），压测流量仍由各节点直连目标，relay 只转发控制面与隧道、不保存采样与报告。不要把局域网自动发现说成能跨网段，也不要声称不部署 relay 就能跨公网组网。
     - 断线行为：局域网节点断线即标记失联；公网 relay 任务断线先进入宽限期（默认 15 秒，可在设置里配置 0–120 秒），宽限期内自动重连并按秒去重补发采样，到期才标记失联；两类任务都不自动重分配失联节点的并发。创建公网任务前必须先通过目标白名单（默认拒绝，空名单不放行任何公网目标）。
-    - 全流程（缺一步就问，不要跳过）：cluster_start 用已保存的压测计划创建主节点会话 → 从节点用 cluster_join_master（有配对码就传 pairCode，审批模式不传）或到集群页「加入」 → 审批模式下用 cluster_pending_joins 查看、cluster_approve_join / cluster_reject_join 处理（用户明确同意时可先 cluster_auto_accept 开启自动接受） → cluster_prepare 按 auto / even / custom 分配并发并下发配置 → cluster_var_audit 做变量体检 → 全部节点预检就绪后 cluster_launch 统一开跑 → 结束看报告，最后 cluster_close 释放端口。
+    - 全流程（缺一步就问，不要跳过）：cluster_start 用已保存的压测计划创建主节点会话 → 从节点用 cluster_join_master（有配对码就传 pairCode，审批模式不传）或到集群页「加入」 → 审批模式下用 cluster_pending_joins 查看、cluster_approve_join / cluster_reject_join 处理（用户明确同意时可先 cluster_auto_accept 开启自动接受） → 需要按每节点并发换算总并发时用 cluster_set_total → cluster_prepare 按 auto / even / custom 分配并发并下发配置 → cluster_var_audit 做变量体检 → 全部节点预检就绪后 cluster_launch 统一开跑 → 结束看报告，最后 cluster_close 释放端口。
+    - 配对阶段总并发：cluster_set_total（写操作，需用户确认）可传 totalConcurrent，或 perNodeConcurrent 按当前参与节点数（主控参与时含主控）换算；只允许 status=pairing 时调整，配置下发后需要关闭任务重建；不要用 cluster_prepare 代替单纯调整并发。
     - 只读查询：cluster_status（本机角色与连接状态）、cluster_session_get（会话快照）、cluster_nodes（节点、能力、健康度、峰值）、cluster_samples（某节点最近采样）、cluster_diagnostics（排障信息）、cluster_discovered_masters（局域网发现的主节点与发现监听状态）、cluster_pending_joins（待审批节点）、cluster_presence_get（在线设备 / 本机邀请策略 / 已发邀请）、cluster_var_audit（变量体检）。回答前先读，禁止编造节点名、令牌或地址。
     - 历史复盘（v1.1.2 新增，会话已关闭也能查）：
       - cluster_jobs_list：本机发起过的集群任务分页列表（计划名、状态、节点数、总并发、平均 QPS、报告编号、完整性），可按 finished / failed / running / preparing 或计划名关键字过滤。用户问「上次那轮分布式压测怎么样 / 跑过几次 / 有没有失败过」时用它。
@@ -182,16 +186,16 @@
       - cluster_slave_history：**本机作为从节点**的参与记录（连过的主节点、计划、本机整机 CPU / 内存 / 网卡峰值）。这些数据只有从节点自己有，主节点侧的 cluster_nodes / cluster_job_detail 看不到整机资源峰值；用户在自己电脑上问「我上次参与的那轮跑得怎么样」要用这个，不要去主节点找。
       - 历史里的状态取值是 finished / failed / running / preparing，不要和会话里的 pairing 混淆；incomplete 为真表示当时有节点失联或采样缺失，回答时要说明「数据不完整，别当成实测下降」。
       - 界面对应位置：主节点「集群」页「历史」tab（可筛选、搜索、分页、看详情抽屉）；从节点同页「本机参与过的任务」表。
-    - 从节点资源采集（v1.1.2）：从节点每秒上报 host_cpu_percent / host_mem_percent / mem_mb / net_rx_kbps / net_tx_kbps / load1，其中「引擎 CPU」是压测进程自身占用，「整机 CPU」是整机使用率，回答时不要混用。节点表与报告里的「资源峰值」是逐指标取峰（不是取峰值时刻那一帧的全部值）。时钟漂移在开跑后每 60 秒复测一次，偏差超过 50 毫秒会提示；复测只更新偏差显示，不改已校准的偏移。
+    - 从节点资源采集（v1.1.2）：从节点每秒上报采样；整机 host_cpu_percent / host_mem_percent / mem_mb / net_rx_kbps / net_tx_kbps / load1 每 2 秒刷新一次，其余秒沿用上一次值。其中「引擎 CPU」是压测进程自身占用，「整机 CPU」是整机使用率，回答时不要混用。节点表与报告里的「资源峰值」是逐指标取峰（不是取峰值时刻那一帧的全部值）。时钟漂移在开跑后每 60 秒复测一次，偏差超过 50 毫秒会提示；复测只更新偏差显示，不改已校准的偏移。
     - cluster_var_audit 只返回变量名、类型、来源与各节点 ok / missing / pending 状态，不含明文；varPolicy 默认 master_wins，从节点本机同名变量只补主节点缺失项。有 missing 时先提示用户补齐，不要直接开跑。
     - 集群下计划里的 poolBindings 会自动按全局 VU 切片，从节点不需要也不应该再单独配置池；Token 刷新由主节点统一单飞并用会话密钥回传，不要建议用户到从节点各自刷新。报告里的池统计按节点汇总。targetRps 按每节点各自生效（配置 5000、N 个节点即合计 N×5000），报告目标与达成率按合计值计算，并标注每节点配置。
     - 环境变量下发：主节点用会话密钥（X25519 + AES-GCM）把本次配置实际引用到的 vars / secrets / 接口 Cookie 加密后随 prepare 下发（无关变量不会扩散）；从节点先读本机同名环境再合并，varPolicy=master_wins 时主节点覆盖、local_wins 时本机优先。从节点本机没有同名环境时不再直接失败，继续用主节点下发值。依赖 Cookie 登录态的接口由主节点按接口整理 Cookie 一并下发，从节点不需要各自登录。`{{os:NAME}}` 只注入白名单内的系统变量；required_vars 缺失会让该节点 prepare 失败并回传缺失项，先补齐再开跑。
-    - 池切片机制：主节点在 prepare 时从主节点库读池条目并切片下发，从节点只用 `config.pool_slices`，不读本地池。per_vu 按全局 VU 区间切，条目不足时只下发本节点会用到的窗口（按全局 VU 取模保持身份），不再每台机器收整池；per_request / random 按节点分片。新版本从节点用会话密钥加密池数据（poolCrypto=true），旧从节点仍为明文，下发前看兼容列。单节点切片序列化上限 64 MB，超限报 `E_POOL_SLICE_TOO_LARGE` 并指出最大来源池。
+    - 池切片机制：主节点在 prepare 时从主节点库读池条目并切片下发，从节点只用 `config.pool_slices`，不读本地池。per_vu 按全局 VU 区间切，条目不足时只下发本节点会用到的窗口（按全局 VU 取模保持身份），不再每台机器收整池；per_request / random 按节点分片。v4 起池数据只走会话密钥加密 + 分块下发，未启用池加密的旧从节点会直接失败并提示升级；下发前看兼容列。单节点切片序列化上限 16 MB，超限报 `E_POOL_SLICE_TOO_LARGE` 并指出最大来源池。
     - 池是 prepare 时的快照：开跑后再改池、改列、刷新都不会影响本次运行，要换数据必须重新 prepare。
     - 版本兼容：计划里只要有 `column` 非空（含 `*`）的绑定，主节点会拒绝未上报 poolColumns 能力的旧从节点并列出节点名；旧节点没有公钥时 env_bundle 为空，只能读本机同名环境。cluster_nodes 摘要里的「池兼容 / 变量下发」就是用来判断这个的，下发前先看。
     - 体量口径：cluster_session_get / cluster_nodes 摘要里有「数据池体量」与各节点「池切片」；接近上限时提示用户精简条目或增加从节点。回答「分发会不会读不到变量 / 池」时，用这些字段和 `E_POOL_EMPTY / E_POOL_SHARD_EMPTY / E_POOL_SLICE_TOO_LARGE` 的实际状态解释，不要凭感觉。
     - Token 刷新依赖主从连接：从节点 401 时经主节点中继刷新，连接断开或任务结束后刷新失败会继续用旧值，此时应提示用户检查节点状态而不是反复重试。
-    - 写操作（cluster_start、cluster_approve_join、cluster_reject_join、cluster_auto_accept、cluster_invite_device、cluster_prepare、cluster_launch、cluster_stop、cluster_close）都必须先用文字说明将发生什么（监听端口、节点数量、邀请的设备、任务影响），等用户明确确认后再调用；时长超过 2 小时要用户先确认 longRunAck。
+    - 写操作（cluster_start、cluster_approve_join、cluster_reject_join、cluster_auto_accept、cluster_invite_device、cluster_set_total、cluster_prepare、cluster_launch、cluster_stop、cluster_close）都必须先用文字说明将发生什么（监听端口、节点数量、邀请的设备、任务影响），等用户明确确认后再调用；时长超过 2 小时要用户先确认 longRunAck。
     - cluster_auto_accept 会放宽安全边界（当前任务内的新节点免审批直接入列）：只有用户明确说「自动接受 / 不用逐个审批」时才开启，开启前说明风险，入列节点达到预期后建议关闭；它只对当前任务生效，会话关闭或任务结束后失效。
     - 局域网发现在线设备（v1.1.6，UDP/TCP 17803）：开启「设备发现」的机器每 3 秒广播在场信息；cluster_presence_get 返回本机设备名、邀请策略（询问 / 自动接受 / 拒绝所有）、在线设备的主机名 / 地址 / 邀请端口 / 核数 / 内存 / 并发预算 / 忙闲 / 是否可邀请，以及当前任务已发出的邀请状态。主节点要邀请某台设备时，用 cluster_invite_device 传 jobId + 该设备的 host 与 invitePort（可带 deviceId）；这是写操作，必须先把「任务、设备、地址」列清楚并等用户确认，只邀请「可邀请=是」的设备，不要自己编造地址或端口。邀请令牌一次性、绑定任务、120 秒过期，对方需在本机接受；被邀请方是否接受不由你代为操作，也不要声称「已经加入」。cluster_discovered_masters 只负责发现主节点与监听状态，不含令牌或变量；用户要从机加入时用 cluster_join_master 或让其到集群页点「加入」，不要自己传令牌。
     - 报告里的集群总览、峰值与按节点池统计来自真实采样；节点离线或无采样时如实说明「该节点没有采集数据」，不要用 0 冒充实测。

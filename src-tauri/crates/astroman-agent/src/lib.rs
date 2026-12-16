@@ -35,6 +35,8 @@ struct CliOptions {
     labels: Vec<String>,
     trust: Option<String>,
     max_concurrency: Option<u32>,
+    budget_mode: Option<String>,
+    budget_max_concurrent: Option<i64>,
     request_mode: bool,
     lan_pool: bool,
     auto_accept: Option<bool>,
@@ -89,6 +91,23 @@ fn parse_options(args: &[String]) -> Result<CliOptions, String> {
                     .filter(|value| *value > 0 && *value <= 100_000)
                     .ok_or_else(|| format!("--max-concurrency 需为 1..100000 的整数：{raw}"))?;
                 options.max_concurrency = Some(value);
+            }
+            "--budget-mode" => {
+                let raw = next_value(args, &mut index, "--budget-mode")?;
+                let mode = raw.trim().to_ascii_lowercase();
+                if mode != "auto" && mode != "manual" {
+                    return Err(format!("--budget-mode 需要 auto 或 manual：{raw}"));
+                }
+                options.budget_mode = Some(mode);
+            }
+            "--budget-max" => {
+                let raw = next_value(args, &mut index, "--budget-max")?;
+                let value: i64 = raw
+                    .parse()
+                    .ok()
+                    .filter(|value| (1..=100_000).contains(value))
+                    .ok_or_else(|| format!("--budget-max 需为 1..100000 的整数：{raw}"))?;
+                options.budget_max_concurrent = Some(value);
             }
             "--request" => options.request_mode = true,
             "--lan" => options.lan_pool = true,
@@ -159,9 +178,24 @@ fn print_usage() {
   - 局域网直连是默认方式，不需要部署 relay；\n\
   - 公网 / 跨网段才需要 relay（--relay 使用主控生成的 astroman://relay?... 加入串）；\n\
   - 默认自动接受邀请；加 --no-auto-accept 或在配置中设 policy.autoAccept=false 可改回人工确认。\n\
+  - 无头节点可加 --budget-mode manual --budget-max <N> 手动放宽本机并发预算；\n\
+    也可用环境变量 ASTROMAN_STRESS_BUDGET_MODE / ASTROMAN_STRESS_MAX_CONCURRENT；\n\
+    --max-concurrency 只是对外的节点并发硬上限，不会抬高本机预算。\n\
   - 长期后台运行：Linux 用 deploy/agent/install.sh，macOS 用 install-mac.sh，Windows 用 install.ps1 注册系统服务。",
         version = env!("CARGO_PKG_VERSION")
     );
+}
+
+/// 把并发预算参数落到进程环境，AgentState 初始化时统一读取（覆盖所有接入路径）
+fn apply_budget_options(options: &CliOptions) {
+    if let Some(mode) = options.budget_mode.as_deref() {
+        std::env::set_var("ASTROMAN_STRESS_BUDGET_MODE", mode);
+    } else if options.budget_max_concurrent.is_some() {
+        std::env::set_var("ASTROMAN_STRESS_BUDGET_MODE", "manual");
+    }
+    if let Some(max) = options.budget_max_concurrent {
+        std::env::set_var("ASTROMAN_STRESS_MAX_CONCURRENT", max.to_string());
+    }
 }
 
 fn resolve_paths_and_config(
@@ -202,6 +236,7 @@ fn resolve_name_and_labels(options: &CliOptions, config: &AgentConfig) -> (Strin
 }
 
 async fn cmd_join(options: &CliOptions) -> Result<i32, String> {
+    apply_budget_options(options);
     let env_task = env_string("ASTROMAN_TASK_CODE");
     let effective_task = options.task.clone().or(env_task);
     if let Some(task_code) = effective_task.as_deref() {
@@ -255,8 +290,16 @@ async fn cmd_join(options: &CliOptions) -> Result<i32, String> {
         .await;
     }
     if let Some(master) = options.master.as_deref() {
-        let (_config_path, _config, paths) = resolve_paths_and_config(options, false)?;
+        let (_config_path, mut config, paths) = resolve_paths_and_config(options, false)?;
         let host = Arc::new(HeadlessHost::new(&paths.data_dir, &paths.config_dir)?);
+        if let Some(cap) = options.max_concurrency {
+            config.device.max_concurrency = cap;
+        }
+        // 一次性配对也要把 --max-concurrency / 配置里的并发上限带给主节点
+        host.apply_config(
+            &config,
+            Some(options.auto_accept.unwrap_or(config.policy.auto_accept)),
+        );
         let node_name = options
             .name
             .as_deref()
@@ -311,6 +354,7 @@ async fn cmd_join(options: &CliOptions) -> Result<i32, String> {
 }
 
 async fn cmd_enroll(options: &CliOptions) -> Result<i32, String> {
+    apply_budget_options(options);
     let Some(join_string) = options.relay.as_deref() else {
         return Err("enroll 需要 --relay '<astroman://relay?...>' 加入串".to_string());
     };
@@ -393,6 +437,7 @@ async fn bootstrap_env_config(options: &CliOptions) -> Result<(), String> {
 }
 
 async fn cmd_run(options: &CliOptions) -> Result<i32, String> {
+    apply_budget_options(options);
     bootstrap_env_config(options).await?;
     let (_config_path, config, paths) = resolve_paths_and_config(options, true)?;
     let host = Arc::new(HeadlessHost::new(&paths.data_dir, &paths.config_dir)?);
@@ -464,6 +509,7 @@ fn cmd_init_config(options: &CliOptions) -> Result<i32, String> {
 
 /// 便携包一键启动：首次运行自动生成配置，按参数/配置选择直连、任务加入或 relay
 async fn cmd_up(options: &CliOptions) -> Result<i32, String> {
+    apply_budget_options(options);
     // 显式连接参数沿用 join 的既有语义：一次性任务、审批加入、relay 登记
     if options.task.is_some()
         || options.relay_url.is_some()
@@ -498,6 +544,19 @@ async fn cmd_up(options: &CliOptions) -> Result<i32, String> {
         "relay" => relay::run_relay(host, &config, &paths, options.auto_accept).await,
         "lan" | "" => lan::run_lan_pool(host, &config, &paths, name, auto_accept).await,
         other => Err(format!("不支持的传输模式：{other}（可用 lan / relay）")),
+    }
+}
+
+fn budget_limit_text(value: &str) -> String {
+    match value.trim() {
+        "cpu" => "CPU".to_string(),
+        "mem" => "内存".to_string(),
+        "fd" => "文件句柄".to_string(),
+        "probe" => "能力检测".to_string(),
+        "manual" => "手动设置".to_string(),
+        "config" => "节点配置".to_string(),
+        "" => "未上报".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -592,6 +651,25 @@ fn cmd_status(options: &CliOptions) -> Result<i32, String> {
                 runtime.transport,
                 runtime.invites.len()
             );
+            if let Some(budget) = runtime.budget.as_ref() {
+                println!(
+                    "  本机预算  ：{}（{}，受限：{}；句柄上限 {}）",
+                    budget.effective_limit,
+                    budget.mode,
+                    budget_limit_text(&budget.limited_by),
+                    budget.fd_limit
+                );
+                if budget.effective_limit < budget.machine_limit {
+                    println!(
+                        "  预算说明  ：节点配置上限 {} 低于本机预算 {}",
+                        budget.effective_limit, budget.machine_limit
+                    );
+                }
+                println!(
+                    "  预算来源  ：CPU {} · 句柄 {} · 内存 {}",
+                    budget.by_cpu, budget.by_fd, budget.by_mem
+                );
+            }
             if let Some(slave) = runtime.slave_status.as_deref() {
                 if slave != "idle" {
                     println!("  任务状态  ：{slave}");
@@ -871,6 +949,9 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 pub fn main_entry() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     init_logging(&args);
+    // 与桌面端 / CLI 一致：预算按 fd 软上限折算，服务环境常是 1024（macOS 甚至 256），
+    // 不先抬会把整机并发预算压到几百，表现为 CPU 很闲、QPS 上不去
+    astroman_engine::config::raise_fd_limit();
     if args.is_empty() {
         print_usage();
         return 0;

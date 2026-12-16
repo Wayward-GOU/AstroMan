@@ -6,6 +6,7 @@ rem 首次执行会下载并解压到 %USERPROFILE%\astroman-agent 并启动节�
 rem 默认自动接受主节点邀请；节点退出（Ctrl+C / 关闭窗口 / 任务结束）后默认清理本机节点目录与数据。
 rem 如需保留配置 / 令牌 / 数据，请先设置环境变量 ASTROMAN_AGENT_KEEP_DATA=1。
 rem 如需改为人工确认邀请，请先设置环境变量 ASTROMAN_AGENT_MANUAL_ACCEPT=1。
+rem 如需手动放宽本机并发预算：start-agent.bat --budget-mode manual --budget-max 8000
 rem
 rem ===== 每次发版只需修改下面这一行地址 =====
 rem 把 YOUR_SERVER_IP 换成你的服务器地址；使用固定最新别名 astroman-agent-windows-x86_64.zip 时通常无需修改。
@@ -145,12 +146,15 @@ echo   %~nx0
 echo   %~nx0 --name win-01 --auto-accept
 echo   %~nx0 --master 192.168.1.10:17801 --code 123456
 echo   %~nx0 --relay "astroman://relay?..."
+echo   %~nx0 --budget-mode manual --budget-max 8000
 echo.
 echo 环境变量:
 echo   ASTROMAN_AGENT_DIR          自定义安装目录（默认 %USERPROFILE%\astroman-agent）
 echo   ASTROMAN_AGENT_PACKAGE_URL  临时覆盖下载地址
 echo   ASTROMAN_AGENT_KEEP_DATA=1  退出后保留配置与数据（默认退出自动清理）
 echo   ASTROMAN_AGENT_MANUAL_ACCEPT=1 关闭默认自动接受邀请，改为人工确认
+echo   ASTROMAN_STRESS_BUDGET_MODE=manual 本机预算模式（auto / manual）
+echo   ASTROMAN_STRESS_MAX_CONCURRENT=8000 手动预算并发（1..100000）
 echo   ASTROMAN_NO_PAUSE=1         退出后不等待按键
 echo.
 echo 说明:

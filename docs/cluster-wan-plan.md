@@ -2,9 +2,11 @@
 
 > 注：完整的企业级合并方案已整理到 [distributed-relay-enterprise-plan.md](./distributed-relay-enterprise-plan.md)；本文保留为分阶段讨论稿与决策记录。
 
-> 状态：技术方案（未开工）
+> 状态：讨论稿 / 决策记录（后续方案已实施，见下方现状说明）
 > 范围：`src-tauri/src/services/cluster/*`、`src-tauri/src/commands/cluster.rs`、`src-tauri/src/cli.rs`、`.github/workflows/release.yml`
 > 安全底线：**跨网链路必须 wss 加密**（已确认）
+
+> 现状（2026-12）：跨网调度已通过自建 relay 落地（TLS 控制面 + 隧道，见 [distributed-relay-enterprise-plan.md](./distributed-relay-enterprise-plan.md)），未采用本文的 wss 直连方案；通用压测包 `astroman-agent` 已支持局域网直连 / 配对码 / relay；主从协议当前为 v4、单任务上限 64（见 [load-testing.md](./load-testing.md)）。Linux 无头主控（`astroman-cli cluster serve`）与自动化 CLI 调度仍未实现，主控仍为桌面端。本文其余内容按原样保留作决策记录。
 
 ---
 

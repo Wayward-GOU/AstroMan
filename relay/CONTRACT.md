@@ -38,7 +38,7 @@
   "dataDir": "/app/astroman/data",
   "limits": {
     "maxOnlineAgentsPerOrg": 200,
-    "maxNodesPerJob": 16,
+    "maxNodesPerJob": 64,
     "maxConcurrentJobsPerOrg": 20,
     "invitesPerMinutePerOrg": 60,
     "jobsPerDayPerOrg": 200,

@@ -179,6 +179,8 @@ pub async fn run_lan_pool(
     auto_accept: bool,
 ) -> Result<i32, String> {
     let device_id = astroman_cluster::presence::device_id_for(&paths.data_dir);
+    let runtime_budget =
+        control::budget_snapshot(&host.state().budget(), config.device.max_concurrency);
     let udp = UdpSocket::bind(("0.0.0.0", PRESENCE_PORT))
         .await
         .map_err(|error| format!("监听 UDP {PRESENCE_PORT} 失败：{error}"))?;
@@ -331,6 +333,7 @@ pub async fn run_lan_pool(
                 active_job_id: None,
                 allow_invite: shared.allow_invite.load(Ordering::SeqCst),
                 last_error: snapshot.error.clone(),
+                budget: Some(runtime_budget.clone()),
             },
         );
     }

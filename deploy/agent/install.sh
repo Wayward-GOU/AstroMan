@@ -17,6 +17,9 @@
 #   --name NAME            节点展示名（默认主机名）
 #   --labels a,b           设备标签
 #   --max-concurrency N    并发硬上限
+#   --budget-mode auto|manual
+#                          本机并发预算模式（默认 auto；systemd 服务同样生效）
+#   --budget-max N         手动预算并发（1..100000；不写模式时隐含 manual）
 #   --trust owned|borrowed 设备信任级别（默认 owned）
 #   --config PATH          配置文件路径（默认 /etc/astroman-agent/agent.json）
 #   --data-dir PATH        数据目录（默认 /var/lib/astroman-agent）
@@ -46,6 +49,8 @@ AUTO_ACCEPT=""
 NAME=""
 LABELS=""
 MAX_CONCURRENCY=""
+BUDGET_MODE=""
+BUDGET_MAX=""
 TRUST=""
 CONFIG_PATH="/etc/astroman-agent/agent.json"
 DATA_DIR="/var/lib/astroman-agent"
@@ -59,7 +64,7 @@ UNINSTALL=""
 PURGE=""
 
 usage() {
-  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -74,6 +79,8 @@ while [[ $# -gt 0 ]]; do
     --name) NAME="${2:?--name 需要参数}"; shift ;;
     --labels) LABELS="${2:?--labels 需要参数}"; shift ;;
     --max-concurrency) MAX_CONCURRENCY="${2:?--max-concurrency 需要参数}"; shift ;;
+    --budget-mode) BUDGET_MODE="${2:?--budget-mode 需要参数}"; shift ;;
+    --budget-max) BUDGET_MAX="${2:?--budget-max 需要参数}"; shift ;;
     --trust) TRUST="${2:?--trust 需要参数}"; shift ;;
     --config) CONFIG_PATH="${2:?--config 需要参数}"; shift ;;
     --data-dir) DATA_DIR="${2:?--data-dir 需要参数}"; shift ;;
@@ -90,6 +97,33 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ -n "${BUDGET_MODE}" ]]; then
+  BUDGET_MODE="$(printf '%s' "${BUDGET_MODE}" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${BUDGET_MODE}" != "auto" && "${BUDGET_MODE}" != "manual" ]]; then
+    echo "--budget-mode 只能是 auto 或 manual" >&2
+    exit 2
+  fi
+fi
+if [[ -n "${BUDGET_MAX}" ]]; then
+  if ! [[ "${BUDGET_MAX}" =~ ^[0-9]+$ ]] || (( 10#${BUDGET_MAX} < 1 || 10#${BUDGET_MAX} > 100000 )); then
+    echo "--budget-max 需为 1..100000 的整数：${BUDGET_MAX}" >&2
+    exit 2
+  fi
+  if [[ -z "${BUDGET_MODE}" ]]; then
+    BUDGET_MODE="manual"
+  fi
+fi
+if [[ "${BUDGET_MODE}" == "auto" && -n "${BUDGET_MAX}" ]]; then
+  echo "--budget-max 不能与 --budget-mode auto 同时使用" >&2
+  exit 2
+fi
+if [[ -n "${BUDGET_MODE}" ]]; then
+  export ASTROMAN_STRESS_BUDGET_MODE="${BUDGET_MODE}"
+fi
+if [[ -n "${BUDGET_MAX}" ]]; then
+  export ASTROMAN_STRESS_MAX_CONCURRENT="${BUDGET_MAX}"
+fi
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "请使用 sudo 运行：sudo bash $0 ..." >&2
@@ -262,6 +296,13 @@ mkdir -p "$(dirname "${CONFIG_PATH}")" "${DATA_DIR}"
 chmod 0700 "$(dirname "${CONFIG_PATH}")" "${DATA_DIR}" 2>/dev/null || true
 # 服务以执行 sudo 的登录用户运行：配置与数据目录归属需一致，避免 0600 配置不可读
 chown -R "${RUN_USER}" "$(dirname "${CONFIG_PATH}")" "${DATA_DIR}" 2>/dev/null || true
+SERVICE_ENV=""
+if [[ -n "${BUDGET_MODE}" ]]; then
+  SERVICE_ENV+="Environment=ASTROMAN_STRESS_BUDGET_MODE=${BUDGET_MODE}"$'\n'
+fi
+if [[ -n "${BUDGET_MAX}" ]]; then
+  SERVICE_ENV+="Environment=ASTROMAN_STRESS_MAX_CONCURRENT=${BUDGET_MAX}"$'\n'
+fi
 cat > "${SERVICE_FILE}" <<UNIT
 [Unit]
 Description=AstroMan Load Agent
@@ -272,6 +313,8 @@ Wants=network-online.target
 Type=simple
 User=${RUN_USER}
 ExecStart=${INSTALL_DIR}/astroman-agent run --config ${CONFIG_PATH}
+${SERVICE_ENV}# 压测每个并发连接占一个 fd；systemd 默认软上限常见为 1024，会把自动并发预算压到 768
+LimitNOFILE=100000
 Restart=always
 RestartSec=3
 KillSignal=SIGTERM

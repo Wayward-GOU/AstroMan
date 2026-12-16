@@ -26,17 +26,15 @@ use super::protocol::take_error_samples;
 use super::protocol::{
     AbortPayload, ClusterMessage, ClusterSlaveSnapshot, DonePayload, EngineStats, EnvBundle,
     ErrorPayload, HelloAckPayload, HelloPayload, HelloPendingPayload, HelloRejectedPayload,
-    HostSample, NodeFacts, PingPayload, PongPayload, PoolRefreshRequestPayload,
+    HostSample, NodeCapacity, NodeFacts, PingPayload, PongPayload, PoolRefreshRequestPayload,
     PoolRefreshResultPayload, PreflightPayload, PrepareAckPayload, PreparePayload, SamplePayload,
     SlaveRequestInfo, StartPayload, TimeAckPayload, TimeProbePayload, DEFAULT_PORT,
     ENV_BUNDLE_VERSION, HEARTBEAT_MISSES, HEARTBEAT_SEC, MAX_LIGHT_MESSAGE_BYTES,
     MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
 };
-use super::protocol::{
-    PrepareChunkPayload, MAX_PREPARE_TOTAL_BYTES, PREPARE_CHUNK_BLOB,
-};
+use super::protocol::{PrepareChunkPayload, MAX_PREPARE_TOTAL_BYTES, PREPARE_CHUNK_BLOB};
 use super::server::local_node_name;
-use astroman_engine::config::StressJobDraft;
+use astroman_engine::config::{ConcurrencyBudget, StressJobDraft};
 use astroman_engine::stress::{
     prepare_stress_with_relay, run_engine, EngineOptions, EngineOutcome, EngineSampleSink,
     PoolRefreshRelay, PreparedStress,
@@ -57,6 +55,8 @@ const RESUME_RETRY: Duration = Duration::from_millis(800);
 const SAMPLE_BUS_CAP: usize = 900;
 /// 准备进度推送间隔：上百个分块不能逐块推事件，按 250ms 合并
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
+/// 整机资源采样间隔：sysinfo 遍历与网卡刷新有成本，2 秒一次足够用于展示与峰值
+const HOST_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 
 /// 从节点 WebSocket 读半部：初始连接与重连连接类型一致
 type WsRead = futures_util::stream::SplitStream<
@@ -770,6 +770,50 @@ fn append_prepare_chunk(
     ChunkOutcome::Ready(Box::new(done.payload))
 }
 
+/// 广告给主节点的节点能力：本机预算再叠加节点的 maxConcurrency 硬上限
+///
+/// `--max-concurrency` 只能从配置中心读到，不能只影响 presence / relay 设备池展示；
+/// 主节点分配并发用的是 hello 里的 machineLimit，所以这里必须同样封顶，
+/// 否则会出现「配置了上限但仍被分配更多并发」。
+fn advertised_node_capacity(
+    budget: Option<ConcurrencyBudget>,
+    max_concurrency: u32,
+) -> NodeCapacity {
+    match budget {
+        Some(budget) => {
+            let mut limited_by = budget.sources.limited_by.clone();
+            let machine_limit = if max_concurrency > 0 && max_concurrency < budget.machine_limit {
+                limited_by = "config".to_string();
+                max_concurrency
+            } else {
+                budget.machine_limit
+            };
+            NodeCapacity {
+                cores: budget.sources.cores,
+                mem_gb: budget.sources.mem_gb,
+                machine_limit,
+                limited_by,
+            }
+        }
+        None => {
+            let base = 1000u32;
+            let capped = max_concurrency > 0 && max_concurrency < base;
+            NodeCapacity {
+                cores: std::thread::available_parallelism()
+                    .map(|value| value.get() as u32)
+                    .unwrap_or(4),
+                mem_gb: 8.0,
+                machine_limit: if capped { max_concurrency } else { base },
+                limited_by: if capped {
+                    "config".to_string()
+                } else {
+                    String::new()
+                },
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_slave(
     app: Arc<dyn ClusterApp>,
@@ -862,23 +906,10 @@ async fn run_slave(
     // EnvBundle 会话密钥：私钥只存在本次会话内存
     let (slave_secret, slave_public) = super::env_bundle::generate_keypair();
     let mut master_public: Option<[u8; 32]> = None;
-    let node_capacity = {
-        let budget = app.try_state().map(|state| state.budget());
-        match budget {
-            Some(budget) => Some(super::protocol::NodeCapacity {
-                cores: budget.sources.cores,
-                mem_gb: budget.sources.mem_gb,
-                machine_limit: budget.machine_limit,
-            }),
-            None => Some(super::protocol::NodeCapacity {
-                cores: std::thread::available_parallelism()
-                    .map(|value| value.get() as u32)
-                    .unwrap_or(4),
-                mem_gb: 8.0,
-                machine_limit: 1000,
-            }),
-        }
-    };
+    let node_capacity = Some(advertised_node_capacity(
+        app.try_state().map(|state| state.budget()),
+        app.node_meta().max_concurrency,
+    ));
     let (device_id, node_facts) = {
         let guard = state.lock();
         (guard.device_id.clone(), guard.facts.clone())
@@ -1269,7 +1300,12 @@ async fn run_slave(
                                 .get("insecure")
                                 .and_then(|value| value.as_bool())
                                 .unwrap_or(false);
-                            app_state.client_with_options(insecure, 5_000, false, None)
+                            let protocol = payload
+                                .config
+                                .get("protocol")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("auto");
+                            app_state.client_with_options(insecure, 5_000, false, None, protocol)
                         });
                         let result = match app.try_state() {
                             Some(app_state) => prepare_local(
@@ -1735,6 +1771,8 @@ struct HostSampler {
     last_tick: Instant,
     prev_rx: u64,
     prev_tx: u64,
+    last_emit: Option<Instant>,
+    cached: Option<HostSample>,
 }
 
 impl HostSampler {
@@ -1749,10 +1787,17 @@ impl HostSampler {
             last_tick: Instant::now(),
             prev_rx: 0,
             prev_tx: 0,
+            last_emit: None,
+            cached: None,
         }
     }
 
     fn sample(&mut self) -> HostSample {
+        if let (Some(last), Some(cached)) = (self.last_emit, self.cached.as_ref()) {
+            if last.elapsed() < HOST_SAMPLE_INTERVAL {
+                return cached.clone();
+            }
+        }
         let now = Instant::now();
         let elapsed = now
             .duration_since(self.last_tick)
@@ -1795,7 +1840,7 @@ impl HostSampler {
             .unwrap_or(0.0);
         let mem_mb = process.map(|item| item.memory() / 1024 / 1024).unwrap_or(0);
         let total_mem = self.sys.total_memory().max(1) as f64;
-        HostSample {
+        let sample = HostSample {
             cpu,
             host_cpu_percent: self.sys.global_cpu_usage() as f64,
             mem_mb,
@@ -1805,7 +1850,14 @@ impl HostSampler {
             net_tx_kbps,
             load1: System::load_average().one,
             fd_count: 0,
-        }
+        };
+        self.emit_at(now, sample)
+    }
+
+    fn emit_at(&mut self, now: Instant, sample: HostSample) -> HostSample {
+        self.last_emit = Some(now);
+        self.cached = Some(sample.clone());
+        sample
     }
 }
 
@@ -2841,7 +2893,39 @@ fn finish_local(app: &dyn ClusterApp, job_id: u64) {
 mod tests {
     use super::*;
     use crate::done_trim::fit_done_payload;
+    use astroman_engine::config::BudgetSources;
     use astroman_proto::protocol::{DONE_KEEP_ERROR_SAMPLES, DONE_PAYLOAD_BUDGET_BYTES};
+
+    #[test]
+    fn advertised_capacity_respects_node_concurrency_cap() {
+        let budget = ConcurrencyBudget {
+            mode: "auto".to_string(),
+            machine_limit: 4_000,
+            per_job_limit: 4_000,
+            active_jobs: 0,
+            max_jobs: 0,
+            sources: BudgetSources {
+                cores: 8,
+                mem_gb: 16.0,
+                fd_limit: 1_024,
+                probe_saturation: None,
+                by_cpu: 4_096,
+                by_fd: 768,
+                by_mem: 6_144,
+                limited_by: "fd".to_string(),
+                computed_at: 0,
+            },
+        };
+        let capped = advertised_node_capacity(Some(budget.clone()), 512);
+        assert_eq!(capped.machine_limit, 512);
+        assert_eq!(capped.limited_by, "config");
+        let uncapped = advertised_node_capacity(Some(budget), 0);
+        assert_eq!(uncapped.machine_limit, 4_000);
+        assert_eq!(uncapped.limited_by, "fd");
+        let fallback = advertised_node_capacity(None, 256);
+        assert_eq!(fallback.machine_limit, 256);
+        assert_eq!(fallback.limited_by, "config");
+    }
 
     /// 构造一条等待分块补全的 prepare
     fn chunked_prepare(chunks: u32) -> PreparePayload {
@@ -2951,9 +3035,9 @@ mod tests {
         ));
     }
 
-
     #[test]
-    fn parse_addr_defaults_port_and_rejects_public_ip() {        let addr = parse_master_addr("192.168.1.10").unwrap();
+    fn parse_addr_defaults_port_and_rejects_public_ip() {
+        let addr = parse_master_addr("192.168.1.10").unwrap();
         assert_eq!(addr.addr, "192.168.1.10:17801");
         assert_eq!(addr.ws_url, "ws://192.168.1.10:17801/");
 

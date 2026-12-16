@@ -11,7 +11,7 @@ description: AstroMan 内置 AI 助手「航仔」的开发与维护规范。接
 
 | 能力 | 落点 |
 |---|---|
-| **147 个工具**（134 业务 + 12 工具箱 + `tool_search`），其中 22 个自动化测试域、9 个抓包域、22 个集群域、10 个池工具 | `aiTools.ts` 的 `SPECS` / `SCHEMAS` / `WRITE_TOOLS` / `CORE_TOOL_NAMES` / `TOOL_KEYWORDS` |
+| **148 个工具**（135 业务 + 12 工具箱 + `tool_search`），其中 22 个自动化测试域、9 个抓包域、23 个集群域、10 个池工具 | `aiTools.ts` 的 `SPECS` / `SCHEMAS` / `WRITE_TOOLS` / `CORE_TOOL_NAMES` / `TOOL_KEYWORDS` |
 | 自动化测试：套件 / 用例 / 运行 / 报告 | 22 个 `test_*` 工具 → `commands/test_suite.rs`、`test_case.rs`、`test_run.rs`、`test_report.rs`、`test_preflight.rs`；流程见 §自动化测试域 |
 | 停止生成 / 自动重试 / 工具硬超时 | `ai.rs` 的 `ai_chat_cancel` + `request_id` 注册表、`retry` 事件；`aiTools.ts` 的 `toolTimeoutOf` / `withTimeout` / `ToolTimeoutError` |
 | 上下文预算与异步摘要 | `contextBudget.ts` / `modelMeta.ts`；`ai_sessions.summary / summary_until`；对话页预算条 |
@@ -43,7 +43,7 @@ description: AstroMan 内置 AI 助手「航仔」的开发与维护规范。接
 | `src-tauri/src/models.rs` | `AiProvider`（`api_key_masked` / `has_key` / `max_tokens` / `timeout_secs`）、`AiMessage`、`AiChatPayload`、`AiStreamEvent`、`AiSession`（`pinned` / `summary`）、`AiStoredMessage`、`AiToolLog`（`round` / `trace_id` / `timeout`）、`AiUsageLog` / `AiUsagePage` / `AiUsageDay` |
 | `src-tauri/src/db/schema.sql` | `ai_providers`、`ai_sessions`、`ai_messages`、`ai_tool_logs`、`ai_usage_logs` 五张在用表（另有遗留的 `ai_conversations`，代码已不读写，见 §数据表） |
 | `src-tauri/src/commands/test_suite.rs` / `test_case.rs` / `test_run.rs` / `test_report.rs` / `test_preflight.rs` | 测试域工具的后端命令：`test_suite_*` / `test_case_*` / `test_run_*` / `test_report_generate` / `test_preflight`（工具侧只做参数归一、字段裁剪与中文键，业务逻辑在后端） |
-| `src/utils/aiTools.ts` | **工具注册表**：**147 个工具**（134 业务 + 12 工具箱 + `tool_search`，含 22 个测试域、9 个抓包域、22 个集群域与 10 个池工具）的声明、参数解析、执行、中文名、`danger` 标记、`isWriteTool()` 写操作判定（`WRITE_TOOLS` 59 项）、`SCHEMAS` 入参校验、`TOOL_KEYWORDS` 检索别名、`toolTimeoutOf()` 超时档位、`ToolResult` 输出信封、目录分层 |
+| `src/utils/aiTools.ts` | **工具注册表**：**148 个工具**（135 业务 + 12 工具箱 + `tool_search`，含 22 个测试域、9 个抓包域、23 个集群域与 10 个池工具）的声明、参数解析、执行、中文名、`danger` 标记、`isWriteTool()` 写操作判定（`WRITE_TOOLS` 59 项）、`SCHEMAS` 入参校验、`TOOL_KEYWORDS` 检索别名、`toolTimeoutOf()` 超时档位、`ToolResult` 输出信封、目录分层 |
 | `src/utils/aiProtocol.ts` | fenced 块解析：`parseSegments` / `normalizePseudoFence` / `liftNativeCalls` / `stripNativeTags` / `sanitizeAssistant` / `callKey` |
 | `src/utils/contextBudget.ts` | token 估算 `estimateTokens` / `estimateMessages`、预算裁剪 `buildContext`、摘要前缀 `SUMMARY_PREFIX` |
 | `src/utils/modelMeta.ts` | 模型 → 上下文窗口映射 `contextWindowOf`、预算比例 `contextBudgetOf`（窗口 60%，下限 2000） |
@@ -259,7 +259,7 @@ Rust 侧 `ai_chat(payload, on_event: Channel<AiStreamEvent>)`，逐块 `on_event
 | 写入操作必须先给方案、经用户确认 | 确认流程与「一次只推进一件事」 | 不确认就落库、一轮连做三步 |
 | 数据准确性（操作模式硬要求） | `total` 计数、中文枚举、名称逐字复制、数值排序 | 数错条数、把 `completed` 直接抛给用户 |
 | 上下文、停止、重试与不可信数据 | 摘要 / 省略 / 停止 / 重试语义 | 停止后仍声称在跑、编造被省略的内容 |
-| AstroMan业务特殊规则 | 1 HTTP、2 脚本、3 压测、4 **自动化测试套件**、5 工具箱与导入导出 | 测试套件不先出草案就写入、压测不看接口就发请求 |
+| AstroMan业务特殊规则 | 1 HTTP、2 脚本、3 压测、4 数据池、5 集群、6 自动化测试、7 抓包、8 工具箱与导入导出；压测含协议偏好、单机自动饱和与从节点预算边界 | 测试套件不先出草案就写入、压测不看接口就发请求、承诺集群自动停在拐点 |
 | 输出回答规范 | 只给结果、代码块、风险提示 | 播报「我先获取…已拿到 3 个项目」 |
 | 禁止行为 | 红线清单（编造、未确认开压测、输出原生标记…） | 幻觉数据、重复调用 |
 
@@ -291,7 +291,7 @@ Rust 侧 `ai_chat(payload, on_event: Channel<AiStreamEvent>)`，逐块 `on_event
 
 改规则时的顺序：`agent_hard_rules.md`（需求） → `SCHEMAS` / `MAX_TOOL_ROUNDS` / `danger` / `WRITE_TOOLS` → 前端提示文案 → 本表。
 
-### 工具清单（134 业务 + 12 工具箱 + `tool_search` = 147）
+### 工具清单（135 业务 + 12 工具箱 + `tool_search` = 148）
 
 | 分类 | 工具 |
 |---|---|
@@ -300,7 +300,7 @@ Rust 侧 `ai_chat(payload, on_event: Channel<AiStreamEvent>)`，逐块 `on_event
 | 请求 | `request_list` `request_get` `request_search` `request_options` `request_create` `request_batch_create` `request_update` `request_script_save` `request_delete` `curl_import` `send_request` `run_batch` |
 | 环境 | `env_list` `env_create` `env_var_save` `env_activate` `env_delete` `env_script_save` |
 | 压测 | `plan_list` `plan_get` `plan_save` `plan_delete` `plan_duplicate` `plan_templates` `plan_export` `stress_start` `stress_stop` `stress_stop_all` `stress_budget_get` `stress_budget_set` `stress_var_sources` `report_list` `report_get` `report_export` `report_export_xlsx` `report_interface_series` `report_node_series` `report_requests` `report_delete` `run_list` |
-| 分布式压测 | `cluster_status` `cluster_session_get` `cluster_nodes` `cluster_samples` `cluster_diagnostics` `cluster_discovered_masters` `cluster_presence_get` `cluster_invite_device` `cluster_pending_joins` `cluster_start` `cluster_prepare` `cluster_launch` `cluster_var_audit` `cluster_stop` `cluster_close` `cluster_jobs_list` `cluster_job_detail` `cluster_slave_history` `cluster_approve_join` `cluster_reject_join` `cluster_auto_accept` `cluster_join_master` |
+| 分布式压测 | `cluster_status` `cluster_session_get` `cluster_nodes` `cluster_samples` `cluster_diagnostics` `cluster_discovered_masters` `cluster_presence_get` `cluster_invite_device` `cluster_pending_joins` `cluster_start` `cluster_prepare` `cluster_set_total` `cluster_launch` `cluster_var_audit` `cluster_stop` `cluster_close` `cluster_jobs_list` `cluster_job_detail` `cluster_slave_history` `cluster_approve_join` `cluster_reject_join` `cluster_auto_accept` `cluster_join_master` |
 | 数据池 | `pool_list` `pool_get` `pool_preview` `pool_create` `pool_import` `pool_delete` `pool_bind_plan` `pool_columns_set` `pool_item_toggle` `pool_health_refresh` |
 | 自动化测试 | `test_suite_list` `test_suite_get` `test_suite_create` `test_suite_update` `test_suite_delete` `test_case_create` `test_case_update` `test_case_delete` `test_run_start` `test_run_stop` `test_run_get` `test_report_export` `test_dataset_list` `test_dataset_get` `test_dataset_save` `test_dataset_delete` `test_suite_import` `test_suite_export` `test_run_list` `test_artifact_list` `test_artifact_export` `test_preflight` |
 | 抓包 | `capture_status` `capture_flow_list` `capture_flow_get` `capture_start` `capture_stop` `capture_auto_get` `capture_auto_set` `capture_repeat` `capture_export` |
@@ -309,13 +309,13 @@ Rust 侧 `ai_chat(payload, on_event: Channel<AiStreamEvent>)`，逐块 `on_event
 | 工具箱 | `toolbox_json_format` `toolbox_json_to_entity` `toolbox_json_to_sql` `toolbox_convert` `toolbox_timestamp` `toolbox_base64` `toolbox_hash` `toolbox_url` `toolbox_regex` `toolbox_jwt` `toolbox_diff` `toolbox_uuid` |
 | 元工具 | `tool_search`（按中英文关键词检索长尾工具用法） |
 
-数一遍是 134 个业务工具 + 12 个工具箱 + `tool_search` = **147**。这个数字被算错过好几次（历史文档写过 61 / 62 / 74 / 75 / 92 / 130），原因是拿 `grep -o "name: '[a-z_0-9]*'"` 统计时会多出一个空匹配，直接多数一个。可靠算法：
+数一遍是 135 个业务工具 + 12 个工具箱 + `tool_search` = **148**。这个数字被算错过好几次（历史文档写过 61 / 62 / 74 / 75 / 92 / 130 / 147），原因是拿 `grep -o "name: '[a-z_0-9]*'"` 统计时会多出一个空匹配，直接多数一个。可靠算法：
 
 ```bash
 node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const n=[...s.slice(s.indexOf('const SPECS')).matchAll(/name: '([a-z][a-z0-9_]*)'/g)].map(m=>m[1]);console.log(n.length, new Set(n).size)"
 ```
 
-输出两个数都是 `147` 才算对。新增或删除工具后跑 `npx vitest run src/utils/__tests__/aiTools.spec.ts`，并同步本节标题、§现状速览、§工具目录分层里的核心数。
+输出两个数都是 `148` 才算对。新增或删除工具后跑 `npx vitest run src/utils/__tests__/aiTools.spec.ts`，并同步本节标题、§现状速览、§工具目录分层里的核心数。
 
 ### 工具目录分层（T-12）
 
@@ -324,7 +324,7 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 - 测试域只有 `test_suite_list` / `test_run_start` / `test_run_get` 进核心（够覆盖「列套件 → 跑 → 看结果」主线），建 / 改 / 删 / 数据集 / 导入导出 / 附件 / 预检全部走 `tool_search` 检索；`TOOL_KEYWORDS` 里用 `{ words: ['测试','套件','用例','回归'], tools: ['test_'] }` 等前缀规则覆盖全族
 - 抓包 7 个工具全部是长尾（不进核心），靠 `{ words: ['抓包','录制','流量','har'], tools: ['capture_'] }` 检索；提示词里只写「抓包 / 流量」的使用规则，不占核心目录字符
 - 新增工具时：核心工具补进 `CORE_TOOL_NAMES` 并写清参数；长尾工具只写一行 `desc` + `args`，同时补 `TOOL_KEYWORDS`
-- `toolCatalogStats()` 返回 `{ core, full, ratio }`，单测约束 `ratio ≤ 0.7`、目录长度 < 6200，防止提示词重新膨胀；147 个工具时 core/full 约 0.3，还有余量但要克制
+- `toolCatalogStats()` 返回 `{ core, full, ratio }`，单测约束 `ratio ≤ 0.7`、目录长度 < 6200，防止提示词重新膨胀；148 个工具时 core/full 约 0.3，还有余量但要克制
 
 ### 工具输出信封（T-11）
 
@@ -346,6 +346,8 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 压测计划三件套与 `stress_start` 的约定：
 
 - `plan_save` 生成的结构必须与「压测」页 `currentPlanConfig()` 完全一致（`settings` / `stages` / `envId`），否则载入后参数会丢
+- 协议与自动饱和：`protocol` 只允许 auto / http1 / http2；`autoSaturation` 仅单机，`plan_save` 需 `mode=stages`、`stress_start` 需传 stages，并至少 4 个并发逐档递增的阶段，否则在调用后端前抛错。`toStages` 并发上限与界面一致为 100000；集群 `clusterConfigFromPlan` 强制 `autoSaturation=false`，计划开了自动饱和时 `cluster_start` 要提示按峰值固定并发运行
+- 集群总并发：`cluster_set_total` 调 `clusterMasterSetTotal`，可用 `totalConcurrent` 或 `perNodeConcurrent × 当前参与节点数`；只允许 status=pairing，节点增减可重算，配置下发后不可改
 - `settings.stages` 只在 `mode === 'stages'` 时写入，`slaEnabled` 由是否传 SLA 决定；`stress_start` 同样支持 `stages` 与 `slaP95/P99/ErrorRate/MinRps`
 - 顺序固定：读接口 → 用文字给完整计划 → 用户确认 → `plan_save` → 再单独问是否 `stress_start`
 - 多接口合并压测：`plan_save` / `stress_start` 用 `requestIds`（去重、最多 20 个）+ `requestWeights`（按顺序对应，缺省或 0 交给后端平均分配）；各接口保留自身的 Headers / Params / Body / 认证，共享计划级 Token 池与参数池（`poolBindings`），最终只产出一份合并报告。`plan_save` 会写入 `interfaceMode`（single / multi）；分布式压测创建任务时按计划里的完整接口清单与权重下发到所有节点，不是只下发主接口。确认方案时列出接口清单与权重，**不要**为每个接口分别 `stress_start`
@@ -434,7 +436,7 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 
 ### 需要确认的操作
 
-**两层判定**：`isDangerousTool(tool)` 看工具自带的 `danger: true`（当前 30 个）；`isWriteTool(tool)` = `danger` ∪ `WRITE_TOOLS`（合计 48 个，danger 全部包含在 `WRITE_TOOLS` 里）。后者覆盖所有会新建 / 保存 / 修改 / 删除 / 导入导出 / 开压测 / 跑测试套件 / 抓包的工具，即使没打 `danger`（比如 `request_create`、`plan_save`、`test_report_export`、`capture_start`）也必须先确认。
+**两层判定**：`isDangerousTool(tool)` 看工具自带的 `danger: true`（当前 55 个）；`isWriteTool(tool)` = `danger` ∪ `WRITE_TOOLS`（`WRITE_TOOLS` 59 项，并集当前 73 个，集群类 danger 工具不在 `WRITE_TOOLS` 里）。后者覆盖所有会新建 / 保存 / 修改 / 删除 / 导入导出 / 开压测 / 跑测试套件 / 抓包的工具，即使没打 `danger`（比如 `request_create`、`plan_save`、`test_report_export`、`capture_start`）也必须先确认。
 
 `danger: true` 清单：
 

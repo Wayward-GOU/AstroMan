@@ -178,6 +178,10 @@ interface PlanSettings {
   stopErrorRate?: number
   stopMinRequests?: number
   insecure?: boolean
+  /** 压测协议偏好：auto / http1 / http2 */
+  protocol?: 'auto' | 'http1' | 'http2'
+  /** 单机自动饱和开关（分布式会按峰值固定并发运行，不沿用该开关） */
+  autoSaturation?: boolean
   targetRps?: number
   recordDetail?: string
   captureMode?: string
@@ -277,11 +281,13 @@ const planSummaryText = computed(() =>
 )
 
 /** 分布式任务按固定并发执行，前端在创建前说明按峰值折算 */
-const planStageAlert = computed(() =>
-  planStagesMode.value
-    ? `分布式任务按固定并发执行：该阶梯计划将按峰值 ${planPeakConcurrent.value} 并发、总时长 ${planDuration.value}s 运行`
-    : '',
-)
+const planStageAlert = computed(() => {
+  if (!planStagesMode.value) return ''
+  const base = `分布式任务按固定并发执行：该阶梯计划将按峰值 ${planPeakConcurrent.value} 并发、总时长 ${planDuration.value}s 运行`
+  return planSettings.value.autoSaturation
+    ? `${base}；自动饱和仅支持单机，分布式将关闭自动停止`
+    : base
+})
 
 /** 开环限速按节点生效：每个节点各自跑目标 RPS，集群合计随节点数放大 */
 const planRpsHint = computed(() => {
@@ -349,6 +355,9 @@ watch(allocationMode, (mode) => {
 const nodeLimits = ref<Record<string, { min: number | null; max: number | null }>>({})
 /** 集群变量策略：master_wins 主节点优先 / local_wins 本机优先 */
 const varPolicy = ref<'master_wins' | 'local_wins'>('master_wins')
+/** 按每节点并发换算总并发：配对阶段可调，避免只按总并发误设 */
+const perNodeConcurrent = ref<number | null>(null)
+const perNodeSaving = ref(false)
 
 const ACTIVE_MASTER_STATUS = ['pairing', 'preparing', 'ready', 'running']
 
@@ -398,6 +407,17 @@ const stageCurrent = computed(() => {
 })
 
 const nodeList = computed<ClusterNodeInfo[]>(() => session.value?.nodes ?? [])
+/** 真正参与本次压测的节点数：排除未参与的主控与已失联 / 离开 / 完成的节点 */
+const participantCount = computed(
+  () =>
+    nodeList.value.filter((node) => {
+      if (node.role === 'master' && session.value?.masterParticipates !== true) return false
+      return !['lost', 'left', 'rejected', 'done'].includes(node.status)
+    }).length,
+)
+const perNodeTotal = computed(() =>
+  Math.max(0, Math.floor(Number(perNodeConcurrent.value) || 0)) * participantCount.value,
+)
 /** 详情节点按 id 派生：快照每秒整体替换，保存对象引用会让抽屉里的指标停住 */
 const detailNode = computed(
   () => nodeList.value.find((node) => node.id === detailNodeId.value) ?? null,
@@ -835,6 +855,7 @@ function applySession(snapshot: ClusterMasterSnapshot) {
   session.value = snapshot
   if (prevJob !== snapshot.jobId) {
     stageReached.value = 0
+    perNodeConcurrent.value = null
     // 刷新页面后恢复上次选择，避免默认 auto 覆盖已下发的 even/custom
     if (snapshot.allocationMode === 'even' || snapshot.allocationMode === 'custom') {
       allocationMode.value = snapshot.allocationMode
@@ -868,6 +889,42 @@ function setLimit(node: ClusterNodeInfo, field: 'min' | 'max', value: unknown) {
   const current = nodeLimits.value[node.id] ?? { min: 1, max: null }
   const next = Number.isFinite(num) && num > 0 ? Math.floor(num) : null
   nodeLimits.value = { ...nodeLimits.value, [node.id]: { ...current, [field]: next } }
+}
+
+/** 把「每节点并发 × 当前参与节点数」换算成总并发；仅配对阶段可调用 */
+async function applyPerNodeConcurrency() {
+  const current = session.value
+  if (!current) return
+  if (current.status !== 'pairing') {
+    message.warning('配置已下发，只能在配对阶段调整总并发')
+    return
+  }
+  const perNode = Math.floor(Number(perNodeConcurrent.value) || 0)
+  if (perNode < 1) {
+    message.warning('请填写大于 0 的每节点并发')
+    return
+  }
+  if (participantCount.value < 1) {
+    message.warning('当前没有参与施压的节点')
+    return
+  }
+  const total = perNode * participantCount.value
+  if (total > MAX_CONCURRENT) {
+    message.warning(`换算后的总并发 ${total} 超过上限 ${MAX_CONCURRENT}`)
+    return
+  }
+  perNodeSaving.value = true
+  try {
+    applySession(await api.clusterMasterSetTotal(current.jobId, total))
+    totalConcurrent.value = total
+    message.success(
+      `已按每节点 ${perNode} 并发 × ${participantCount.value} 个节点 = 总并发 ${total} 更新`,
+    )
+  } catch (error) {
+    message.error(String(error))
+  } finally {
+    perNodeSaving.value = false
+  }
 }
 
 function limitText(node: ClusterNodeInfo) {
@@ -928,6 +985,7 @@ function buildConfig(details: HttpRequestDetail[], weights: number[]): StressCon
     envId: planEnvId.value,
     varPolicy: varPolicy.value,
     insecure: settings.insecure === true,
+    protocol: settings.protocol ?? 'auto',
     timeoutMs: Math.max(1, numberOr(settings.timeoutMs, 30000)),
     connectTimeoutMs: Math.max(1, numberOr(settings.connectTimeoutMs, 10000)),
     followRedirects: settings.followRedirects !== false,
@@ -948,6 +1006,7 @@ function buildConfig(details: HttpRequestDetail[], weights: number[]): StressCon
     thinkTimeStdMs: Math.max(0, numberOr(settings.thinkTimeStdMs, 0)),
     // 主从同步启动只支持单场景，阶梯计划在页面上已折算为峰值并发 + 总时长
     stages: [],
+    autoSaturation: false,
     targetRps: positiveOrNull(settings.targetRps),
     recordDetail: recordMode(settings.recordDetail),
     captureMode: capturePreset(settings.captureMode),
@@ -1330,6 +1389,25 @@ function fmtInt(value: number | null | undefined): string {
   return Math.round(Number(value)).toLocaleString()
 }
 
+function budgetLimitText(value: string | null | undefined): string {
+  switch ((value || '').trim()) {
+    case 'cpu':
+      return 'CPU'
+    case 'mem':
+      return '内存'
+    case 'fd':
+      return '文件句柄'
+    case 'probe':
+      return '能力检测'
+    case 'manual':
+      return '手动设置'
+    case 'config':
+      return '节点配置'
+    default:
+      return '未上报'
+  }
+}
+
 function clockText(node: ClusterNodeInfo): string {
   if (node.clockOffsetMs == null) return '—'
   const offset = node.clockOffsetMs >= 0 ? `+${fmt(node.clockOffsetMs)}` : fmt(node.clockOffsetMs)
@@ -1482,7 +1560,9 @@ function healthTitle(node: ClusterNodeInfo): string {
 function capacityText(node: ClusterNodeInfo): string {
   const capacity = node.capacity
   if (!capacity) return '未上报'
-  return `${capacity.cores} 核 · ${capacity.memGb} GB · 预算 ${capacity.machineLimit}`
+  const limit = budgetLimitText(capacity.limitedBy)
+  const suffix = limit === '未上报' ? '' : ` · 受限 ${limit}`
+  return `${capacity.cores} 核 · ${capacity.memGb} GB · 预算 ${capacity.machineLimit}${suffix}`
 }
 
 function fmtMb(bytes: number | null | undefined): string {
@@ -2628,7 +2708,7 @@ onBeforeUnmount(() => {
                   </div>
                   <div v-if="item.capacity" class="join-meta mono">
                     {{ item.capacity.cores }} 核 · {{ item.capacity.memGb }} GB · 预算
-                    {{ item.capacity.machineLimit }}
+                    {{ item.capacity.machineLimit }}<template v-if="item.capacity.limitedBy">（{{ budgetLimitText(item.capacity.limitedBy) }}）</template>
                   </div>
                   <div v-if="item.facts" class="join-meta mono">
                     {{ item.facts.hostName }} · {{ item.facts.os }} {{ item.facts.osVersion }} ·
@@ -2775,6 +2855,33 @@ onBeforeUnmount(() => {
               </div>
             </header>
 
+            <div
+              v-if="session.status === 'pairing'"
+              class="hint"
+              style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px 0"
+            >
+              <span>按每节点并发设置总并发（当前 {{ participantCount }} 个参与节点）</span>
+              <a-input-number
+                v-model:value="perNodeConcurrent"
+                size="small"
+                :min="1"
+                :max="MAX_CONCURRENT"
+                :step="10"
+                placeholder="每节点并发"
+                style="width: 130px"
+                @pressEnter="applyPerNodeConcurrency"
+              />
+              <a-button
+                size="small"
+                :loading="perNodeSaving"
+                :disabled="participantCount < 1"
+                @click="applyPerNodeConcurrency"
+              >
+                应用
+              </a-button>
+              <span>= 总并发 {{ perNodeTotal }}</span>
+            </div>
+
             <div v-if="nodeView === 'card' && nodeList.length" class="node-cards">
               <article
                 v-for="record in nodeList"
@@ -2843,7 +2950,10 @@ onBeforeUnmount(() => {
                     <span class="k">内存</span>
                     <span class="v">{{ record.capacity ? `${record.capacity.memGb} GB` : '未上报' }}</span>
                   </div>
-                  <div class="nc-spec">
+                  <div
+                    class="nc-spec"
+                    :title="record.capacity?.limitedBy ? `预算受限：${budgetLimitText(record.capacity.limitedBy)}` : undefined"
+                  >
                     <span class="k">预算并发</span>
                     <span class="v">{{ record.capacity ? fmtInt(record.capacity.machineLimit) : '未上报' }}</span>
                   </div>

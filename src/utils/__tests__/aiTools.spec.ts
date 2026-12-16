@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   classifyToolFailure,
+  executeTool,
   isWriteTool,
   maskSensitive,
   maskedArgsForLog,
@@ -67,11 +68,34 @@ describe('validateToolArgs', () => {
   })
 })
 
+describe('自动饱和语义校验', () => {
+  it('stress_start 的 autoSaturation 缺阶段时在调用引擎前拦截', async () => {
+    const result = await executeTool(
+      'stress_start',
+      { url: 'http://127.0.0.1/x', autoSaturation: true, stages: [] },
+      null,
+    )
+    expect(result.ok).toBe(false)
+    expect(result.output).toContain('autoSaturation')
+  })
+})
+
 describe('工具目录', () => {
   it('run_get 进入核心目录，模型无需先检索就知道能读运行详情', () => {
     const names = toolNames()
     expect(names).toContain('run_get')
     expect(TOOL_CATALOG).toContain('run_get')
+  })
+
+  it('集群总并发工具已注册，参数按每节点并发边界校验，并属于写操作', () => {
+    const names = toolNames()
+    expect(names).toContain('cluster_set_total')
+    expect(TOOL_CATALOG).toContain('cluster_set_total')
+    expect(isWriteTool('cluster_set_total')).toBe(true)
+    expect(validateToolArgs('cluster_set_total', { jobId: 1 })).toBeNull()
+    expect(
+      validateToolArgs('cluster_set_total', { jobId: 1, perNodeConcurrent: 100001 }),
+    ).toContain('不能大于 100000')
   })
 
   it('系统 / 应用 / 记事本增量工具已注册，snooze 属于写工具', () => {

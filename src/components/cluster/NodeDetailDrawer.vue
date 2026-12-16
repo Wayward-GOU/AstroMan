@@ -59,7 +59,32 @@ function configText(): string {
 function capacityText(): string {
   const capacity = props.node?.capacity
   if (!capacity) return '未上报'
-  return `${capacity.cores} 核 · ${fmt(capacity.memGb, 0)} GB · 预算 ${fmtInt(capacity.machineLimit)}`
+  const limit = limitSourceText(capacity.limitedBy)
+  const suffix = limit === '未上报' ? '' : ` · 受限 ${limit}`
+  return `${capacity.cores} 核 · ${fmt(capacity.memGb, 0)} GB · 预算 ${fmtInt(capacity.machineLimit)}${suffix}`
+}
+
+function limitSourceText(value: string | null | undefined): string {
+  switch ((value || '').trim()) {
+    case 'cpu':
+      return 'CPU'
+    case 'mem':
+      return '内存'
+    case 'fd':
+      return '文件句柄'
+    case 'probe':
+      return '能力检测'
+    case 'manual':
+      return '手动设置'
+    case 'config':
+      return '节点配置'
+    default:
+      return '未上报'
+  }
+}
+
+function budgetLimitText(): string {
+  return limitSourceText(props.node?.capacity?.limitedBy || facts.value?.limitedBy)
 }
 
 function shortId(value: string | null | undefined): string {
@@ -239,6 +264,10 @@ const events = computed<NodeEvent[]>(() => props.node?.events ?? [])
           <div class="nd-item">
             <span>文件句柄上限</span>
             <b class="mono">{{ facts?.fdLimit ? fmtInt(facts.fdLimit) : '未上报' }}</b>
+          </div>
+          <div class="nd-item">
+            <span>预算受限</span>
+            <b>{{ budgetLimitText() }}</b>
           </div>
         </div>
       </section>

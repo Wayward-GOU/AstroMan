@@ -520,6 +520,11 @@ const HIGH_CONCURRENT_HINT = 1000
 
 const settings = reactive({
   mode: 'fixed' as 'fixed' | 'stages',
+  /** 自动饱和：阶梯压测中 QPS 增幅连续两档不足时自动停止 */
+  autoSaturation: false,
+  /** 自动生成饱和阶梯时的最大并发与单档时长 */
+  saturationMaxConcurrent: 5000,
+  saturationStageSec: 10,
   recordDetail: 'auto' as RecordDetailMode,
   /** 采集预设：容量 / 定位 / 自动（1.6） */
   captureMode: 'auto' as CapturePreset,
@@ -548,6 +553,8 @@ const settings = reactive({
   stopErrorRate: 5,
   stopMinRequests: 100,
   insecure: false,
+  /** 压测协议偏好：auto / http1 / http2 */
+  protocol: 'auto' as 'auto' | 'http1' | 'http2',
   targetRps: 0,
   slaEnabled: false,
   slaP95: 500,
@@ -1002,6 +1009,39 @@ function removeStage(index: number) {
   stages.value.splice(index, 1)
 }
 
+/** 按 2 倍递增生成阶梯并开启自动饱和停止；仅单机支持 */
+function generateSaturationStages() {
+  const start = Math.max(
+    1,
+    Math.min(MAX_CONCURRENT, Math.floor(Number(settings.concurrent) || 1)),
+  )
+  const max = Math.max(
+    start,
+    Math.min(
+      MAX_CONCURRENT,
+      Math.floor(Number(settings.saturationMaxConcurrent) || start),
+    ),
+  )
+  const stageSec = Math.max(
+    1,
+    Math.min(3600, Math.floor(Number(settings.saturationStageSec) || 10)),
+  )
+  const generated: { concurrent: number; durationSec: number }[] = []
+  let current = start
+  while (generated.length < 64) {
+    generated.push({ concurrent: current, durationSec: stageSec })
+    if (current >= max) break
+    current = Math.min(max, current * 2)
+  }
+  stages.value = generated
+  settings.autoSaturation = true
+  if (generated.length < 4) {
+    message.info('自动饱和至少需要 4 个递增阶段才能判断 QPS 拐点，请提高最大并发或降低起始并发')
+  } else {
+    message.success(`已生成 ${generated.length} 档自动阶梯，并开启饱和自动停止`)
+  }
+}
+
 const running = ref(false)
 const stopping = ref(false)
 const progress = ref<StressProgress | null>(null)
@@ -1184,7 +1224,14 @@ async function openPlan(planIdValue: number) {
     slowThresholdMs?: number
     requests?: { requestId?: number | null; weight?: number | null }[]
   } | null
+  const savedProtocol = config?.settings?.protocol
   if (config?.settings) Object.assign(settings, config.settings)
+  if (savedProtocol === 'http1' || savedProtocol === 'http2') {
+    settings.protocol = savedProtocol
+  } else if (config?.settings) {
+    settings.protocol = 'auto'
+  }
+  settings.autoSaturation = config?.settings?.autoSaturation === true
   if (config?.captureMode) settings.captureMode = config.captureMode
   if (config?.topN != null) settings.topN = config.topN
   if (config?.slowThresholdMs != null) settings.slowThresholdMs = config.slowThresholdMs
@@ -1248,6 +1295,9 @@ async function openReport(reportIdValue: number) {
     if (config.timeoutMs != null) settings.timeoutMs = config.timeoutMs
     if (config.connectTimeoutMs != null) settings.connectTimeoutMs = config.connectTimeoutMs
     if (config.followRedirects != null) settings.followRedirects = config.followRedirects
+    settings.protocol =
+      config.protocol === 'http1' || config.protocol === 'http2' ? config.protocol : 'auto'
+    settings.autoSaturation = config.autoSaturation === true
     if (config.thinkTimeMs != null) settings.thinkTimeMs = config.thinkTimeMs
     if (config.rampUpSec != null) settings.rampUpSec = config.rampUpSec
     if (config.targetRps != null) settings.targetRps = config.targetRps
@@ -1566,6 +1616,20 @@ async function start() {
       message.warning('每个阶段至少持续 1 秒')
       return
     }
+    if (settings.autoSaturation) {
+      if (stages.value.length < 4) {
+        message.warning('自动饱和至少需要 4 个递增阶段才能判断 QPS 拐点')
+        return
+      }
+      if (
+        stages.value.some(
+          (item, index, list) => index > 0 && item.concurrent <= list[index - 1].concurrent,
+        )
+      ) {
+        message.warning('自动饱和模式要求阶段并发逐档递增')
+        return
+      }
+    }
   } else {
     if (settings.concurrent < 1 || settings.concurrent > MAX_CONCURRENT) {
       message.warning(`并发数需在 1 到 ${MAX_CONCURRENT} 之间`)
@@ -1626,6 +1690,7 @@ async function start() {
           : undefined,
       envId: envId.value,
       insecure: settings.insecure,
+      protocol: settings.protocol,
       timeoutMs: settings.timeoutMs,
       connectTimeoutMs: settings.connectTimeoutMs,
       followRedirects: settings.followRedirects,
@@ -1643,6 +1708,7 @@ async function start() {
       rampUpMode: settings.rampUpMode,
       vuStartJitterMs: settings.vuStartJitterMs,
       stages: settings.mode === 'stages' ? stages.value.map((item) => ({ ...item })) : [],
+      autoSaturation: settings.mode === 'stages' && settings.autoSaturation,
       targetRps: settings.targetRps > 0 ? settings.targetRps : null,
       recordDetail: settings.recordDetail,
       captureMode: settings.captureMode,
@@ -2108,6 +2174,43 @@ function backToRequest() {
                   共 {{ totalSeconds }} 秒，峰值并发 {{ peakConcurrent }}；阶段切换时新并发立即生效
                 </div>
               </div>
+              <div class="field">
+                <div class="label">
+                  <span>自动饱和（单机）</span>
+                  <a-checkbox v-model:checked="settings.autoSaturation" style="margin-left: 8px">
+                    QPS 不再增长时自动停止
+                  </a-checkbox>
+                </div>
+                <div class="field-row">
+                  <a-input-number
+                    v-model:value="settings.concurrent"
+                    :min="1"
+                    :max="MAX_CONCURRENT"
+                    size="small"
+                    addon-before="起始并发"
+                  />
+                  <a-input-number
+                    v-model:value="settings.saturationMaxConcurrent"
+                    :min="1"
+                    :max="MAX_CONCURRENT"
+                    size="small"
+                    addon-before="最大并发"
+                  />
+                  <a-input-number
+                    v-model:value="settings.saturationStageSec"
+                    :min="1"
+                    :max="3600"
+                    size="small"
+                    addon-before="单档秒"
+                  />
+                  <a-button size="small" :disabled="running" @click="generateSaturationStages">
+                    生成阶梯
+                  </a-button>
+                </div>
+                <div class="hint">
+                  生成 2 倍递增阶梯并开启自动停止：连续两档 QPS 增幅不足 5%，或单档错误率超过 5% 时自动停止；仅单机支持，分布式请按固定 / 峰值并发运行
+                </div>
+              </div>
             </template>
 
             <div class="field-row">
@@ -2176,6 +2279,17 @@ function backToRequest() {
             </div>
 
             <a-checkbox v-model:checked="settings.insecure">忽略证书校验（自签证书）</a-checkbox>
+            <div class="field">
+              <div class="label">HTTP 协议</div>
+              <a-select v-model:value="settings.protocol" size="small" style="width: 100%">
+                <a-select-option value="auto">自动（按 ALPN 协商）</a-select-option>
+                <a-select-option value="http1">强制 HTTP/1.1</a-select-option>
+                <a-select-option value="http2">强制 HTTP/2</a-select-option>
+              </a-select>
+              <div class="hint">
+                auto 在 HTTPS 目标支持时使用 HTTP/2 多路复用；此设置随分布式任务下发到每个施压节点
+              </div>
+            </div>
             <a-checkbox v-model:checked="ignoreOverlap">
               忽略同目标冲突检查（仅本次有效，报告将标注不可作为单实例容量结论）
             </a-checkbox>
@@ -2744,6 +2858,41 @@ function backToRequest() {
                       高并发将占用较多 CPU/内存，建议 8 核以上机器，并确认本机端口与文件句柄限制
                     </div>
                   </div>
+                  <div class="field">
+                    <div class="label">
+                      <span>自动饱和（单机）</span>
+                      <a-checkbox v-model:checked="settings.autoSaturation" style="margin-left: 8px">
+                        QPS 不再增长时自动停止
+                      </a-checkbox>
+                    </div>
+                    <div class="field-row">
+                      <a-input-number
+                        v-model:value="settings.concurrent"
+                        :min="1"
+                        :max="MAX_CONCURRENT"
+                        size="small"
+                        addon-before="起始并发"
+                      />
+                      <a-input-number
+                        v-model:value="settings.saturationMaxConcurrent"
+                        :min="1"
+                        :max="MAX_CONCURRENT"
+                        size="small"
+                        addon-before="最大并发"
+                      />
+                      <a-input-number
+                        v-model:value="settings.saturationStageSec"
+                        :min="1"
+                        :max="3600"
+                        size="small"
+                        addon-before="单档秒"
+                      />
+                      <a-button size="small" @click="generateSaturationStages">生成阶梯</a-button>
+                    </div>
+                    <div class="hint">
+                      生成 2 倍递增阶梯并开启自动停止：连续两档 QPS 增幅不足 5%，或单档错误率超过 5% 时自动停止；仅单机支持，分布式请按固定 / 峰值并发运行
+                    </div>
+                  </div>
                 </template>
               </div>
             </div>
@@ -2780,6 +2929,17 @@ function backToRequest() {
                 <div class="check-row">
                   <a-checkbox v-model:checked="settings.followRedirects">跟随 3xx 重定向</a-checkbox>
                   <a-checkbox v-model:checked="settings.insecure">忽略证书校验（自签证书）</a-checkbox>
+                </div>
+                <div class="field">
+                  <div class="label">HTTP 协议</div>
+                  <a-select v-model:value="settings.protocol" size="small" style="width: 100%">
+                    <a-select-option value="auto">自动（按 ALPN 协商）</a-select-option>
+                    <a-select-option value="http1">强制 HTTP/1.1</a-select-option>
+                    <a-select-option value="http2">强制 HTTP/2</a-select-option>
+                  </a-select>
+                  <div class="hint">
+                    auto：HTTPS 目标支持时使用 HTTP/2 多路复用；分布式任务会逐节点下发同一协议设置
+                  </div>
                 </div>
               </div>
             </div>

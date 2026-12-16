@@ -963,6 +963,10 @@ export interface StressConfig {
   /** 运行期变量：优先级高于环境变量，不落库 */
   vars?: Record<string, string>
   insecure?: boolean
+  /** 压测协议偏好：auto（默认）/ http1 / http2 */
+  protocol?: 'auto' | 'http1' | 'http2'
+  /** 自动饱和：阶梯压测中 QPS 增幅连续两档不足阈值时自动停止 */
+  autoSaturation?: boolean
   timeoutMs?: number
   connectTimeoutMs?: number
   followRedirects?: boolean
@@ -1382,6 +1386,10 @@ export interface ReportConfigSnapshot {
   timeoutMs?: number
   connectTimeoutMs?: number
   followRedirects?: boolean
+  /** 压测协议偏好：auto / http1 / http2 */
+  protocol?: string
+  /** 自动饱和压测是否开启 */
+  autoSaturation?: boolean
   stopErrorRate?: number | null
   stopMinRequests?: number | null
   thinkTimeMs?: number

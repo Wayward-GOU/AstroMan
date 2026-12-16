@@ -298,7 +298,7 @@ impl AppState {
             follow_redirects,
             None,
             Some(probe.clone()),
-            http1_only,
+            if http1_only { "http1" } else { "auto" },
         )?;
         Ok((client, probe))
     }
@@ -379,6 +379,7 @@ impl AppState {
         connect_timeout_ms: u64,
         follow_redirects: bool,
         pool_max_idle: Option<usize>,
+        protocol: &str,
     ) -> Result<reqwest::Client, String> {
         build_client_full(
             &self.settings.read(),
@@ -387,7 +388,7 @@ impl AppState {
             follow_redirects,
             pool_max_idle,
             None,
-            false,
+            protocol,
         )
     }
 
@@ -701,6 +702,7 @@ impl astroman_engine::host::EngineHost for AppState {
         connect_timeout_ms: u64,
         follow_redirects: bool,
         pool_max_idle: Option<usize>,
+        protocol: &str,
     ) -> Result<reqwest::Client, String> {
         AppState::client_with_options(
             self,
@@ -708,6 +710,7 @@ impl astroman_engine::host::EngineHost for AppState {
             connect_timeout_ms,
             follow_redirects,
             pool_max_idle,
+            protocol,
         )
     }
 

@@ -315,6 +315,9 @@ pub struct NodeCapacity {
     pub mem_gb: f64,
     /// 该节点本机并发预算
     pub machine_limit: u32,
+    /// 预算受限项：cpu / mem / fd / probe / manual / config；空 = 未上报
+    #[serde(default)]
+    pub limited_by: String,
 }
 
 /// 节点身份与配置：加入时上报一次，供节点详情、历史与报告追溯
@@ -367,6 +370,8 @@ pub struct NodeFacts {
     pub fd_limit: Option<u64>,
     /// 本机并发预算
     pub budget: u32,
+    /// 预算受限项（cpu / mem / fd / probe / manual / config）
+    pub limited_by: String,
     /// 硬件指纹（跨重装稳定，用于编号与同机去重）
     pub hardware_id: String,
     /// 面向人的节点编号：AST-XXXXXX
@@ -1404,7 +1409,8 @@ mod tests {
     }
 
     #[test]
-    fn light_frame_budget_only_allows_listed_heavy_types() {        let ping = serde_json::to_string(&ClusterMessage::Ping(PingPayload {
+    fn light_frame_budget_only_allows_listed_heavy_types() {
+        let ping = serde_json::to_string(&ClusterMessage::Ping(PingPayload {
             at_ms: 1,
             stats: None,
         }))

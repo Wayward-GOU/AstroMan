@@ -5,6 +5,8 @@
 #   .\install.ps1 -Master 192.168.1.10:17801 -Code 123456
 #   .\install.ps1 -Relay "astroman://relay?url=...&org=...&ticket=...&tunnel=8443&fp=..."
 #   .\install.ps1 -Offline .\astroman-agent-2.0.1-windows-x86_64.zip -Lan
+#   .\install.ps1 -Lan -BudgetMode manual -BudgetMax 8000
+#   （预算参数会写入系统环境变量，供计划任务启动的节点进程读取）
 #   .\install.ps1 -Uninstall [-Purge]
 param(
   [switch]$Lan,
@@ -16,6 +18,8 @@ param(
   [string]$Name = "",
   [string]$Labels = "",
   [int]$MaxConcurrency = 0,
+  [string]$BudgetMode = "",
+  [int]$BudgetMax = 0,
   [string]$Trust = "owned",
   [string]$Version = "",
   [string]$Mirror = $env:ASTROMAN_AGENT_MIRROR,
@@ -49,6 +53,22 @@ if (-not (Test-Admin)) {
 if ([string]::IsNullOrWhiteSpace($Mirror)) {
   $Mirror = ""
 }
+
+$BudgetMode = if ($BudgetMode) { $BudgetMode.Trim().ToLowerInvariant() } else { "" }
+if ($BudgetMode -and $BudgetMode -notin @("auto", "manual")) {
+  Fail "-BudgetMode 只能是 auto 或 manual"
+}
+if ($BudgetMax -ne 0) {
+  if ($BudgetMax -lt 1 -or $BudgetMax -gt 100000) {
+    Fail "-BudgetMax 需为 1..100000 的整数"
+  }
+  if (-not $BudgetMode) { $BudgetMode = "manual" }
+}
+if ($BudgetMode -eq "auto" -and $BudgetMax -ne 0) {
+  Fail "-BudgetMax 不能与 -BudgetMode auto 同时使用"
+}
+if ($BudgetMode) { $env:ASTROMAN_STRESS_BUDGET_MODE = $BudgetMode }
+if ($BudgetMax -gt 0) { $env:ASTROMAN_STRESS_MAX_CONCURRENT = "$BudgetMax" }
 
 if ($Uninstall) {
   schtasks /End /TN $TaskName 2>$null | Out-Null
@@ -154,6 +174,13 @@ if ($Relay) {
   exit $LASTEXITCODE
 } else {
   Invoke-InitConfig
+}
+
+if ($BudgetMode -or $BudgetMax -gt 0) {
+  [Environment]::SetEnvironmentVariable("ASTROMAN_STRESS_BUDGET_MODE", $BudgetMode, "Machine")
+  if ($BudgetMax -gt 0) {
+    [Environment]::SetEnvironmentVariable("ASTROMAN_STRESS_MAX_CONCURRENT", "$BudgetMax", "Machine")
+  }
 }
 
 $action = New-ScheduledTaskAction -Execute $exe -Argument "run --config `"$Config`""

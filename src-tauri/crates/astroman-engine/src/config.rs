@@ -629,7 +629,7 @@ pub fn build_clients(settings: &AppSettings) -> Result<HttpClients, String> {
             true,
             None,
             Some(probe.clone()),
-            false,
+            "auto",
         )?,
         insecure: build_client_full(
             settings,
@@ -638,7 +638,7 @@ pub fn build_clients(settings: &AppSettings) -> Result<HttpClients, String> {
             true,
             None,
             Some(probe.clone()),
-            false,
+            "auto",
         )?,
         manual: build_client_full(
             settings,
@@ -647,7 +647,7 @@ pub fn build_clients(settings: &AppSettings) -> Result<HttpClients, String> {
             false,
             None,
             Some(probe.clone()),
-            false,
+            "auto",
         )?,
         manual_insecure: build_client_full(
             settings,
@@ -656,10 +656,19 @@ pub fn build_clients(settings: &AppSettings) -> Result<HttpClients, String> {
             false,
             None,
             Some(probe.clone()),
-            false,
+            "auto",
         )?,
         probe,
     })
+}
+
+/// 归一协议偏好：http1 / http2 / auto
+pub fn normalize_request_protocol(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "http1" | "http1.1" | "http/1.1" | "h1" => "http1",
+        "http2" | "http2.0" | "http/2" | "http/2.0" | "h2" => "http2",
+        _ => "auto",
+    }
 }
 
 /// 按自定义连接参数构建客户端
@@ -674,7 +683,7 @@ pub fn build_client_full(
     follow_redirects: bool,
     pool_max_idle: Option<usize>,
     probe: Option<std::sync::Arc<crate::net_probe::ConnectorProbe>>,
-    http1_only: bool,
+    protocol: &str,
 ) -> Result<reqwest::Client, String> {
     /// 默认空闲连接上限，与历史行为保持一致
     const DEFAULT_POOL_MAX_IDLE: usize = 32;
@@ -703,8 +712,10 @@ pub fn build_client_full(
         builder = builder.tcp_nodelay(true);
     }
 
-    if http1_only {
-        builder = builder.http1_only();
+    match normalize_request_protocol(protocol) {
+        "http1" => builder = builder.http1_only(),
+        "http2" => builder = builder.http2_prior_knowledge(),
+        _ => {}
     }
     if let Some(probe) = probe {
         builder = builder.connector_layer(crate::net_probe::ProbeLayer::new(probe));

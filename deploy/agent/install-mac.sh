@@ -6,6 +6,8 @@
 #   bash install-mac.sh --user --lan --auto-accept          # 个人 Mac（LaunchAgent，登录启动）
 #   sudo bash install-mac.sh --relay 'astroman://relay?...'
 #   sudo bash install-mac.sh --offline ./astroman-agent-2.0.1-macos-universal.tar.gz --lan
+#   bash install-mac.sh --lan --budget-mode manual --budget-max 8000
+#   （--budget-mode / --budget-max 会写入 launchd 服务环境）
 #   sudo bash install-mac.sh --uninstall [--purge]
 set -euo pipefail
 
@@ -15,6 +17,8 @@ AUTO_ACCEPT=""
 NAME=""
 LABELS=""
 MAX_CONCURRENCY=""
+BUDGET_MODE=""
+BUDGET_MAX=""
 TRUST=""
 VERSION=""
 MIRROR="${ASTROMAN_AGENT_MIRROR:-}"
@@ -32,6 +36,8 @@ while [[ $# -gt 0 ]]; do
     --name) NAME="${2:?--name 需要参数}"; shift ;;
     --labels) LABELS="${2:?--labels 需要参数}"; shift ;;
     --max-concurrency) MAX_CONCURRENCY="${2:?--max-concurrency 需要参数}"; shift ;;
+    --budget-mode) BUDGET_MODE="${2:?--budget-mode 需要参数}"; shift ;;
+    --budget-max) BUDGET_MAX="${2:?--budget-max 需要参数}"; shift ;;
     --trust) TRUST="${2:?--trust 需要参数}"; shift ;;
     --version) VERSION="${2:?--version 需要参数}"; shift ;;
     --mirror) MIRROR="${2:?--mirror 需要参数}"; shift ;;
@@ -40,11 +46,38 @@ while [[ $# -gt 0 ]]; do
     --no-start) NO_START="1" ;;
     --uninstall) UNINSTALL="1" ;;
     --purge) PURGE="1" ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
   shift
 done
+
+if [[ -n "${BUDGET_MODE}" ]]; then
+  BUDGET_MODE="$(printf '%s' "${BUDGET_MODE}" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${BUDGET_MODE}" != "auto" && "${BUDGET_MODE}" != "manual" ]]; then
+    echo "--budget-mode 只能是 auto 或 manual" >&2
+    exit 2
+  fi
+fi
+if [[ -n "${BUDGET_MAX}" ]]; then
+  if ! [[ "${BUDGET_MAX}" =~ ^[0-9]+$ ]] || (( 10#${BUDGET_MAX} < 1 || 10#${BUDGET_MAX} > 100000 )); then
+    echo "--budget-max 需为 1..100000 的整数：${BUDGET_MAX}" >&2
+    exit 2
+  fi
+  if [[ -z "${BUDGET_MODE}" ]]; then
+    BUDGET_MODE="manual"
+  fi
+fi
+if [[ "${BUDGET_MODE}" == "auto" && -n "${BUDGET_MAX}" ]]; then
+  echo "--budget-max 不能与 --budget-mode auto 同时使用" >&2
+  exit 2
+fi
+if [[ -n "${BUDGET_MODE}" ]]; then
+  export ASTROMAN_STRESS_BUDGET_MODE="${BUDGET_MODE}"
+fi
+if [[ -n "${BUDGET_MAX}" ]]; then
+  export ASTROMAN_STRESS_MAX_CONCURRENT="${BUDGET_MAX}"
+fi
 
 if [[ -n "${UNINSTALL}" ]]; then
   DOMAIN="system"
@@ -164,6 +197,21 @@ USER_BLOCK=""
 if [[ "${DOMAIN}" == "system" ]]; then
   USER_BLOCK="  <key>UserName</key><string>${RUN_USER}</string>"
 fi
+ENV_BLOCK=""
+if [[ -n "${BUDGET_MODE}" || -n "${BUDGET_MAX}" ]]; then
+  ENV_BLOCK="  <key>EnvironmentVariables</key>
+  <dict>"
+  if [[ -n "${BUDGET_MODE}" ]]; then
+    ENV_BLOCK+="
+    <key>ASTROMAN_STRESS_BUDGET_MODE</key><string>${BUDGET_MODE}</string>"
+  fi
+  if [[ -n "${BUDGET_MAX}" ]]; then
+    ENV_BLOCK+="
+    <key>ASTROMAN_STRESS_MAX_CONCURRENT</key><string>${BUDGET_MAX}</string>"
+  fi
+  ENV_BLOCK+="
+  </dict>"
+fi
 mkdir -p "$(dirname "${PLIST}")"
 cat > "${PLIST}" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -179,12 +227,17 @@ cat > "${PLIST}" <<PLIST_EOF
     <string>${CONFIG}</string>
   </array>
   ${USER_BLOCK}
+  ${ENV_BLOCK}
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>
   <dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>5</integer>
   <key>ExitTimeOut</key><integer>15</integer>
   <key>ProcessType</key><string>Background</string>
+  <key>SoftResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>100000</integer></dict>
+  <key>HardResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>100000</integer></dict>
   <key>StandardOutPath</key><string>${LOG_DIR}/agent.out.log</string>
   <key>StandardErrorPath</key><string>${LOG_DIR}/agent.err.log</string>
 </dict>

@@ -23,6 +23,7 @@ import {
   clusterMasterLaunch,
   clusterMasterPrepare,
   clusterMasterReject,
+  clusterMasterSetTotal,
   clusterMasterSessions,
   clusterMasterSnapshot,
   clusterNodeSamples,
@@ -461,6 +462,11 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     allocationMode: { kind: 'string', enum: ['auto', 'even', 'custom'] },
     weights: { kind: 'array' },
   },
+  cluster_set_total: {
+    jobId: { kind: 'number', required: true },
+    totalConcurrent: { kind: 'number', min: 1, max: 100000 },
+    perNodeConcurrent: { kind: 'number', min: 1, max: 100000 },
+  },
   cluster_launch: { jobId: { kind: 'number', required: true } },
   cluster_var_audit: { jobId: { kind: 'number', required: true } },
   cluster_stop: {
@@ -539,6 +545,8 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     rampUpSec: { kind: 'number', min: 0, max: 3600 },
     thinkTimeMs: { kind: 'number', min: 0, max: 600000 },
     targetRps: { kind: 'number', min: 1, max: 100000 },
+    protocol: { kind: 'string', enum: ['auto', 'http1', 'http2'] },
+    autoSaturation: { kind: 'boolean' },
     stages: { kind: 'any' },
     slaP95: { kind: 'number', min: 1 },
     slaP99: { kind: 'number', min: 1 },
@@ -568,6 +576,8 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     rampUpSec: { kind: 'number', min: 0, max: 3600 },
     thinkTimeMs: { kind: 'number', min: 0, max: 600000 },
     targetRps: { kind: 'number', min: 1, max: 100000 },
+    protocol: { kind: 'string', enum: ['auto', 'http1', 'http2'] },
+    autoSaturation: { kind: 'boolean' },
     stages: { kind: 'any' },
     slaP95: { kind: 'number', min: 1 },
     slaP99: { kind: 'number', min: 1 },
@@ -2109,6 +2119,7 @@ async function clusterConfigFromPlan(
   projectId: number
   envId: number | null
   skipped: string[]
+  autoSaturationDisabled: boolean
 }> {
   const plan = await planGet(planId)
   const raw = (plan.config ?? {}) as {
@@ -2171,6 +2182,10 @@ async function clusterConfigFromPlan(
     ? stages.reduce((sum, item) => sum + Math.max(1, Number(item.durationSec) || 1), 0)
     : positive(settings.durationSec, 60)
   const slaEnabled = settings.slaEnabled === true
+  const protocol =
+    settings.protocol === 'http1' || settings.protocol === 'http2'
+      ? settings.protocol
+      : ('auto' as const)
   const config: StressConfig = {
     requestId: primary.id,
     projectId: plan.projectId,
@@ -2202,6 +2217,7 @@ async function clusterConfigFromPlan(
         : undefined,
     envId: raw.envId ?? null,
     insecure: settings.insecure === true,
+    protocol,
     timeoutMs: positive(settings.timeoutMs, 30_000),
     connectTimeoutMs: positive(settings.connectTimeoutMs, 10_000),
     followRedirects: settings.followRedirects !== false,
@@ -2220,6 +2236,7 @@ async function clusterConfigFromPlan(
     thinkTimeMeanMs: Math.max(0, Number(settings.thinkTimeMeanMs) || 0),
     thinkTimeStdMs: Math.max(0, Number(settings.thinkTimeStdMs) || 0),
     stages: [],
+    autoSaturation: false,
     targetRps: positive(settings.targetRps, 0) || null,
     recordDetail: settings.recordDetail as StressConfig['recordDetail'],
     captureMode: settings.captureMode as StressConfig['captureMode'],
@@ -2245,6 +2262,7 @@ async function clusterConfigFromPlan(
     projectId: plan.projectId,
     envId: raw.envId ?? null,
     skipped,
+    autoSaturationDisabled: settings.autoSaturation === true,
   }
 }
 
@@ -2278,16 +2296,34 @@ function optionalNum(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-/** 压测阶段：最多 20 段，并发 1-500，时长 1-3600 秒 */
+/** 压测阶段：最多 20 段，并发 1-100000（与界面/引擎上限一致），时长 1-3600 秒 */
 function toStages(value: unknown): StressStage[] {
   if (!Array.isArray(value)) return []
   return value.slice(0, 20).map((item) => {
     const stage = (item ?? {}) as Record<string, unknown>
     return {
-      concurrent: Math.min(500, Math.max(1, Math.round(optionalNum(stage.concurrent) ?? 1))),
+      concurrent: Math.min(
+        100000,
+        Math.max(1, Math.round(optionalNum(stage.concurrent) ?? 1)),
+      ),
       durationSec: Math.min(3600, Math.max(1, Math.round(optionalNum(stage.durationSec) ?? 30))),
     }
   })
+}
+
+/** 自动饱和前提：至少 4 个递增阶段；避免 AI 传了开关但引擎无法判断拐点 */
+function assertAutoSaturationStages(stages: StressStage[], enabled: boolean) {
+  if (!enabled) return
+  if (stages.length < 4) {
+    throw new Error('autoSaturation 需要至少 4 个递增阶段（stages）才能判断 QPS 拐点')
+  }
+  if (
+    stages.some(
+      (stage, index) => index > 0 && stage.concurrent <= stages[index - 1].concurrent,
+    )
+  ) {
+    throw new Error('autoSaturation 要求 stages 的并发逐档递增')
+  }
 }
 
 /** 多接口压测：请求 id 列表（去重、最多 20 个） */
@@ -4087,15 +4123,13 @@ const SPECS: ToolSpec[] = [
   },
   {
     name: 'cluster_start',
-    desc: '用已保存的压测计划创建集群主节点会话（危险操作，需用户确认；创建后把配对码发给从节点）',
+    desc: '用已保存的压测计划创建集群主节点会话（危险操作，需用户确认；创建后把配对码发给从节点）；计划里的自动饱和仅支持单机，集群会按峰值固定并发运行',
     danger: true,
     handler: async (args) => {
       const planId = needNum(args.planId, 'planId')
       const bindings = parsePoolBindings(args.poolBindings)
-      const { config, planName, projectId, envId, skipped } = await clusterConfigFromPlan(
-        planId,
-        bindings,
-      )
+      const { config, planName, projectId, envId, skipped, autoSaturationDisabled } =
+        await clusterConfigFromPlan(planId, bindings)
       if (config.durationSec > 7200 && args.longRunAck !== true) {
         throw new Error('集群时长超过 2 小时，需要用户知悉同机施压风险后再传 longRunAck=true')
       }
@@ -4123,13 +4157,15 @@ const SPECS: ToolSpec[] = [
       return {
         ...clusterDigest(snapshot),
         ...(skipped.length ? { 已跳过接口: skipped } : {}),
-        提示: '把配对码发给从节点；从节点在集群页输入地址和配对码加入，全部到齐后再下发配置',
+        提示: autoSaturationDisabled
+          ? '把配对码发给从节点；计划里的自动饱和仅支持单机，本次集群已按峰值固定并发运行，不会自动停在拐点'
+          : '把配对码发给从节点；从节点在集群页输入地址和配对码加入，全部到齐后再下发配置',
       }
     },
   },
   {
     name: 'cluster_prepare',
-    desc: '按分配模式向已配对节点下发配置（危险操作，需用户确认）：auto 按能力、even 平均、custom 自定义权重与范围',
+    desc: '按分配模式向已配对节点下发配置（危险操作，需用户确认）：auto 按能力、even 平均、custom 自定义权重与范围；如需在配对阶段调整总并发，先调用 cluster_set_total',
     danger: true,
     handler: async (args) => {
       const jobId = needNum(args.jobId, 'jobId')
@@ -4265,6 +4301,63 @@ const SPECS: ToolSpec[] = [
         自动接受: snapshot.autoAccept ? '已开启' : '已关闭',
         节点数: snapshot.nodes.length,
         待接受: snapshot.pending?.length ?? 0,
+      }
+    },
+  },
+  {
+    name: 'cluster_set_total',
+    desc: '调整配对阶段集群总并发（危险操作，需用户确认）：传 totalConcurrent，或 perNodeConcurrent 按当前参与节点数（主控参与时含主控）换算；配置下发后不可改',
+    danger: true,
+    handler: async (args) => {
+      const jobId = needNum(args.jobId, 'jobId')
+      const snapshot = await clusterMasterSnapshot(jobId)
+      const totalArg = optionalNum(args.totalConcurrent)
+      const perNode = optionalNum(args.perNodeConcurrent)
+      if (totalArg === undefined && perNode === undefined) {
+        throw new Error('totalConcurrent 和 perNodeConcurrent 至少提供一个')
+      }
+      if (snapshot.status !== 'pairing') {
+        throw new Error(
+          '当前任务不在配对阶段，不能调整总并发；配置下发后请关闭任务后重新创建',
+        )
+      }
+      let total = totalArg
+      let participants: number | null = null
+      if (perNode !== undefined) {
+        const perNodeValue = Math.round(perNode)
+        if (perNodeValue < 1 || perNodeValue > 100000) {
+          throw new Error('perNodeConcurrent 需在 1..100000 之间')
+        }
+        participants = snapshot.nodes.filter((node) => {
+          if (node.role === 'master' && snapshot.masterParticipates !== true) return false
+          return !['lost', 'left', 'rejected', 'done'].includes(node.status)
+        }).length
+        if (participants < 1) throw new Error('当前没有参与施压的节点')
+        const converted = perNodeValue * participants
+        if (converted > 100000) {
+          throw new Error(
+            `按每节点 ${perNodeValue} 并发 × ${participants} 个节点换算得到 ${converted}，超过并发上限 100000`,
+          )
+        }
+        if (total !== undefined && Math.round(total) !== converted) {
+          throw new Error(
+            `totalConcurrent=${Math.round(total)} 与每节点并发换算值 ${converted} 冲突，请只传其中一个`,
+          )
+        }
+        total = converted
+      }
+      if (total === undefined) throw new Error('缺少总并发')
+      const finalTotal = Math.round(total)
+      if (finalTotal < 1 || finalTotal > 100000) {
+        throw new Error('totalConcurrent 需在 1..100000 之间')
+      }
+      const updated = await clusterMasterSetTotal(jobId, finalTotal)
+      return {
+        ...clusterDigest(updated),
+        ...(perNode !== undefined
+          ? { 每节点并发: Math.round(perNode), 参与节点数: participants }
+          : {}),
+        提示: '总并发只在配对阶段可调；节点增减后可再次调用；配置下发后需关闭任务重新创建',
       }
     },
   },
@@ -4637,7 +4730,7 @@ const SPECS: ToolSpec[] = [
   },
   {
     name: 'plan_save',
-    desc: '保存压测计划到项目（固定并发或梯度阶段，可带 SLA）；多接口合并压测用 requestIds + requestWeights（按顺序对应权重，缺省平均；实际是按权重为每个 VU 每轮抽样，长压测收敛到配置占比），共享同一 Token/参数池；保存后可在「压测」页直接载入执行；poolBindings 每项支持 column：\'*\' 为全部列按列名自动注入，具体列名则把该列注入 target',
+    desc: '保存压测计划到项目（固定并发或梯度阶段，可带 SLA）；支持 protocol=auto|http1|http2，autoSaturation=true 需配合至少 4 个递增 stages（仅单机）；多接口合并压测用 requestIds + requestWeights（按顺序对应权重，缺省平均；实际是按权重为每个 VU 每轮抽样，长压测收敛到配置占比），共享同一 Token/参数池；保存后可在「压测」页直接载入执行；poolBindings 每项支持 column：\'*\' 为全部列按列名自动注入，具体列名则把该列注入 target',
     handler: async (args) => {
       const projectId = needNum(args.projectId, 'projectId')
       const name = str(args.name).trim()
@@ -4657,6 +4750,11 @@ const SPECS: ToolSpec[] = [
       const mode = args.mode === 'stages' ? 'stages' : 'fixed'
       const stages = toStages(args.stages)
       if (mode === 'stages' && !stages.length) throw new Error('梯度模式需要提供 stages 数组')
+      const autoSaturation = args.autoSaturation === true
+      if (autoSaturation && mode !== 'stages') {
+        throw new Error('autoSaturation 仅在 stages 阶梯模式下可用')
+      }
+      assertAutoSaturationStages(stages, autoSaturation)
 
       const concurrent = Math.min(100000, Math.max(1, Math.round(optionalNum(args.concurrent) ?? 10)))
       const durationSec = Math.min(86400, Math.max(1, Math.round(optionalNum(args.durationSec) ?? 30)))
@@ -4678,6 +4776,9 @@ const SPECS: ToolSpec[] = [
           stopErrorRate: 5,
           stopMinRequests: 100,
           insecure: false,
+          protocol:
+            args.protocol === 'http1' || args.protocol === 'http2' ? args.protocol : 'auto',
+          autoSaturation,
           targetRps: Math.max(0, Math.round(optionalNum(args.targetRps) ?? 0)),
           captureMode,
           topN: Math.max(0, Math.round(optionalNum(args.topN) ?? 200)),
@@ -4723,7 +4824,7 @@ const SPECS: ToolSpec[] = [
   },
   {
     name: 'stress_start',
-    desc: '启动压测：按已保存请求（requestId）或直接给 URL；多接口合并压测用 requestIds（可选 requestWeights 按顺序配权重，缺省平均；按权重为每个 VU 每轮抽样，整体 KPI 为合并口径），各接口保留自己的 Headers/Params/Body，共享同一 Token/参数池；默认 10 并发 × 30 秒，支持梯度阶段与 SLA；poolBindings 每项支持 column：\'*\' 为全部列按列名自动注入，具体列名则把该列注入 target',
+    desc: '启动压测：按已保存请求（requestId）或直接给 URL；支持 protocol=auto|http1|http2，autoSaturation=true 需配合至少 4 个递增 stages（仅单机）；多接口合并压测用 requestIds（可选 requestWeights 按顺序配权重，缺省平均；按权重为每个 VU 每轮抽样，整体 KPI 为合并口径），各接口保留自己的 Headers/Params/Body，共享同一 Token/参数池；默认 10 并发 × 30 秒，支持梯度阶段与 SLA；poolBindings 每项支持 column：\'*\' 为全部列按列名自动注入，具体列名则把该列注入 target',
     danger: true,
     handler: async (args) => {
       const requestIds = toRequestIds(args.requestIds)
@@ -4798,6 +4899,8 @@ const SPECS: ToolSpec[] = [
       }
 
       const stages = toStages(args.stages)
+      const autoSaturation = args.autoSaturation === true
+      assertAutoSaturationStages(stages, autoSaturation)
       const poolBindings = parsePoolBindings(args.poolBindings)
       const concurrent = stages.length
         ? Math.max(...stages.map((item) => item.concurrent))
@@ -4814,6 +4917,8 @@ const SPECS: ToolSpec[] = [
       await stressStart({
         ...base,
         insecure: false,
+        protocol: args.protocol === 'http1' || args.protocol === 'http2' ? args.protocol : 'auto',
+        autoSaturation,
         timeoutMs: 30000,
         connectTimeoutMs: 10000,
         followRedirects: true,
@@ -6222,6 +6327,8 @@ const TOOL_KEYWORDS: Array<{ words: string[]; tools: string[] }> = [
   { words: ['报告', '压测结果', 'report'], tools: ['report_'] },
   { words: ['历史', '记录', 'history'], tools: ['history_', 'run_', 'cluster_jobs_list', 'cluster_job_detail', 'cluster_slave_history'] },
   { words: ['集群', '分布式', '主节点', '从节点', '配对', 'cluster'], tools: ['cluster_'] },
+  { words: ['每节点并发', '每节点', '总并发', '集群并发'], tools: ['cluster_set_total'] },
+  { words: ['自动饱和', '饱和', '拐点'], tools: ['stress_start', 'plan_save'] },
   { words: ['设备', '在线设备', '邀请', '局域网', 'presence', 'invite'], tools: ['cluster_presence_get', 'cluster_invite_device', 'cluster_discovered_masters'] },
   { words: ['预算', '并发上限', 'budget'], tools: ['stress_budget_'] },
   { words: ['token 用量', 'token 看板', '费用', '用量统计', 'token usage'], tools: ['token_usage_'] },
@@ -6316,6 +6423,7 @@ export const TOOL_LABELS: Record<string, string> = {
   stress_budget_set: '设置并发预算',
   cluster_presence_get: '读取在线设备',
   cluster_invite_device: '邀请设备加入',
+  cluster_set_total: '调整集群总并发',
   pool_list: '读取数据池',
   pool_get: '读取数据池条目',
   pool_create: '新建数据池',

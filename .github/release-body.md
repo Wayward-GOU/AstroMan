@@ -1,4 +1,6 @@
-AstroMan v2.0.2 — 通用压测包（astroman-agent）独立拆分、下载即启动、发布自动打包分发。
+AstroMan v2.0.2（2026-12-16 重发）— 施压机利用率、协议偏好、自动饱和、集群并发与稳定性改进。
+
+> 版本号仍为 v2.0.2。本次为同版本覆盖重发，会替换同版本安装包与通用包资产；应用内更新按版本号比较，不会提示同版本更新，请重新下载安装包覆盖安装。初版（2026-12-15）的完整说明见 [docs/release/release-v2.0.2.md](docs/release/release-v2.0.2.md)。
 
 ### 下载
 - macOS 10.15+（Apple Silicon / Intel 通用）：`AstroMan_*_universal.dmg` + 一键安装脚本 `install-macos.sh`
@@ -23,29 +25,31 @@ bash install-macos.sh v2.0.2
 ### Windows 安装
 双击安装，可选语言与安装目录，当前用户安装无需管理员权限；标准包缺 WebView2 时自动联网补齐，离线包无需联网。
 
-### 本次更新（v2.0.2）
+### 本次新增与改动（相对 2026-12-15 初版）
 
-**核心 crate 拆分与无 GUI 依赖**
-- 新增 Cargo workspace：`astroman-proto`（模型/协议/DB/密钥）、`astroman-engine`（压测引擎/预算/任务注册表）、`astroman-cluster`（集群/relay/发现/合并）、`astroman-agent`（通用包 CLI 与无头状态），均不依赖 Tauri。
-- 新增 `EngineHost` / `ClusterState` / `ClusterApp` 解耦接口；桌面端通过 `TauriHost` 与兼容导出保持原行为不变。
-- Linux 构建通用包不再安装或链接 GTK / WebKit，只需 Rust + `pkg-config` + `libssl-dev`；CI 用 `ldd` 断言无图形库依赖。
+**压测引擎与单机施压利用率**
+- 通用包 agent 启动时自动提升文件描述符软上限；systemd / launchd / Docker 示例设置 `LimitNOFILE=100000`，避免服务默认 1024 将自动并发预算压到 768。
+- 无模板、无池绑定的请求在 prepare 阶段预构建静态请求，发送时复用；状态码计数改为原子槽位，URL 聚合使用 `Arc` 原子计数与线程内缓存，降低高 QPS 下的锁竞争和逐请求分配。
+- 新增压测协议偏好 `auto` / `http1` / `http2`：`auto` 在 HTTPS 目标支持时按 ALPN 使用 HTTP/2，HTTP/2 语义下自动剔除 `Connection` / `Keep-Alive` / `Transfer-Encoding` 等连接级头；分布式随 Prepare 下发到每个节点。
+- 阶梯压测新增单机「自动饱和」：按 2 倍递增生成阶段，连续两档 QPS 增幅不足 5% 或单档错误率超过 5% 时自动停止并在报告写明原因；分布式明确不接受自动饱和，按峰值固定并发运行。
 
-**通用包「下载即启动」**
-- 新增 `astroman-agent up` 一键启动；包内提供 `start.sh` / `start.bat` / `README.txt`；首次运行自动生成 `agent.json` 与 `data/`，升级覆盖二进制不冲掉已有配置、设备令牌与数据。
-- 支持局域网在线池（默认）、`--master ... --code ...` / `--request` 任务加入、`--relay 'astroman://relay?...'`、`--task ... --relay-url ...` 一次性任务码。
-- 管理命令自动发现同目录 `agent.json`；配置 `logLevel` 生效（`RUST_LOG` 优先）。
+**分布式压测**
+- 配对阶段支持按「每节点并发」换算并调整总并发（主控参与 + 有效从节点），新增 `cluster_master_set_total` 命令与历史入库同步；配置下发后锁定，节点变化可重新应用。
+- 池切片数据 v4 起按 256 KB 分块下发并强制会话密钥加密，单节点切片上限 16 MB；未启用池加密的旧从节点明确失败并提示升级；`done` 帧按预算裁剪，采样桶 / 接口数量设置上界。
+- 从节点整机 CPU / 内存 / 网卡指标改为每 2 秒刷新并复用缓存，降低遥测开销；节点卡片、详情与报告继续按 2 秒刷新值展示。
+- relay 邀请失败 / 任务关闭时清理加入授权并 detach 隧道；新增通用包预算参数 `--budget-mode` / `--budget-max` 与环境变量 `ASTROMAN_STRESS_BUDGET_MODE` / `ASTROMAN_STRESS_MAX_CONCURRENT`，Linux / macOS / Windows 安装脚本会把预算写入服务环境。
 
-**发布流与分发服务器**
-- tag 发布自动构建 Linux x86_64 / macOS universal / Windows x86_64 三端解压即启动包（版本化 + 固定最新别名 + `.sha256` + `manifest.json`），打包后解压自检 `start.sh --help`。
-- macOS universal 在 `lipo` 后重新 ad-hoc `codesign` 并校验，避免 Apple Silicon 签名失效无法运行。
-- `agent_manifest` 校验固定别名齐全并上传安装脚本；新增 `agent_dist` job 校验全部 sha256、上传 `agent-dist` artifact，并在配置 `AGENT_DIST_SSH_HOST` / `AGENT_DIST_SSH_KEY` 后自动同步到服务器统一目录 `/app/astroman`（`AGENT_DIST_PATH` 可覆盖）。
-- 新增 `deploy/agent/publish-dist.sh` 支持内网 / 手动发布（默认目标 `/app/astroman`）。
+**通用包与稳定性**
+- 通用包默认自动接受邀请，`--no-auto-accept` / `--manual-accept` 可切回人工确认；同步注册宿主 Tokio 运行时句柄并补充无运行时上下文时的任务派生兜底，修复同步命令 / 发现线程触发的闪退。
+- oneclick 与包内启动脚本完善保留数据（`--keep-data`）、退出清理（`--exit`）、交互输入、帮助提示与 Windows / Linux 参数透传；预算参数会继续透传给 agent。
+- 补齐通用包一键脚本、安装脚本、服务单元和发布分发文档；新增预算参数校验（非法模式、越界数值、`auto` 与 `--budget-max` 冲突均会拒绝）。
 
-**修复与文档**
-- `sync-version.mjs` 同步全部 workspace crate 版本，防止发版版本漂移；CI 修复脚本语法检查并新增启动模板冒烟。
-- 修正包内 README 运行库说明、安装/发布脚本帮助与 Windows ARM64 提示；`.gitignore` 修正 `docs/release/` 被误忽略。
-- 重写 `docs/agent-deployment.md` 操作手册（各终端一条命令、服务器发布配置、Nginx 示例、平台矩阵、排障），同步更新 README、技术方案与路线图。
+**航仔与文档**
+- 航仔新增 `cluster_set_total` 工具；`plan_save` / `stress_start` 增加协议偏好与自动饱和参数校验（单机、至少 4 个递增阶段），工具描述、提示词、确认卡标签和 `tool_search` 关键词同步。
+- 航仔工具数更新为 148（135 业务 + 12 工具箱 + `tool_search`），集群域 23 个；README、CHANGELOG、路线图、`docs/quick-start.md`、`docs/load-testing.md`、`docs/agent-deployment.md`、`docs/ai-agent.md` 与相关 skill 已同步。
 
-**升级说明**
-- 桌面端正常覆盖安装，数据与服务配置不受影响。
-- 通用包直接覆盖二进制 / 启动脚本即可，已有 `agent.json`、`data/`、`agent.token` 保留；完整说明见 [v2.0.2 发布说明](docs/release/release-v2.0.2.md)。
+### 升级说明
+- 桌面端：正常覆盖安装即可，数据、计划、报告与服务配置不受影响。
+- 通用包：直接覆盖二进制 / 启动脚本或在新目录解压；已有 `agent.json`、`data/`、`agent.token` 保留。需要手动预算时在启动命令或服务环境中带上预算参数。
+- 本版为同版本重发：请重新下载安装包覆盖安装；版本号不变，应用内更新不会提示。
+- 分发站：沿用 `AGENT_DIST_SSH_HOST` / `AGENT_DIST_SSH_KEY`，默认发布到 `/app/astroman`；完整说明见 [docs/release/release-v2.0.2.md](docs/release/release-v2.0.2.md)。

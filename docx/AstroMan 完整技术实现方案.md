@@ -1092,7 +1092,7 @@ flowchart TB
 - **池切片**：主节点 prepare 时读池并切片下发，per-VU 按全局 VU 区间切、per-request / random 按节点分片；新节点 `poolCrypto=true` 用会话密钥加密，旧节点明文并在节点表提示；单节点切片上限 64MB，超限报 `E_POOL_SLICE_TOO_LARGE`。
 - **局域网邀请**：UDP 17803 每 3 秒广播在场信息，TCP 邀请端口接收；令牌 32 字节、一次性、绑定任务、120 秒过期；只接受私网 / 回环来源，回连地址以 TCP 真实来源 IP 为准。
 
-### 12.5 航仔 AI Agent（147 个工具）
+### 12.5 航仔 AI Agent（148 个工具）
 
 - **单一事实源**：`SCHEMAS` 定义每个工具的入参（类型 / 必填 / 枚举 / 范围 / 数组长度），执行前强校验；`nativeToolDefs()` 由同一份 Schema 派生 OpenAI / Anthropic / Gemini 的 function calling 定义；提示词里的参数行也由它生成。
 - **工具分层**：`CORE_TOOL_NAMES`（28 个）在提示词里展开完整说明，其余只列名字；长尾工具必须先 `tool_search` 检索，避免提示词膨胀。
@@ -1100,6 +1100,7 @@ flowchart TB
 - **写操作确认**：`isWriteTool()` = `danger: true` ∪ `WRITE_TOOLS`（当前 59 项）。模型先给文字计划 → 用户同意 → 前端弹结构化确认卡 → 执行；取消不重试，确认与拒绝都写入 `ai_tool_logs`。
 - **上下文与安全**：按模型窗口 60% 组装上下文，超预算硬裁剪并标注「较早的 N 条已省略」；较早对话异步摘要为 `ai_sessions.summary`；工具结果 / 附件 / 页面快照统一包 `<untrusted_data>`；结果进入模型前做密钥、token、cookie 脱敏。
 - **停止与重试**：`ai_chat_cancel` 置位后流循环发 `cancelled`，后续工具结果丢弃；仅首个增量前的 429 / 5xx / 网络错误自动重试 ≤2 次；写操作超时标记「结果未知」且禁止自动重试。
+- **压测 / 集群增量**：支持 `protocol=auto|http1|http2` 与单机 `autoSaturation`（至少 4 个递增阶段；连续两档 QPS 增幅不足 5% 或单档错误率超 5% 自动停止；分布式按峰值固定并发运行）；新增 `cluster_set_total`，配对阶段可用总并发或每节点并发换算，配置下发后锁定。
 - **v1.1.8 工具增量**：在线设备 / 邀请（`cluster_presence_get`、`cluster_invite_device`）、并发预算与全停（`stress_budget_set`、`stress_stop_all`）、Token 看板（`token_usage_summary`、`token_usage_clients`）、自动捕获（`capture_auto_get/set`）、报告曲线与 Excel（`report_interface_series`、`report_node_series`、`report_export_xlsx`）、池列 / 启停 / 健康度（`pool_columns_set`、`pool_item_toggle`、`pool_health_refresh`）、计划模板 / 复制 / 导出（`plan_templates`、`plan_duplicate`、`plan_export`）。
 
 ### 12.6 报告与导出（当前）

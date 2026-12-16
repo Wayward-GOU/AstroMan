@@ -36,8 +36,8 @@ const MAX_CONCURRENT: u32 = 100_000;
 const MAX_RT_MS: usize = 60_000;
 /// 首字节时间直方图上限：与总耗时对齐，避免慢服务 TTFB 被 10s 截断
 const MAX_TTFB_MS: usize = MAX_RT_MS;
-/// 状态码计数的分片数：每请求都要更新，单锁会成为高 QPS 下的争用点
-const CODES_SHARDS: usize = 8;
+/// HTTP 状态码槽位：100..=999；逐请求只做原子加，不再拿分片锁
+const STATUS_CODE_SLOTS: usize = 1_000;
 /// 报告中最多保留的错误明细条数
 const MAX_ERRORS: usize = 500;
 /// 报告中最多保留的逐请求明细条数
@@ -59,9 +59,45 @@ const AUTO_OFF_QPS: f64 = 5_000.0;
 const AUTO_SAMPLE_QPS: f64 = 2_000.0;
 /// 运行期连续多少个采样点超过阈值后降档
 const AUTO_DOWNGRADE_WINDOW: usize = 3;
+/// 自动饱和判定：相邻两档 QPS 增幅低于该比例认为增长停滞
+const AUTO_SATURATION_MIN_GAIN: f64 = 0.05;
+/// 连续 N 次增幅不足判定为到达拐点
+const AUTO_SATURATION_LOW_GAIN_STREAK: u32 = 2;
+/// 单档错误率超过该百分比时提前停止并说明原因
+const AUTO_SATURATION_ERROR_RATE: f64 = 5.0;
+/// 单档至少完成这么多请求才参与拐点判定，避免首档样本太少误判
+const AUTO_SATURATION_MIN_REQUESTS: u64 = 100;
 /// 长压测降低采样频率的阈值（秒）
 const SAMPLE_DECIMATE_2S_SEC: u64 = 2 * 3600;
 const SAMPLE_DECIMATE_5S_SEC: u64 = 6 * 3600;
+
+#[derive(Default)]
+struct SaturationTracker {
+    last_qps: Option<f64>,
+    low_gain_streak: u32,
+}
+
+impl SaturationTracker {
+    /// 观察一档 QPS；连续两次增幅不足时返回 true
+    fn observe(&mut self, qps: f64) -> bool {
+        let mut reached = false;
+        if let Some(previous) = self.last_qps {
+            let gain = if previous > 0.0 {
+                (qps - previous) / previous
+            } else {
+                0.0
+            };
+            if gain < AUTO_SATURATION_MIN_GAIN {
+                self.low_gain_streak = self.low_gain_streak.saturating_add(1);
+            } else {
+                self.low_gain_streak = 0;
+            }
+            reached = self.low_gain_streak >= AUTO_SATURATION_LOW_GAIN_STREAK;
+        }
+        self.last_qps = Some(qps);
+        reached
+    }
+}
 /// 固定并发快速压测上限（2h）；走压测计划可到 24h
 const MAX_FIXED_QUICK_SEC: u32 = 7_200;
 /// 固定并发（计划）与阶梯总时长上限（24h）
@@ -75,7 +111,7 @@ const DEFAULT_TOP_N: u32 = 200;
 /// 慢请求条数硬上限
 const MAX_TOP_N: u32 = 2_000;
 /// URL 聚合分片数：按 key 哈希分片降低单锁竞争
-const URL_STATS_SHARDS: usize = 16;
+const URL_STATS_SHARDS: usize = 64;
 /// URL 聚合全局键上限：超出后归入 `__other__`，报告标记不完整
 const URL_STATS_MAX_KEYS: usize = 2_000;
 /// URL 入库前最大长度（字符）
@@ -95,56 +131,59 @@ struct UrlKey {
 
 // 每线程缓存最近一次聚合键：单计划单地址场景下避免逐请求分配与哈希
 thread_local! {
-    static URL_KEY_CACHE: RefCell<Option<(UrlKey, usize)>> = const { RefCell::new(None) };
+    static URL_KEY_CACHE: RefCell<Option<(u64, UrlKey, Arc<UrlAgg>)>> =
+        const { RefCell::new(None) };
 }
 
+static NEXT_METRICS_ID: AtomicU64 = AtomicU64::new(1);
+
 /// URL 统计累加器：只做计数与极值，不做字符串格式化
-#[derive(Debug, Clone, Default)]
+///
+/// 热路径用原子计数；只有刷新历史最大值或记录错误文案时才短暂加锁。
+#[derive(Debug, Default)]
 struct UrlAgg {
-    requests: u64,
-    success: u64,
-    errors: u64,
-    sum_ms: f64,
-    max_ms: f64,
-    max_at_ms: i64,
-    bytes: u64,
-    error_message: Option<String>,
-    max_request_id: Option<String>,
+    requests: AtomicU64,
+    success: AtomicU64,
+    errors: AtomicU64,
+    sum_ms: AtomicU64,
+    max_ms: AtomicU64,
+    max_ms_at: Mutex<(u64, i64)>,
+    bytes: AtomicU64,
+    error_message: Mutex<Option<String>>,
+    max_request_id: Mutex<Option<String>>,
 }
 
 impl UrlAgg {
-    fn update(
-        &mut self,
-        elapsed_ms: i64,
-        latency_ms: u64,
-        bytes: u64,
-        ok: bool,
-        error: Option<&str>,
-    ) {
-        self.requests += 1;
+    fn update(&self, elapsed_ms: i64, latency_ms: u64, bytes: u64, ok: bool, error: Option<&str>) {
+        self.requests.fetch_add(1, Ordering::Relaxed);
         if ok {
-            self.success += 1;
+            self.success.fetch_add(1, Ordering::Relaxed);
         } else {
-            self.errors += 1;
+            self.errors.fetch_add(1, Ordering::Relaxed);
             if let Some(message) = error.map(str::trim).filter(|text| !text.is_empty()) {
                 let message = clip(message, MAX_URL_ERROR);
-                // 同一接口可能先后出现多种失败原因，保留更长（信息更具体）的那条
-                let replace = self
-                    .error_message
-                    .as_ref()
-                    .map(|existing| message.len() > existing.len())
-                    .unwrap_or(true);
-                if replace {
-                    self.error_message = Some(message);
+                if let Ok(mut current) = self.error_message.lock() {
+                    // 同一接口可能先后出现多种失败原因，保留更长（信息更具体）的那条
+                    let replace = current
+                        .as_ref()
+                        .map(|existing| message.len() > existing.len())
+                        .unwrap_or(true);
+                    if replace {
+                        *current = Some(message);
+                    }
                 }
             }
         }
-        self.sum_ms += latency_ms as f64;
-        if latency_ms as f64 > self.max_ms {
-            self.max_ms = latency_ms as f64;
-            self.max_at_ms = elapsed_ms;
+        self.sum_ms.fetch_add(latency_ms, Ordering::Relaxed);
+        let previous_max = self.max_ms.fetch_max(latency_ms, Ordering::Relaxed);
+        if latency_ms > previous_max {
+            if let Ok(mut max) = self.max_ms_at.lock() {
+                if latency_ms > max.0 {
+                    *max = (latency_ms, elapsed_ms);
+                }
+            }
         }
-        self.bytes = self.bytes.saturating_add(bytes);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 }
 
@@ -337,16 +376,18 @@ struct Metrics {
     ttfb_buckets: Vec<AtomicU64>,
     /// 响应体读取耗时（latency − ttfb）直方图：均值/分位数都从这里算
     body_buckets: Vec<AtomicU64>,
-    codes: Vec<Mutex<HashMap<u16, u64>>>,
+    codes: Vec<AtomicU64>,
     error_kinds: Mutex<HashMap<String, i64>>,
     /// 按 URL 聚合的分片锁：与 recordDetail 无关，off 模式也统计
-    url_shards: Vec<Mutex<HashMap<UrlKey, UrlAgg>>>,
+    url_shards: Vec<Mutex<HashMap<UrlKey, Arc<UrlAgg>>>>,
     /// 键数超过上限后的统一溢出桶
     url_other: Mutex<UrlAgg>,
     /// 已占用的 URL 键数量
     url_keys: AtomicU64,
     /// 是否发生过键溢出（报告标记 URL 统计不完整）
     url_overflow: AtomicBool,
+    /// 当前 Metrics 实例的唯一编号：线程本地聚合缓存必须核对归属
+    url_stats_id: u64,
     /// 按接口下标的计数：用于每秒合并出接口 QPS 曲线（空表示未启用）
     interface_counters: Vec<InterfaceCounter>,
     /// 仅测试用：关闭 URL 聚合以测量单请求开销
@@ -384,9 +425,7 @@ impl Metrics {
             buckets: (0..=MAX_RT_MS).map(|_| AtomicU64::new(0)).collect(),
             ttfb_buckets: (0..=MAX_TTFB_MS).map(|_| AtomicU64::new(0)).collect(),
             body_buckets: (0..=MAX_RT_MS).map(|_| AtomicU64::new(0)).collect(),
-            codes: (0..CODES_SHARDS)
-                .map(|_| Mutex::new(HashMap::new()))
-                .collect(),
+            codes: (0..STATUS_CODE_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             error_kinds: Mutex::new(HashMap::new()),
             url_shards: (0..URL_STATS_SHARDS)
                 .map(|_| Mutex::new(HashMap::new()))
@@ -394,6 +433,7 @@ impl Metrics {
             url_other: Mutex::new(UrlAgg::default()),
             url_keys: AtomicU64::new(0),
             url_overflow: AtomicBool::new(false),
+            url_stats_id: NEXT_METRICS_ID.fetch_add(1, Ordering::Relaxed),
             interface_counters: (0..interfaces)
                 .map(|_| InterfaceCounter::default())
                 .collect(),
@@ -459,9 +499,8 @@ impl Metrics {
             self.sum_body.fetch_add(body_ms, Ordering::Relaxed);
             let body_index = body_ms.min(MAX_RT_MS as u64) as usize;
             self.body_buckets[body_index].fetch_add(1, Ordering::Relaxed);
-            let shard = status as usize % CODES_SHARDS;
-            if let Ok(mut map) = self.codes[shard].lock() {
-                *map.entry(status).or_insert(0) += 1;
+            if let Some(counter) = self.codes.get(status as usize) {
+                counter.fetch_add(1, Ordering::Relaxed);
             }
         }
         self.record_url(
@@ -536,20 +575,18 @@ impl Metrics {
         // 快路径：单计划单地址时直接复用线程内缓存键，避免逐请求字符串分配与哈希
         let cached = URL_KEY_CACHE.with(|cell| {
             let cache = cell.borrow();
-            let Some((key, shard)) = cache.as_ref() else {
+            let Some((id, key, agg)) = cache.as_ref() else {
                 return false;
             };
-            if key.status != status || key.url != url || !key.method.eq_ignore_ascii_case(method) {
+            if *id != self.url_stats_id
+                || key.status != status
+                || key.url != url
+                || !key.method.eq_ignore_ascii_case(method)
+            {
                 return false;
             }
-            let mut handled = false;
-            if let Ok(mut map) = self.url_shards[*shard].lock() {
-                if let Some(agg) = map.get_mut(key) {
-                    agg.update(elapsed_ms, latency_ms, bytes, ok, error);
-                    handled = true;
-                }
-            }
-            handled
+            agg.update(elapsed_ms, latency_ms, bytes, ok, error);
+            true
         });
         if cached {
             return;
@@ -565,26 +602,38 @@ impl Metrics {
             status,
         };
         let shard = url_shard_index(&key);
-        let mut handled = false;
-        if let Ok(mut map) = self.url_shards[shard].lock() {
-            if let Some(agg) = map.get_mut(&key) {
-                agg.update(elapsed_ms, latency_ms, bytes, ok, error);
-                handled = true;
+        let found = {
+            let mut map = match self.url_shards[shard].lock() {
+                Ok(map) => map,
+                Err(_) => {
+                    self.url_overflow.store(true, Ordering::Relaxed);
+                    if let Ok(other) = self.url_other.lock() {
+                        other.update(elapsed_ms, latency_ms, bytes, ok, error);
+                    }
+                    return;
+                }
+            };
+            if let Some(agg) = map.get(&key) {
+                Some(agg.clone())
             } else if self.url_keys.load(Ordering::Relaxed) < URL_STATS_MAX_KEYS as u64 {
-                let mut agg = UrlAgg::default();
-                agg.update(elapsed_ms, latency_ms, bytes, ok, error);
-                map.insert(key.clone(), agg);
+                let agg = Arc::new(UrlAgg::default());
+                map.insert(key.clone(), agg.clone());
                 self.url_keys.fetch_add(1, Ordering::Relaxed);
-                handled = true;
+                Some(agg)
+            } else {
+                None
             }
-        }
-        if handled {
-            URL_KEY_CACHE.with(|cell| *cell.borrow_mut() = Some((key, shard)));
+        };
+        if let Some(agg) = found {
+            agg.update(elapsed_ms, latency_ms, bytes, ok, error);
+            URL_KEY_CACHE.with(|cell| {
+                *cell.borrow_mut() = Some((self.url_stats_id, key, agg));
+            });
             return;
         }
         // 键已满或锁中毒：统一归入溢出桶，报告标记 URL 统计不完整
         self.url_overflow.store(true, Ordering::Relaxed);
-        if let Ok(mut other) = self.url_other.lock() {
+        if let Ok(other) = self.url_other.lock() {
             other.update(elapsed_ms, latency_ms, bytes, ok, error);
         }
     }
@@ -602,22 +651,38 @@ impl Metrics {
                     status_code: status,
                     ..UrlStatRow::default()
                 });
-            row.requests += agg.requests as i64;
-            row.success_count += agg.success as i64;
-            row.error_count += agg.errors as i64;
-            row.sum_ms += agg.sum_ms;
-            row.bytes = row.bytes.saturating_add(agg.bytes as i64);
-            if agg.max_ms > row.max_ms {
-                row.max_ms = agg.max_ms;
-                row.max_at_ms = Some(agg.max_at_ms);
+            let requests = agg.requests.load(Ordering::Relaxed);
+            let success = agg.success.load(Ordering::Relaxed);
+            let errors = agg.errors.load(Ordering::Relaxed);
+            let sum_ms = agg.sum_ms.load(Ordering::Relaxed) as f64;
+            let bytes = agg.bytes.load(Ordering::Relaxed);
+            let (max_ms, max_at_ms) = agg.max_ms_at.lock().map(|value| *value).unwrap_or((0, 0));
+            row.requests += requests as i64;
+            row.success_count += success as i64;
+            row.error_count += errors as i64;
+            row.sum_ms += sum_ms;
+            row.bytes = row.bytes.saturating_add(bytes as i64);
+            if (max_ms as f64) > row.max_ms {
+                row.max_ms = max_ms as f64;
+                row.max_at_ms = Some(max_at_ms);
             }
-            if let Some(message) = &agg.error_message {
+            let error_message = agg
+                .error_message
+                .lock()
+                .ok()
+                .and_then(|value| value.clone());
+            if let Some(message) = &error_message {
                 let message = sanitize_error(message);
                 if !message.is_empty() && row.error_message.is_none() {
                     row.error_message = Some(message);
                 }
             }
-            if let Some(id) = &agg.max_request_id {
+            let max_request_id = agg
+                .max_request_id
+                .lock()
+                .ok()
+                .and_then(|value| value.clone());
+            if let Some(id) = &max_request_id {
                 row.max_request_id = Some(id.clone());
             }
         };
@@ -630,7 +695,7 @@ impl Metrics {
         }
         let overflow = self.url_overflow.load(Ordering::Relaxed);
         if let Ok(other) = self.url_other.lock() {
-            if other.requests > 0 {
+            if other.requests.load(Ordering::Relaxed) > 0 {
                 ingest(URL_OTHER, URL_OTHER, 0, &other);
             }
         }
@@ -774,19 +839,16 @@ impl Metrics {
     }
 
     fn status_codes(&self) -> Vec<StatusCount> {
-        let mut merged: HashMap<u16, u64> = HashMap::new();
-        for shard in &self.codes {
-            if let Ok(map) = shard.lock() {
-                for (code, count) in map.iter() {
-                    *merged.entry(*code).or_insert(0) += *count;
-                }
-            }
-        }
-        let mut items: Vec<StatusCount> = merged
-            .into_iter()
-            .map(|(code, count)| StatusCount {
-                code: code as i64,
-                count: count as i64,
+        let mut items: Vec<StatusCount> = self
+            .codes
+            .iter()
+            .enumerate()
+            .filter_map(|(code, counter)| {
+                let count = counter.load(Ordering::Relaxed);
+                (count > 0).then_some(StatusCount {
+                    code: code as i64,
+                    count: count as i64,
+                })
             })
             .collect();
         items.sort_by(|a, b| b.count.cmp(&a.count).then(a.code.cmp(&b.code)));
@@ -1757,6 +1819,21 @@ struct PreparedRequest {
     req_bytes: u64,
     /// 流量权重（已归一为 > 0）
     weight: f64,
+    /// 走 HTTP/2 语义（或 HTTPS 自动协商）时剔除 connection-specific 头
+    drop_connection_headers: bool,
+    /// 完全静态（无模板、无池）时预构建的请求：单次运行内复用，避免逐请求渲染/解析
+    static_request: Option<StaticRequest>,
+}
+
+/// 可以安全复用的静态请求模板
+struct StaticRequest {
+    template: reqwest::Request,
+    /// 详情采集用：查询串
+    query: String,
+    /// 详情采集用：请求头 JSON
+    headers_json: String,
+    /// 详情采集用：请求体原文（已去注释）
+    request_body: Option<String>,
 }
 
 /// 生效的接口列表：多接口配置为空时，把单接口字段归一成一条，兼容旧计划。
@@ -1956,9 +2033,296 @@ async fn read_body(mut response: reqwest::Response, keep: Option<usize>) -> (Str
     (String::from_utf8_lossy(&buffer).into_owned(), bytes)
 }
 
+/// HTTP/2 禁止的 connection-specific 头
+fn is_connection_specific_header(key: &str) -> bool {
+    const BLOCKED: [&str; 8] = [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "transfer-encoding",
+        "upgrade",
+        "http2-settings",
+        "te",
+        "trailer",
+    ];
+    BLOCKED.iter().any(|name| key.eq_ignore_ascii_case(name))
+}
+
+/// 请求里是否完全没有运行期模板；动态内置变量 / faker 也算模板
+fn request_is_static(req: &PreparedRequest) -> bool {
+    if req.url_template.contains("{{") {
+        return false;
+    }
+    if req
+        .params
+        .iter()
+        .any(|item| item.enabled && (item.key.contains("{{") || item.value.contains("{{")))
+    {
+        return false;
+    }
+    if req
+        .headers
+        .iter()
+        .any(|item| item.enabled && (item.key.contains("{{") || item.value.contains("{{")))
+    {
+        return false;
+    }
+    if !req.body_type.is_empty()
+        && req.body_type != "none"
+        && req.body.as_deref().is_some_and(|body| body.contains("{{"))
+    {
+        return false;
+    }
+    true
+}
+
+/// 把无模板请求预构建成可复用的 reqwest::Request
+///
+/// 与 `send_once` 的动态组装保持同一优先级：用户头 → 认证头 → Cookie → 默认 Content-Type。
+/// 任一字段仍含 `{{...}}` 或构建失败时返回 None，由发送路径回退到逐请求渲染。
+fn build_static_request(
+    client: &reqwest::Client,
+    req: &PreparedRequest,
+    config: &StressConfig,
+    vars: &HashMap<String, String>,
+) -> Option<StaticRequest> {
+    if !request_is_static(req) {
+        return None;
+    }
+    let auth = &req.auth;
+    let url = build_url_for(&req.url_template, &req.params, vars, auth).ok()?;
+    let query = url.query().unwrap_or_default().to_string();
+    let mut builder = client
+        .request(req.method.clone(), url)
+        .timeout(Duration::from_millis(config.timeout_ms.max(500)));
+    let mut header_pairs: Vec<(String, String)> = Vec::new();
+    let mut has_content_type = false;
+    let mut has_authorization = false;
+    let mut has_cookie = false;
+    for item in &req.headers {
+        if !item.enabled {
+            continue;
+        }
+        let key = item.key.trim().to_string();
+        if key.is_empty() {
+            continue;
+        }
+        if req.drop_connection_headers && is_connection_specific_header(&key) {
+            continue;
+        }
+        if key.eq_ignore_ascii_case("content-type") {
+            has_content_type = true;
+        }
+        if key.eq_ignore_ascii_case("authorization") {
+            has_authorization = true;
+        }
+        if key.eq_ignore_ascii_case("cookie") {
+            has_cookie = true;
+        }
+        let value = item.value.clone();
+        header_pairs.push((key.clone(), value.clone()));
+        builder = builder.header(key, value);
+    }
+    if !has_authorization {
+        match auth.kind.as_str() {
+            "bearer" | "oauth2" if !auth.token.trim().is_empty() => {
+                let value = format!("Bearer {}", auth.token.trim());
+                header_pairs.push(("Authorization".to_string(), value.clone()));
+                builder = builder.header(reqwest::header::AUTHORIZATION, value);
+            }
+            "basic" => {
+                let raw = format!("{}:{}", auth.username, auth.password);
+                let value = format!("Basic {}", base64_encode(raw.as_bytes()));
+                header_pairs.push(("Authorization".to_string(), value.clone()));
+                builder = builder.header(reqwest::header::AUTHORIZATION, value);
+            }
+            "apikey" if auth.add_to != "query" && !auth.key.trim().is_empty() => {
+                header_pairs.push((auth.key.clone(), auth.value.clone()));
+                builder = builder.header(auth.key.clone(), auth.value.clone());
+            }
+            _ => {}
+        }
+    }
+    if !has_cookie {
+        if let Some(cookie) = &req.cookie {
+            header_pairs.push(("Cookie".to_string(), cookie.clone()));
+            builder = builder.header(reqwest::header::COOKIE, cookie.clone());
+        }
+    }
+    let body_type = req.body_type.as_str();
+    let mut request_body = None;
+    if !body_type.is_empty() && body_type != "none" {
+        if !has_content_type {
+            let content_type = match body_type {
+                "json" => "application/json",
+                "form" => "application/x-www-form-urlencoded",
+                _ => "text/plain; charset=utf-8",
+            };
+            header_pairs.push(("Content-Type".to_string(), content_type.to_string()));
+            builder = builder.header(reqwest::header::CONTENT_TYPE, content_type);
+        }
+        let raw_body = req.body.as_deref().unwrap_or("");
+        let source = if body_type == "json" {
+            strip_json_comments(raw_body)
+        } else {
+            raw_body.to_string()
+        };
+        builder = builder.body(source.clone());
+        request_body = Some(source);
+    }
+    let headers_json = headers_json(&header_pairs);
+    let template = builder.build().ok()?;
+    // 内联 String body 一定可克隆；不可克隆时让调用方走逐请求路径
+    template.try_clone()?;
+    Some(StaticRequest {
+        template,
+        query,
+        headers_json,
+        request_body,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_attempt(
+    result: Result<reqwest::Response, reqwest::Error>,
+    started: Instant,
+    url_text: String,
+    keep_detail: bool,
+    request_body: Option<String>,
+    params: String,
+    request_headers: String,
+    picks: Vec<(String, usize)>,
+) -> Attempt {
+    match result {
+        Ok(response) => {
+            let ttfb_ms = started.elapsed().as_millis() as u64;
+            let status = response.status();
+            let response_headers = if keep_detail {
+                headers_json(
+                    &response
+                        .headers()
+                        .iter()
+                        .map(|(key, value)| {
+                            (
+                                key.as_str().to_string(),
+                                value.to_str().unwrap_or_default().to_string(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                String::new()
+            };
+            let (text, bytes) = read_body(
+                response,
+                if keep_detail {
+                    Some(MAX_RECORD_RESPONSE)
+                } else {
+                    None
+                },
+            )
+            .await;
+            // 响应体耗时在单次请求内部测量：重试时总耗时包含两次请求，
+            // 不能用总耗时减 TTFB，否则响应体时间会把第一次请求也算进来
+            let body_ms = (started.elapsed().as_millis() as u64).saturating_sub(ttfb_ms);
+            let snippet = clip(&text, SNIPPET_LIMIT);
+            let response_body = if text.trim().is_empty() {
+                None
+            } else {
+                Some(clip(&text, MAX_RECORD_RESPONSE))
+            };
+            let code = status.as_u16();
+            let ok = code < 400;
+            Attempt {
+                status: code,
+                ok,
+                url: url_text,
+                error: if ok {
+                    None
+                } else {
+                    let mut message = format!("HTTP {code}");
+                    if let Some(reason) = status.canonical_reason() {
+                        message.push(' ');
+                        message.push_str(reason);
+                    }
+                    // HTTP 错误的真正原因往往在响应体里，附带一段单行摘要方便直接定位
+                    let hint = one_line(&snippet);
+                    if !hint.is_empty() {
+                        message.push('｜');
+                        message.push_str(&clip(&hint, 200));
+                    }
+                    Some(message)
+                },
+                snippet,
+                ttfb_ms,
+                body_ms,
+                bytes,
+                body: request_body,
+                params,
+                headers: request_headers,
+                response_headers: if response_headers.is_empty() {
+                    None
+                } else {
+                    Some(response_headers)
+                },
+                response_body,
+                picks,
+            }
+        }
+        Err(error) => Attempt {
+            status: 0,
+            ok: false,
+            url: url_text,
+            error: Some(format_reqwest_error(&error)),
+            snippet: String::new(),
+            ttfb_ms: 0,
+            body_ms: 0,
+            bytes: 0,
+            body: request_body,
+            params,
+            headers: request_headers,
+            response_headers: None,
+            response_body: None,
+            picks,
+        },
+    }
+}
+
 async fn send_once(ctx: &RunCtx, req: &PreparedRequest, capture: Capture, vu: u32) -> Attempt {
     // 是否需要为明细采集请求/响应内容
     let keep_detail = capture != Capture::Off;
+    // 完全静态请求（无模板、无池）直接复用预构建模板，省掉逐请求渲染/解析/分配
+    if ctx.pools.is_none() {
+        if let Some(static_req) = req.static_request.as_ref() {
+            if let Some(template) = static_req.template.try_clone() {
+                let started = Instant::now();
+                let result = ctx.client.execute(template).await;
+                return finish_attempt(
+                    result,
+                    started,
+                    req.url_text.clone(),
+                    keep_detail,
+                    if keep_detail {
+                        static_req.request_body.clone()
+                    } else {
+                        None
+                    },
+                    if keep_detail {
+                        static_req.query.clone()
+                    } else {
+                        String::new()
+                    },
+                    if keep_detail {
+                        static_req.headers_json.clone()
+                    } else {
+                        String::new()
+                    },
+                    Vec::new(),
+                )
+                .await;
+            }
+        }
+    }
     // 池覆盖层：per_vu 时同一 VU 固定同一条，per_request 时逐请求轮换；
     // 临近过期的 token 会在这里先做单飞刷新
     let pool_overlay = match ctx.pools.as_ref() {
@@ -2025,6 +2389,9 @@ async fn send_once(ctx: &RunCtx, req: &PreparedRequest, capture: Capture, vu: u3
         }
         let key = render(item.key.trim(), vars);
         if key.is_empty() {
+            continue;
+        }
+        if req.drop_connection_headers && is_connection_specific_header(&key) {
             continue;
         }
         if key.eq_ignore_ascii_case("content-type") {
@@ -2115,99 +2482,18 @@ async fn send_once(ctx: &RunCtx, req: &PreparedRequest, capture: Capture, vu: u3
         String::new()
     };
     let started = Instant::now();
-    match builder.send().await {
-        Ok(response) => {
-            let ttfb_ms = started.elapsed().as_millis() as u64;
-            let status = response.status();
-            let response_headers = if keep_detail {
-                headers_json(
-                    &response
-                        .headers()
-                        .iter()
-                        .map(|(key, value)| {
-                            (
-                                key.as_str().to_string(),
-                                value.to_str().unwrap_or_default().to_string(),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            } else {
-                String::new()
-            };
-            let (text, bytes) = read_body(
-                response,
-                if keep_detail {
-                    Some(MAX_RECORD_RESPONSE)
-                } else {
-                    None
-                },
-            )
-            .await;
-            // 响应体耗时在单次请求内部测量：重试时总耗时包含两次请求，
-            // 不能用总耗时减 TTFB，否则响应体时间会把第一次请求也算进去
-            let body_ms = (started.elapsed().as_millis() as u64).saturating_sub(ttfb_ms);
-            let snippet = clip(&text, SNIPPET_LIMIT);
-            let response_body = if text.trim().is_empty() {
-                None
-            } else {
-                Some(clip(&text, MAX_RECORD_RESPONSE))
-            };
-            let code = status.as_u16();
-            let ok = code < 400;
-            Attempt {
-                status: code,
-                ok,
-                url: url_text,
-                error: if ok {
-                    None
-                } else {
-                    let mut message = format!("HTTP {code}");
-                    if let Some(reason) = status.canonical_reason() {
-                        message.push(' ');
-                        message.push_str(reason);
-                    }
-                    // HTTP 错误的真正原因往往在响应体里，附带一段单行摘要方便直接定位
-                    let hint = one_line(&snippet);
-                    if !hint.is_empty() {
-                        message.push('｜');
-                        message.push_str(&clip(&hint, 200));
-                    }
-                    Some(message)
-                },
-                snippet,
-                ttfb_ms,
-                body_ms,
-                bytes,
-                body: request_body,
-                params: query,
-                headers: request_headers,
-                response_headers: if response_headers.is_empty() {
-                    None
-                } else {
-                    Some(response_headers)
-                },
-                response_body,
-                picks,
-            }
-        }
-        Err(error) => Attempt {
-            status: 0,
-            ok: false,
-            url: url_text,
-            error: Some(format_reqwest_error(&error)),
-            snippet: String::new(),
-            ttfb_ms: 0,
-            body_ms: 0,
-            bytes: 0,
-            body: request_body,
-            params: query,
-            headers: request_headers,
-            response_headers: None,
-            response_body: None,
-            picks,
-        },
-    }
+    let result = builder.send().await;
+    finish_attempt(
+        result,
+        started,
+        url_text,
+        keep_detail,
+        request_body,
+        query,
+        request_headers,
+        picks,
+    )
+    .await
 }
 
 fn clip(text: &str, limit: usize) -> String {
@@ -3513,6 +3799,8 @@ pub fn prepare_stress_with_relay(
 
     // Cookie 只按目标 URL 取一次：压测过程中不写回 Cookie 库，避免高并发下的写竞争
     let cookie_enabled = config.cookie_enabled.unwrap_or(true);
+    let protocol_preference =
+        crate::config::normalize_request_protocol(config.protocol.as_deref().unwrap_or("auto"));
 
     // 多接口归一：未配置 requests 时退回单接口字段（旧计划兼容）
     let defs = effective_requests(&config);
@@ -3528,6 +3816,11 @@ pub fn prepare_stress_with_relay(
             .map(|auth| render_auth(&auth, &vars))
             .unwrap_or_default();
         let prepared_url = build_url_for(&def.url, &def.params, &vars, &auth)?;
+        let drop_connection_headers = match protocol_preference {
+            "http1" => false,
+            "http2" => true,
+            _ => prepared_url.scheme() == "https",
+        };
         let user_has_cookie = def
             .headers
             .iter()
@@ -3576,6 +3869,8 @@ pub fn prepare_stress_with_relay(
             cookie,
             req_bytes,
             weight,
+            drop_connection_headers,
+            static_request: None,
         });
     }
     let total_weight: f64 = requests.iter().map(|item| item.weight).sum();
@@ -3692,6 +3987,7 @@ pub fn prepare_stress_with_relay(
         config.connect_timeout_ms,
         config.follow_redirects,
         Some(peak as usize),
+        protocol_preference,
     )?;
     let stop_rate = config.stop_error_rate.filter(|value| *value > 0.0);
     let stop_min = config.stop_min_requests.unwrap_or(100).max(1);
@@ -3787,6 +4083,8 @@ pub fn prepare_stress_with_relay(
     if let Some(map) = config_snapshot.as_object_mut() {
         map.insert("schemaVersion".to_string(), json!(2));
         map.insert("runGroupId".to_string(), json!(config.run_group_id));
+        map.insert("protocol".to_string(), json!(protocol_preference));
+        map.insert("autoSaturation".to_string(), json!(config.auto_saturation));
         // 嵌套层数已接近 json! 递归上限，接口清单单独插入
         map.insert("requests".to_string(), json!(request_targets));
     }
@@ -3811,6 +4109,13 @@ pub fn prepare_stress_with_relay(
         .iter()
         .filter_map(|request| request.request_id)
         .collect();
+
+    // 无池、无模板的请求预构建一次；有池时头和体可能随条目变化，不启用静态快路径
+    if pools.is_none() {
+        for request in &mut requests {
+            request.static_request = build_static_request(&client, request, &config, &vars);
+        }
+    }
 
     let ctx = RunCtx {
         client,
@@ -4083,6 +4388,7 @@ pub async fn run_engine(
     let mut last_stage_index = -1i64;
     let mut left_sec = total_sec;
     let mut auto_stop: Option<String> = None;
+    let mut saturation = SaturationTracker::default();
     // 已下发到前端的采样点数量（进度事件只发增量）
     let mut emitted = 0usize;
     let mut notice: Option<String> = None;
@@ -4341,6 +4647,40 @@ pub async fn run_engine(
                     log::info!("压测自动降档：capture=sample，qps={lowest:.0}");
                 }
                 qps_window.clear();
+            }
+        }
+        // 自动饱和判定：在强制补采样后读取上一档累计，避免漏算阶段边界的最后一段
+        if ctx.config.auto_saturation && stage_changed && last_stage_index >= 0 {
+            let completed_index = last_stage_index as usize;
+            if let (Some(accum), Some(stage)) = (
+                stage_accums.get(completed_index),
+                stages.get(completed_index),
+            ) {
+                if accum.requests >= AUTO_SATURATION_MIN_REQUESTS {
+                    let duration = stage.duration_sec.max(1) as f64;
+                    let qps = accum.requests as f64 / duration;
+                    let error_rate = accum.errors as f64 / accum.requests as f64 * 100.0;
+                    if error_rate > AUTO_SATURATION_ERROR_RATE {
+                        auto_stop = Some(format!(
+                            "阶段 {} 错误率 {:.1}% 超过 {:.1}%，已自动停止",
+                            completed_index + 1,
+                            error_rate,
+                            AUTO_SATURATION_ERROR_RATE
+                        ));
+                        cancel.store(true, Ordering::SeqCst);
+                    } else {
+                        let previous_qps = saturation.last_qps;
+                        if saturation.observe(qps) {
+                            auto_stop = Some(format!(
+                                "连续两档 QPS 增幅不足 {:.0}%（上一档约 {:.0} QPS，当前档约 {:.0} QPS），已判定到达饱和拐点并自动停止",
+                                AUTO_SATURATION_MIN_GAIN * 100.0,
+                                previous_qps.unwrap_or(qps),
+                                qps
+                            ));
+                            cancel.store(true, Ordering::SeqCst);
+                        }
+                    }
+                }
             }
         }
         last_stage_index = stage_index;
@@ -5283,6 +5623,8 @@ mod tests {
             cookie: None,
             req_bytes: 0,
             weight,
+            drop_connection_headers: false,
+            static_request: None,
         };
         let config: StressConfig = serde_json::from_str(r#"{"url":"http://127.0.0.1/x"}"#).unwrap();
         let (errors_tx, _errors_rx) = mpsc::channel::<ReportError>(8);
@@ -5435,6 +5777,101 @@ mod tests {
             with - without,
             ("X-Trace".len() + "abc".len() + 4 + 7) as u64
         );
+    }
+
+    #[test]
+    fn static_request_prebuilds_url_headers_and_body() {
+        let client = reqwest::Client::new();
+        let config: StressConfig = serde_json::from_str(
+            r#"{"url":"http://127.0.0.1:9/x","method":"POST","bodyType":"json","timeoutMs":5000}"#,
+        )
+        .unwrap();
+        let auth = RequestAuth {
+            kind: "bearer".to_string(),
+            token: "abc".to_string(),
+            ..Default::default()
+        };
+        let mut req = PreparedRequest {
+            request_id: None,
+            name: "x".to_string(),
+            method: reqwest::Method::POST,
+            url_template: "http://127.0.0.1:9/x".to_string(),
+            url_text: "http://127.0.0.1:9/x?page=1".to_string(),
+            headers: vec![kv("X-Test", "abc")],
+            params: vec![kv("page", "1")],
+            body_type: "json".to_string(),
+            body: Some("{\n  // c\n  \"a\": 1\n}".to_string()),
+            raw_auth: Some(auth.clone()),
+            auth,
+            cookie: Some("sid=1".to_string()),
+            req_bytes: 0,
+            weight: 1.0,
+            drop_connection_headers: false,
+            static_request: None,
+        };
+        let static_req = build_static_request(&client, &req, &config, &HashMap::new())
+            .expect("静态请求应可预构建");
+        let built = static_req.template.try_clone().expect("模板可克隆");
+        assert_eq!(built.method(), reqwest::Method::POST);
+        assert_eq!(built.url().as_str(), req.url_text);
+        assert_eq!(built.headers().get("x-test").unwrap(), "abc");
+        assert_eq!(built.headers().get("authorization").unwrap(), "Bearer abc");
+        assert_eq!(built.headers().get("cookie").unwrap(), "sid=1");
+        assert_eq!(
+            built.headers().get("content-type").unwrap(),
+            "application/json"
+        );
+        assert_eq!(static_req.query, "page=1");
+        assert!(static_req.headers_json.contains("X-Test"));
+        assert!(static_req.headers_json.contains("Authorization"));
+        let body = static_req.request_body.as_deref().unwrap();
+        assert!(body.contains("\"a\": 1"));
+        assert!(!body.contains("// c"));
+
+        // URL 模板和头里的模板变量都必须回退到逐请求渲染
+        req.url_template = "http://127.0.0.1:9/{{id}}".to_string();
+        assert!(!request_is_static(&req));
+        assert!(build_static_request(&client, &req, &config, &HashMap::new()).is_none());
+        req.url_template = "http://127.0.0.1:9/x".to_string();
+        req.headers[0].value = "{{trace}}".to_string();
+        assert!(!request_is_static(&req));
+
+        // HTTP/2 语义下剔除 connection-specific 头
+        req.headers = vec![kv("Connection", "keep-alive"), kv("X-Test", "abc")];
+        req.drop_connection_headers = true;
+        let stripped = build_static_request(&client, &req, &config, &HashMap::new())
+            .expect("剔除连接头后仍可走静态快路径");
+        assert!(stripped.template.headers().get("connection").is_none());
+        assert!(stripped.template.headers().get("x-test").is_some());
+        assert!(!stripped.headers_json.contains("Connection"));
+        assert!(is_connection_specific_header("Keep-Alive"));
+        assert!(is_connection_specific_header("transfer-encoding"));
+        assert!(!is_connection_specific_header("X-Test"));
+    }
+
+    #[test]
+    fn protocol_preference_is_normalized() {
+        assert_eq!(crate::config::normalize_request_protocol("http1"), "http1");
+        assert_eq!(
+            crate::config::normalize_request_protocol("HTTP/1.1"),
+            "http1"
+        );
+        assert_eq!(crate::config::normalize_request_protocol("h2"), "http2");
+        assert_eq!(crate::config::normalize_request_protocol("HTTP2"), "http2");
+        assert_eq!(crate::config::normalize_request_protocol(""), "auto");
+        assert_eq!(crate::config::normalize_request_protocol("unknown"), "auto");
+    }
+
+    #[test]
+    fn saturation_tracker_requires_two_consecutive_low_gain_stages() {
+        let mut tracker = SaturationTracker::default();
+        assert!(!tracker.observe(100.0));
+        assert!(!tracker.observe(160.0));
+        assert!(!tracker.observe(165.0));
+        // 一次明显的增长会重置连续低增幅计数
+        assert!(!tracker.observe(200.0));
+        assert!(!tracker.observe(202.0));
+        assert!(tracker.observe(204.0));
     }
 
     #[test]
@@ -6159,7 +6596,9 @@ mod perf_tests {
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2));
                     }
-                    Err(_) => break,
+                    // accept 在并发测试负载下可能返回 EINTR / ECONNABORTED 等临时错误，
+                    // 直接 break 会让后续连接被拒绝，导致偶发失败；保持监听直到 flag 置位。
+                    Err(_) => thread::sleep(Duration::from_millis(2)),
                 }
             }
         });
@@ -6168,6 +6607,9 @@ mod perf_tests {
 
     /// 极简 keep-alive HTTP/1.1：读完整请求头（GET 无体），固定返回 200
     fn serve_keep_alive(mut stream: TcpStream) {
+        // 监听套接字是非阻塞的；部分平台（如 macOS）会让 accept 出的连接继承非阻塞，
+        // 首次 read 可能在请求尚未到达时返回 WouldBlock，导致连接被提前关闭。
+        stream.set_nonblocking(false).ok();
         stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
         let mut buffer: Vec<u8> = Vec::with_capacity(2048);
         let mut chunk = [0u8; 4096];
@@ -6231,6 +6673,78 @@ mod perf_tests {
             "durationSec": 10
         }))
         .expect("构造压测配置失败")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn static_fast_path_roundtrip() {
+        let (addr, server_stop) = spawn_loopback_server();
+        let url = format!("http://{addr}/static?page=1");
+        let config: StressConfig = serde_json::from_value(serde_json::json!({
+            "method": "GET",
+            "url": url,
+            "headers": [{ "key": "X-Test", "value": "abc", "enabled": true }],
+            "bodyType": "none",
+            "timeoutMs": 5000,
+            "concurrent": 1,
+            "durationSec": 1
+        }))
+        .expect("构造静态压测配置失败");
+        let mut req = PreparedRequest {
+            request_id: config.request_id,
+            name: "static".to_string(),
+            method: reqwest::Method::GET,
+            url_template: url.clone(),
+            url_text: url.clone(),
+            headers: config.headers.clone(),
+            params: Vec::new(),
+            body_type: "none".to_string(),
+            body: None,
+            raw_auth: None,
+            auth: RequestAuth::default(),
+            cookie: None,
+            req_bytes: 0,
+            weight: 1.0,
+            drop_connection_headers: false,
+            static_request: None,
+        };
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(4)
+            .build()
+            .expect("构建静态客户端失败");
+        req.static_request = build_static_request(&client, &req, &config, &HashMap::new());
+        assert!(req.static_request.is_some(), "无模板请求应命中静态快路径");
+
+        let (errors_tx, _errors_rx) = mpsc::channel::<ReportError>(8);
+        let (records_tx, _records_rx) = mpsc::unbounded_channel::<ReportRequestRecord>();
+        let (slow_tx, _slow_rx) = mpsc::channel::<SlowRequest>(8);
+        let start = Instant::now();
+        let ctx = RunCtx {
+            client,
+            config,
+            vars: HashMap::new(),
+            pools: None,
+            requests: vec![req],
+            total_weight: 1.0,
+            metrics: Arc::new(Metrics::new()),
+            control: Arc::new(Control::new(1, 0)),
+            start,
+            deadline: start + Duration::from_secs(5),
+            cancel: Arc::new(AtomicBool::new(false)),
+            errors: errors_tx,
+            records: records_tx,
+            slow_tx,
+            slow_limit: 0,
+            slow_threshold_ms: 0,
+            capture: Arc::new(AtomicU8::new(Capture::Full as u8)),
+        };
+        let attempt = send_once(&ctx, &ctx.requests[0], Capture::Full, 0).await;
+        server_stop.store(true, Ordering::Relaxed);
+        assert_eq!(attempt.status, 200, "静态快路径失败：{:?}", attempt.error);
+        assert!(attempt.ok, "静态快路径应成功：{:?}", attempt.error);
+        assert_eq!(attempt.url, url);
+        assert_eq!(attempt.response_body.as_deref(), Some("ok"));
+        assert!(attempt.headers.contains("X-Test"));
+        assert!(attempt.error.is_none());
     }
 
     #[test]
@@ -6310,6 +6824,8 @@ mod perf_tests {
             cookie: None,
             req_bytes: 0,
             weight: 1.0,
+            drop_connection_headers: false,
+            static_request: None,
         }];
         let ctx = RunCtx {
             client,

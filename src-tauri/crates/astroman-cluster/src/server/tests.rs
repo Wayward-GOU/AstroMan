@@ -432,6 +432,10 @@ fn shared_config_rejects_phase_one_gaps() {
     config.stages = vec![serde_json::from_str(r#"{"concurrent":1,"durationSec":5}"#).unwrap()];
     assert!(shared_config(&config).unwrap_err().contains("阶梯"));
 
+    let config: StressConfig =
+        serde_json::from_str(r#"{"url":"http://127.0.0.1/x","autoSaturation":true}"#).unwrap();
+    assert!(shared_config(&config).unwrap_err().contains("自动饱和"));
+
     let mut config: StressConfig = serde_json::from_str(
         r#"{"url":"http://127.0.0.1/x","auth":{"kind":"bearer","token":"plain-secret"}}"#,
     )

@@ -11,6 +11,7 @@
 #   bash start-agent.sh --name mac-01 --auto-accept
 #   bash start-agent.sh --master 192.168.1.10:17801 --code 123456
 #   bash start-agent.sh --relay 'astroman://relay?...'
+#   bash start-agent.sh --budget-mode manual --budget-max 8000
 #   bash start-agent.sh --keep-data              # 退出后保留配置与数据
 #   bash start-agent.sh --exit                   # 停止运行中的节点并清理本机目录/数据
 #
@@ -40,6 +41,10 @@ AstroMan 通用压测包一键下载并启动（macOS / Linux）
   --name NAME            节点展示名
   --labels a,b           节点标签
   --auto-accept          自动接受主控邀请（默认已开启）
+  --max-concurrency N    节点并发硬上限（0 = 本机预算）
+  --budget-mode auto|manual
+                         本机并发预算模式（默认 auto）
+  --budget-max N         手动预算并发（1..100000；不写 --budget-mode 时隐含 manual）
   --master HOST:PORT --code CODE
   --relay 'astroman://relay?...'
   --task CODE --relay-url HOST:PORT
@@ -49,6 +54,8 @@ AstroMan 通用压测包一键下载并启动（macOS / Linux）
   ASTROMAN_AGENT_PACKAGE_URL     临时覆盖下载地址（测试或镜像）
   ASTROMAN_AGENT_KEEP_DATA=1     退出后保留数据（等同 --keep-data）
   ASTROMAN_AGENT_MANUAL_ACCEPT=1 关闭默认自动接受邀请，改为人工确认
+  ASTROMAN_STRESS_BUDGET_MODE    本机并发预算模式（auto / manual）
+  ASTROMAN_STRESS_MAX_CONCURRENT 手动预算并发（1..100000）
 
 说明：
   节点在前台运行；按 Ctrl+C、关闭终端窗口或节点退出后默认自动清理节点目录与下载数据。

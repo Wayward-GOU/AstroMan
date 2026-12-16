@@ -16,6 +16,8 @@ AstroMan 通用压测包（astroman-agent）
   常见选项：
     ./start.sh --name node-01 --auto-accept
     ./start.sh --name node-01 --labels web,prod
+    ./start.sh --max-concurrency 6000
+    ./start.sh --budget-mode manual --budget-max 8000
     ./start.sh --master 192.168.1.10:17801 --code 123456
     ./start.sh --master 192.168.1.10:17801 --request
     ./start.sh --relay 'astroman://relay?url=...&org=...&ticket=...'
@@ -24,12 +26,17 @@ AstroMan 通用压测包（astroman-agent）
   Windows（PowerShell 或 cmd）：
     .\start.bat
     .\start.bat --name win-01 --auto-accept
+    .\start.bat --budget-mode manual --budget-max 8000
     .\start.bat --master 192.168.1.10:17801 --code 123456
     .\start.bat --relay "astroman://relay?url=..."
     .\start.bat --task ABCD2345 --relay-url relay.example.com:18443
 
   启动后当前终端会保持运行，按 Ctrl+C 停止；退出（Ctrl+C、关闭窗口或任务结束）
   后默认清理本包目录与数据，需要保留配置/令牌请先设置 ASTROMAN_AGENT_KEEP_DATA=1。
+  --max-concurrency 只是对外节点并发硬上限，不会抬高本机预算；需要手动放宽本机预算时
+  使用 --budget-mode manual --budget-max N，或设置环境变量
+  ASTROMAN_STRESS_BUDGET_MODE / ASTROMAN_STRESS_MAX_CONCURRENT。参数是进程级的，
+  不会写入 agent.json；长期后台运行请在服务启动命令或服务环境中带上。
   主控（桌面端）在同一局域网「在线设备」中可看到本节点；
   默认自动接受邀请（自动加入），需要人工确认请设置 ASTROMAN_AGENT_MANUAL_ACCEPT=1
   或把 agent.json 中的 policy.autoAccept 改为 false。

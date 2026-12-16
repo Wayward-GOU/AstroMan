@@ -12,6 +12,52 @@ use super::config::AgentPaths;
 
 pub const STATUS_STALE_MS: i64 = 10_000;
 
+/// 运行中进程的并发预算快照：用于 status 解释「为什么并发上限是这个数」
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuntimeBudget {
+    pub mode: String,
+    /// 本机预算（应用进程自己的上限）
+    pub machine_limit: u32,
+    /// 实际生效上限（再叠加 config.device.maxConcurrency）
+    pub effective_limit: u32,
+    /// 受限项：cpu / mem / fd / probe / manual / config
+    pub limited_by: String,
+    pub cores: u32,
+    pub mem_gb: f64,
+    pub fd_limit: u64,
+    pub by_cpu: u32,
+    pub by_fd: u32,
+    pub by_mem: u32,
+}
+
+pub fn budget_snapshot(
+    budget: &astroman_engine::config::ConcurrencyBudget,
+    max_concurrency: u32,
+) -> RuntimeBudget {
+    let capped = max_concurrency > 0 && max_concurrency < budget.machine_limit;
+    RuntimeBudget {
+        mode: budget.mode.clone(),
+        machine_limit: budget.machine_limit,
+        effective_limit: if capped {
+            max_concurrency
+        } else {
+            budget.machine_limit
+        },
+        limited_by: if capped {
+            "config".to_string()
+        } else {
+            budget.sources.limited_by.clone()
+        },
+        cores: budget.sources.cores,
+        mem_gb: budget.sources.mem_gb,
+        fd_limit: budget.sources.fd_limit,
+        by_cpu: budget.sources.by_cpu,
+        by_fd: budget.sources.by_fd,
+        by_mem: budget.sources.by_mem,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RuntimeStatus {
@@ -25,6 +71,8 @@ pub struct RuntimeStatus {
     pub active_job_id: Option<String>,
     pub allow_invite: bool,
     pub last_error: Option<String>,
+    /// 本机并发预算与受限项
+    pub budget: Option<RuntimeBudget>,
 }
 
 pub fn status_path(paths: &AgentPaths) -> PathBuf {

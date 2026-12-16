@@ -357,6 +357,16 @@ pub fn cluster_master_auto_accept(
     state.cluster.set_auto_accept(job_id, enabled)
 }
 
+/// 调整配对阶段的总并发（按每节点并发换算后调用）
+#[tauri::command]
+pub fn cluster_master_set_total(
+    state: State<'_, AppState>,
+    job_id: i64,
+    total: u32,
+) -> Result<ClusterMasterSnapshot, String> {
+    state.cluster.set_total_concurrent(job_id, total)
+}
+
 /// 启动局域网发现监听（从节点侧）
 #[tauri::command]
 pub fn cluster_discovery_start() -> Result<DiscoveryStatus, String> {
@@ -794,7 +804,9 @@ pub async fn cluster_relay_job_invite(
     {
         Ok(outcomes) => outcomes,
         Err(error) => {
-            let _ = state.cluster.remove_relay_invited(local_job_id, &device_ids);
+            let _ = state
+                .cluster
+                .remove_relay_invited(local_job_id, &device_ids);
             return Err(error);
         }
     };

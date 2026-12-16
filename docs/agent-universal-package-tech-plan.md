@@ -1,8 +1,9 @@
 # AstroMan 通用压测包（astroman-agent）技术设计方案
 
-> 版本：v1.0（设计稿）
+> 版本：v1.0（方案已落地，随 v2.0.2 交付）
 > 日期：2026-12-15
-> 基线：AstroMan v2.0.1 / 主从协议 v3 / relay 控制协议 v1
+> 设计基线：AstroMan v2.0.1 / 主从协议 v3 / relay 控制协议 v1
+> 当前实现：AstroMan v2.0.2 / 主从协议 v4 / relay 控制协议 v1（池数据分块下发、单节点切片 16 MB）；现行使用说明以 [agent-deployment.md](agent-deployment.md) 为准
 > 关联文档：[load-testing.md](load-testing.md)、[relay-deployment.md](relay-deployment.md)、[relay-security.md](relay-security.md)、[relay-online-operation-guide.md](relay-online-operation-guide.md)、[relay-protocol.md](relay-protocol.md)
 
 ---
@@ -24,7 +25,7 @@
 4. **设备信息完整、编号可查**：统一采集硬件与网络信息，生成稳定设备指纹与人类可读节点编号 `AST-XXXXXX`，主控、历史、报告、导出全链路展示，可搜索复制。
 5. **全自动生命周期**：一行命令安装、配置、注册服务、启动、自检；提供 `start / stop / restart / status / logs / uninstall` 简化命令；Linux systemd 与 Docker 的启停语义完整。
 6. **桌面端同样作为节点**：Windows/macOS 已安装的 AstroMan 客户端可以显式开启“共享本机作为施压节点”，在同一设备池中与通用包混用。
-7. **复用现有核心**：协议 v3、压测引擎、并发分配、EnvBundle 加密、池切片、采样合并、报告、目标白名单全部沿用；通用包只补“接入 + 待命 + 执行 + 回传”。
+7. **复用现有核心**：主从协议、压测引擎、并发分配、EnvBundle 加密、池切片、采样合并、报告、目标白名单全部沿用；通用包只补“接入 + 待命 + 执行 + 回传”。
 
 ### 1.3 非目标
 
@@ -37,7 +38,7 @@
 
 - 语言：**Rust**。与现有压测引擎、集群协议同源，产出单二进制；安装/运维脚本用 Shell（后续 PowerShell），relay 继续 Python 标准库。
 - 分发服务器与 relay 解耦：纯局域网/内网场景只需要任意静态下载点（HTTP 服务器 / 共享目录 / 离线包），不需要 relay。
-- 传输层抽象为 `DirectTransport`（默认）与 `RelayTransport`（可选），二者最终复用同一个 `ClusterSlave` 与协议 v3。
+- 传输层抽象为 `DirectTransport`（默认）与 `RelayTransport`（可选），二者最终复用同一个 `ClusterSlave` 与主从协议。
 
 ---
 
@@ -53,10 +54,10 @@
 └──────────────────────────────────┬──────────────────────────────────┘
                                    │
 ┌──────────────────── 核心层（不依赖 tauri / GUI / SQLite）───────────┐
-│ astroman-agent-core   Daemon 状态机、配置、接入、任务编排、管理通道  │
+│ astroman-agent        通用包入口、CLI、配置/令牌、无头 Host 与接入编排 │
 │ astroman-cluster      集群从节点、presence 无头实现、relay 客户端    │
 │ astroman-engine       预检、引擎、池运行期、HTTP 客户端、采样回调    │
-│ astroman-proto        协议 v3、EnvBundle、目标白名单、编号、加入串    │
+│ astroman-proto        主从协议、共享模型、EnvBundle 结构、编号与工具  │
 └──────────────────────────────────┬──────────────────────────────────┘
                                    │
 ┌──────────────────────────── 可选服务端 ─────────────────────────────┐
@@ -82,9 +83,9 @@ members = [
 
 | crate | 职责 | 从现有代码迁移/抽取 |
 | --- | --- | --- |
-| `astroman-proto` | 共享数据模型、集群协议结构、EnvBundle 加解密、目标白名单、节点身份与编号算法、加入串解析、工具函数、SQLite 结构与密钥存储 | `models.rs`、`util.rs`、`services/cluster/protocol.rs`、`db/`、`secret.rs`、`logging.rs`、`services/pool.rs` |
+| `astroman-proto` | 共享数据模型、集群协议结构、节点身份与编号算法、加入串解析、工具函数、SQLite 结构与密钥存储 | `models.rs`、`util.rs`、`services/cluster/protocol.rs`、`db/`、`secret.rs`、`logging.rs`、`services/pool.rs` |
 | `astroman-engine` | `PreparedStress`、`EngineOptions`、`EngineOutcome`、`run_engine`、预检、池运行期、HTTP 客户端构建、并发预算与任务注册表、配置结构 | `commands/stress.rs` 引擎段、`commands/http.rs` / `cookie.rs` / `capacity.rs` 中运行时函数、`state.rs` 中配置与预算结构 |
-| `astroman-cluster` | `ClusterSlave`、`ClusterMaster`、`ClusterState` / `ClusterApp` 宿主 trait、在线发现与邀请、relay 控制面与 agent 传输、TLS 指纹校验、报告合并与审计 | `services/cluster/` 全部（desktop 通过 `pub use` 兼容导出） |
+| `astroman-cluster` | `ClusterSlave`、`ClusterMaster`、`ClusterState` / `ClusterApp` 宿主 trait、在线发现与邀请、relay 控制面与 agent 传输、TLS 指纹校验、EnvBundle 加解密、目标白名单、报告合并与审计 | `services/cluster/` 全部（desktop 通过 `pub use` 兼容导出） |
 | `astroman-agent` | 通用包二进制入口、CLI、配置与令牌存储、轻量无头状态（实现 `EngineHost` / `ClusterState` / `ClusterApp`）、局域网与 relay 编排、管理命令 | 新增（原 `src-tauri/src/agent/`） |
 | `src-tauri`（桌面端） | 保留 `AppState`、SQLite、Tauri 命令、主控 server、UI；实现桌面宿主适配；对旧模块路径做 `pub use` 兼容导出 | 现有代码保留外壳，内部委托核心 crate |
 
@@ -121,7 +122,7 @@ pub enum TransportMode {
 }
 ```
 
-- 所有模式最终都构造 `ClusterSlaveConnectPayload` 并进入同一个 `ClusterSlave` 会话，协议 v3 消息不变。
+- 所有模式最终都构造 `ClusterSlaveConnectPayload` 并进入同一个 `ClusterSlave` 会话，主从协议消息不变。
 - 主控侧不区分施压端是通用包还是桌面端；报告中的 `transport` 字段区分 `lan` / `relay`，节点 `runtime` 区分 `desktop` / `headless`。
 
 ### 3.2 DirectTransport（默认，不需要 relay）
@@ -478,11 +479,13 @@ pub trait AgentHost: Send + Sync + 'static {
 
 ## 8. 协议与 relay/主控扩展
 
-### 8.1 集群协议 v3（仅新增可选字段，不升版本）
+### 8.1 集群协议扩展（设计期 v3：仅新增可选字段，不升版本）
 
 - `HelloPayload`、`HelloAckPayload`、`NodeFacts`、`PeerBeacon`、`DiscoveredPeer`、relay `AgentDevice` 增加：`hardwareId`、`nodeNo`、`runtime`、`trustLevel`、`interfaces`、`gateway`、`cpuBrand`、`container`、`serviceManager`、`capabilities`、`maxConcurrency`、`autoAccept` 等（均为可选字段，旧端缺省为空/默认值）。
 - 旧桌面端升级后自动上报新字段；新主控对旧节点显示“未上报”，不报错、不阻塞调度。
 - 现有 `HelloPayload` 的 `nodeFacts / poolColumns / poolCrypto / clockRecheck / urlStats` 等能力位保持不变。
+
+> 现状（2026-12）：当前主从协议为 v4，主从必须同版本（旧节点在 Hello 阶段被拒绝）；上面“旧端缺省、继续可调度”为设计期 v3 的语义。通用包与桌面端请同版本部署。
 
 ### 8.2 relay 控制协议（v1 内新增命令）
 
@@ -876,7 +879,7 @@ LaunchDaemon plist 模板（LaunchAgent 仅路径与 `UserName` 不同）：
 
 | 对象 | 兼容策略 |
 | --- | --- |
-| 主从协议 v3 | 只新增可选字段（serde default）；旧桌面端节点/旧主控忽略未知字段，继续可调度 |
+| 主从协议 | 设计期为 v3（新增可选字段、旧节点可继续调度）；当前实现为 v4（池数据分块下发，主从必须同版本，旧从节点会被拒绝）。通用包与桌面端需同版本混用 |
 | 桌面端 `device_id` / 已保存 relay 令牌 | 不替换；新增 `hardwareId` / `nodeNo` 并行，不破坏既有绑定 |
 | Desktop SQLite | 无新表/新列要求；`NodeFacts` 新增字段落在 `cluster_workers.facts_json` |
 | relay store | 幂等 `ALTER TABLE` 增加可选列与 `job_codes` 表；旧数据按默认值 `desktop` / `owned` 处理；`relay/CONTRACT.md` 同步 |
@@ -1032,4 +1035,3 @@ LaunchDaemon plist 模板（LaunchAgent 仅路径与 `UserName` 不同）：
 - `manifest.json` 字段：`schema`、`latest`、`minSupported`、`platforms{<platform>:{file,sha256,size}}`、`docker{image,digest}`。
 - 每个平台产物随附 `.sha256`；发布流水线校验包内包含 `astroman-agent` 可执行文件与版本号一致。
 - 离线包目录结构与静态站一致，支持 `install.sh --offline <本地包>` 安装。
-

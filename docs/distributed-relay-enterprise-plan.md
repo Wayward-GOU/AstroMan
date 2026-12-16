@@ -1,13 +1,15 @@
 # AstroMan 分布式压测公网调度：企业级设计与实施方案
 
 > 文档版本：v2.0（合并定稿）
-> 状态：设计定稿，待实施
+> 状态：已实施（v2.0.0 起；当前实现与设计差异见下方进度说明）
 > 适用对象：架构、后端（Rust）、前端（Vue）、测试、运维
 > 适用范围：`src-tauri/src/services/cluster/*`、`src-tauri/src/commands/cluster.rs`、`src/views/Cluster.vue`、新增 `relay/`
 > 关联文档：[cluster-wan-plan.md](./cluster-wan-plan.md)（讨论稿）、[roadmap.md](./roadmap.md)
 > 一句话：以"自带 relay + 组织邀请制 + 逐台同意"把现有局域网分布式压测扩展为公网可调度，调度权与数据主权始终在主控。
 
 > 实施进度（2026-12-11）：P2 relay 服务端已完成（139 个 Python 测试通过）；P3 Rust 控制客户端与"公网设备池"UI 已完成；P4 邀请/同意/8443 隧道拼接/复用现有集群任务已完成；P4.3 看板可信度、P4.4 治理与 P5 工程护栏已完成：报告写入 `transport / relayId / clockQuality`、节点调度时间线、一键诊断、目标白名单（默认拒绝）、主控仅调度模式、主控侧调度审计、信任 relay 指纹固定、任务 journal、协议测试向量、relay 主机自监控、公网断线 15 秒宽限、引擎级采样补发（relay 自动续签票据 → 主控自动重拨 → `resumeToken` 重连 → 本地缓冲补发 + elapsed 去重）。完整联网流程见 [relay-online-operation-guide.md](./relay-online-operation-guide.md)；部署见 [relay-deployment.md](./relay-deployment.md)；验收审计见 [relay-enterprise-audit-plan.md](./relay-enterprise-audit-plan.md)。**设计文档功能项已全部实现**，剩余为 Linux 实机验收与法务合规事项。
+>
+> 当前实现差异（2026-12）：主从协议已升级到 **v4**（prepare 阶段池数据按 256 KB 分块下发，单节点切片上限 16 MB，主从必须同版本）；单任务节点上限为 **64**（`limits.maxNodesPerJob`，默认 64）；Linux 无头主控仍不在范围内，主控为桌面端；通用压测包见 [agent-deployment.md](./agent-deployment.md)。
 
 ---
 
@@ -294,7 +296,7 @@ sequenceDiagram
 服务端回 `welcome`：
 
 ```json
-{"type":"welcome","v":1,"relayId":"relay-xxxx","serverTime":1760000000000,"limits":{"maxNodesPerJob":16}}
+{"type":"welcome","v":1,"relayId":"relay-xxxx","serverTime":1760000000000,"limits":{"maxNodesPerJob":64}}
 ```
 
 请求/响应以 `reqId` 关联：
@@ -353,7 +355,7 @@ ticket: <tunnel_ticket>
 | `HelloAckPayload` | `resume_token` | 任务级重连令牌 |
 | `SamplePayload` | `seq` | 可选序号，缺省用 `elapsed_sec` 去重 |
 
-- `PROTOCOL_VERSION` 暂保持 3；语义变更时提升并拒绝旧节点。
+- 当前 `PROTOCOL_VERSION = 4`（v2.0.2 起；池数据分块下发）；语义变更时提升并拒绝旧节点，主从必须同版本。
 - 公网直连要求 `caps.tls`；relay 模式由 relay 侧 TLS 保证。
 
 ### 3.5 断线重连与补发
@@ -437,7 +439,7 @@ JSON 配置（Python 3.9+ 通用）：
   "dataDir": "/app/astroman/data",
   "limits": {
     "maxOnlineAgentsPerOrg": 200,
-    "maxNodesPerJob": 16,
+    "maxNodesPerJob": 64,
     "maxConcurrentJobsPerOrg": 20,
     "invitesPerMinutePerOrg": 60,
     "jobsPerDayPerOrg": 200,
@@ -508,7 +510,7 @@ idle → invited → pending_user → accepted → tunnel → running → done/a
 | --- | --- | --- |
 | 组织在线设备 | 200 | `E_LIMIT` |
 | 组织并发任务 | 20 | 拒绝 |
-| 单任务节点 | 16 | 拒绝 |
+| 单任务节点 | 64 | 拒绝 |
 | 邀请频率 | 60/分钟/org | 拒绝并告警 |
 | 设备被邀请 | 10/小时 | 拒绝并冷却 |
 | 组织每日任务 | 200/天 | 拒绝 |
@@ -961,7 +963,7 @@ astroman://relay?url=relay.example.com:443&org=<org_id>&ticket=<enrollment_ticke
 | R7 | 协议双实现漂移 | 中 | 中 | Python/Rust 字段不一致 | 协议冻结、共享测试向量、联调 |
 | R8 | Python 性能上限 | 低 | 低 | CPU/延迟上升 | 限流、按协议换 Rust |
 | R9 | 域名备案/合规 | 中 | 中 | 云厂商提示 | 部署前确认；自签证书不豁免域名备案；可选境外节点或非 Web 端口 |
-| R10 | 16 节点上限 | 中 | 中 | 用户需要更多节点 | 评估主控与合并扩容，另立项目 |
+| R10 | 节点上限 | 中 | 中 | 用户需要更多节点 | 已从 16 提升到 64（协议 v4）；更大规模需评估主控与合并扩容 |
 
 ### 10.2 已定决策
 

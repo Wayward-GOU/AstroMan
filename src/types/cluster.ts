@@ -43,6 +43,8 @@ export interface NodeCapacity {
   cores: number
   memGb: number
   machineLimit: number
+  /** 预算受限项：cpu / mem / fd / probe / manual / config；空表示未上报 */
+  limitedBy?: string
 }
 
 /** 节点身份与配置：加入时上报一次，供节点详情、历史与报告追溯 */
@@ -63,6 +65,8 @@ export interface NodeFacts {
   machineId: string
   fdLimit?: number | null
   budget: number
+  /** 预算受限项：cpu / mem / fd / probe / manual / config */
+  limitedBy?: string
   /** 硬件指纹（跨重装稳定，用于编号与同机去重） */
   hardwareId?: string
   /** 节点编号：AST-XXXXXX */

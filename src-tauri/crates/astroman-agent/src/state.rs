@@ -48,7 +48,23 @@ impl AgentState {
         let secrets = astroman_proto::secret::SecretStore::bootstrap(&data_dir, &pool)?;
         astroman_proto::secret::install(secrets);
         let settings_file = config_dir.join("settings.json");
-        let settings = read_settings(&settings_file);
+        let mut settings = read_settings(&settings_file);
+        // 通用包无设置页：允许用环境变量覆盖并发预算模式，便于无头节点按机器能力手动放宽
+        if let Ok(mode) = std::env::var("ASTROMAN_STRESS_BUDGET_MODE") {
+            match mode.trim().to_ascii_lowercase().as_str() {
+                "manual" => settings.stress_budget_mode = "manual".to_string(),
+                "auto" => settings.stress_budget_mode = "auto".to_string(),
+                other => log::warn!("忽略未知的 ASTROMAN_STRESS_BUDGET_MODE：{other}"),
+            }
+        }
+        if let Ok(raw) = std::env::var("ASTROMAN_STRESS_MAX_CONCURRENT") {
+            match raw.trim().parse::<i64>() {
+                Ok(value) if (1..=100_000).contains(&value) => {
+                    settings.stress_max_concurrent = value;
+                }
+                _ => log::warn!("忽略非法的 ASTROMAN_STRESS_MAX_CONCURRENT：{raw}"),
+            }
+        }
         let loaded = astroman_proto::policy::load(&data_dir);
         if let Err(error) = astroman_cluster::server::recover_stale_jobs(&pool) {
             log::warn!("清理上次遗留的集群任务失败：{error}");
@@ -96,6 +112,7 @@ impl astroman_engine::host::EngineHost for AgentState {
         connect_timeout_ms: u64,
         follow_redirects: bool,
         pool_max_idle: Option<usize>,
+        protocol: &str,
     ) -> Result<reqwest::Client, String> {
         build_client_full(
             &self.settings.read(),
@@ -104,7 +121,7 @@ impl astroman_engine::host::EngineHost for AgentState {
             follow_redirects,
             pool_max_idle,
             None,
-            false,
+            protocol,
         )
     }
 

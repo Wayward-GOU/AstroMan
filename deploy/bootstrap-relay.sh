@@ -6,11 +6,11 @@
 #
 # 用法：
 #   curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bootstrap-relay.sh \
-#     | sudo bash -s -- --domain relay.example.com --ref develop-master-v2.0.1
+#     | sudo bash -s -- --domain relay.example.com --ref develop-master-v2.0.2
 #
 # 参数：
 #   --repo OWNER/NAME   仓库（默认 Wayward-GOU/AstroMan）
-#   --ref REF           分支或标签（默认 main；当前 relay 在 develop-master-v2.0.1）
+#   --ref REF           分支或标签（默认 main；当前 relay 在 develop-master-v2.0.2）
 #   --archive URL       直接指定 tar.gz 地址，跳过 GitHub 下载
 #   --sha256 HEX        校验下载包 SHA-256（推荐生产使用）
 #   其余参数原样传给 deploy/install-relay.sh：
@@ -58,7 +58,7 @@ AstroMan relay 全新服务器引导安装
   curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --domain relay.example.com --open-firewall
 
   # 固定版本并校验安装包
-  curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --ref v2.0.1 --sha256 <HEX>
+  curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --ref v2.0.2 --sha256 <HEX>
 EOF
 }
 

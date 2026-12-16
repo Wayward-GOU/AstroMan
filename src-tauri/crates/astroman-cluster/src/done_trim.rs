@@ -50,7 +50,9 @@ fn cap_fields(payload: &mut DonePayload) {
     }
     if payload.error_types.len() > MAX_DONE_ERROR_TYPES {
         // 保留出现次数最多的错误类型，避免尾部噪声挤掉主要错误
-        payload.error_types.sort_by_key(|item| std::cmp::Reverse(item.1));
+        payload
+            .error_types
+            .sort_by_key(|item| std::cmp::Reverse(item.1));
         payload.error_types.truncate(MAX_DONE_ERROR_TYPES);
     }
     if payload.latency_buckets.len() > MAX_DONE_BUCKETS {

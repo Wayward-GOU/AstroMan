@@ -161,10 +161,14 @@ note_file_links(note_id, file_id, created_at)   -- 联合主键 + ON DELETE CASC
 
 请求明细入库前会截断文本：错误信息 500 字、请求体 1000 字、响应体 2000 字符。
 
-## 压测引擎要点（`commands/stress.rs`）
+## 压测引擎要点（`crates/astroman-engine` + `commands/stress.rs`）
 
 - 任务注册表：`AppState.stress_jobs` 支持多任务并行，停止按 `jobId`；不要退回单一全局 `stress_running`
 - 并发预算：`ConcurrencyBudget` / `try_reserve` 统一约束单任务与跨任务并发，设置页可切自动 / 手动（上限 100000）
+- `fd_limit()` 读取 `RLIMIT_NOFILE` 软上限并按 75% 折并发；桌面端 / CLI / 通用包启动都必须先 `raise_fd_limit()`（agent systemd 单元写入 `LimitNOFILE=100000`），否则服务默认 1024 会把预算压到 768
+- 发送快路径：无 `{{...}}` 模板且无池绑定的请求在 prepare 时预构建 `PreparedRequest.static_request`，`send_once` 用 `try_clone()+execute()`；有模板/池走逐请求渲染。状态码计数是 `STATUS_CODE_SLOTS=1000` 的 AtomicU64 槽位、URL 聚合用 `Arc<UrlAgg>` 原子计数 + 线程本地缓存（命中不加锁），不要回退成逐请求共享 Mutex
+- 协议偏好：`StressConfig.protocol` 为 auto / http1 / http2；`build_client_full` 最后一个参数接收协议串，`auto` 由 ALPN 协商、`http2` 用 `http2_prior_knowledge`；HTTP/2 语义下自动剔除 connection-specific 头（与手工请求同一组列表），分布式则随 Prepare 下发给每个节点，预检也用同一协议
+- 自动饱和（单机）：前端在阶梯模式按 2 倍递增生成阶段，`StressConfig.auto_saturation` 开启拐点停止；引擎在阶段结束补采样后按 `stage_accums` 算 QPS，`SaturationTracker` 连续两档增幅 <5% 或单档错误率 >5% 时停止，报告写明原因；分布式 `shared_config` 明确拒绝
 - 停止信号：按任务的取消标志，任务内定期检查；窗口关闭不中断任务
 - 并发模型：`tokio::task::JoinSet` + `mpsc` 汇总指标，指标用 `AtomicU64` 累加
 - 进度推送：`app.emit("stress:progress", &progress)`，结构体 `StressProgress` 需实现 `Clone + Serialize`
@@ -190,25 +194,31 @@ note_file_links(note_id, file_id, created_at)   -- 联合主键 + ON DELETE CASC
 - 敏感池：查询、预览、AI 工具结果一律脱敏，明文只走 `pool_item_reveal`
 - 改完跑 `cargo test --lib pool` 与 `cargo test --lib commands::stress::tests::`（列迁移、导入、预览、Excel 往返、轮换均匀性 `per_request_binding_rotates_evenly_over_requests` / `unauthorized_shift_keeps_per_request_rotation` / `random_mode_spreads_over_items` 都有用例）
 
-## 分布式压测（`services/cluster/` + `commands/cluster.rs`）
+## 分布式压测（`crates/astroman-cluster` + `crates/astroman-agent` + `commands/cluster.rs`）
 
-- 协议 `PROTOCOL_VERSION = 2`；主节点在 `server/`（`mod.rs` 会话与协议、`persist.rs` 落库、`pairing.rs` 配对、`tests.rs`），从节点 `client.rs`，载荷 `protocol.rs`，改动要这几处同步并更新 `src/types/cluster.ts`
+- 协议 `PROTOCOL_VERSION = 4`（prepare 池数据分块下发；主从必须同版本）；主节点在 `crates/astroman-cluster/src/server/`（`mod.rs` 会话与协议、`persist.rs` 落库、`pairing.rs` 配对、`tests.rs`），从节点 `client.rs`，在场发现 `presence.rs`，relay 在 `relay/`，载荷与常量在 `crates/astroman-proto/src/protocol.rs`，通用包在 `crates/astroman-agent`；改动要这几处同步并更新 `src/types/cluster.ts`
+- 节点上限：`MAX_NODES = 64`；relay 侧 `limits.maxNodesPerJob` 默认 64 可配
+- 节点能力上报：`NodeCapacity.machineLimit` 由 `client::advertised_node_capacity` 叠加节点 `maxConcurrency` 封顶，`limitedBy` 取值 cpu/mem/fd/probe/manual/config，`NodeFacts` 同名字段同步；agent `RuntimeStatus.budget` 记录预算来源，不要在别处裸报 `budget().machine_limit`
+- 配对期总并发：`cluster_master_set_total` 调用 `ClusterMaster::set_total_concurrent`，只允许 status=pairing；`MasterSession.total_concurrent` 是 `AtomicU32`，更新时同步 `cluster_jobs.total_concurrent`，前端按「每节点并发 × 参与节点数」换算
+- 通用包预算覆盖：`--budget-mode` / `--budget-max` 写入进程环境，`AgentState::headless` 读取 `ASTROMAN_STRESS_BUDGET_MODE` / `ASTROMAN_STRESS_MAX_CONCURRENT` 覆盖 `settings.json`；`install.sh` / `install-mac.sh` / `install.ps1` 接受同组预算参数并写入 systemd / launchd / 机器环境；`--max-concurrency` 只是对外硬上限，不会抬高本机预算
+- 从节点遥测：`HostSampler` 的整机 CPU / 内存 / 网卡每 2 秒刷新一次，其余秒复用缓存；不要逐秒重复 sysinfo / 网卡遍历
 - 环境变量：`EnvBundle` 用 X25519 + HKDF-SHA256 + AES-256-GCM；只下发 `requiredVars` 引用的变量 / secret，接口 Cookie 按接口整理后同包下发；从节点先读本机同名环境再 `merge_bundle_vars`，`master_wins` 主节点覆盖、`local_wins` 本机优先；本机没有同名环境时不再失败
 - `{{os:NAME}}` 隔离：注入 OS 变量时双键写入——专用键 `__os__:NAME`（`util::os_var_key`）供 `{{os:NAME}}` 取值，裸名 `NAME` 继续供 `{{NAME}}` 按原优先级取值；`resolve_expr` 的 `os:` 分支**只读专用键且不回退裸名**，否则池里同名变量会污染系统值语义。改动点是主机 `prepare_stress_with_relay` 与从机 `prepare_local` 两处，打包 `EnvBundle` 的那处不用动
 - `requiredVars` 误报：`server/mod.rs::create_with` 生成后必须用 `pool_injected_names(bindings, columns_of)` 扣除池会注入的名字（`util` 里同一份算法），从机 `prepare_local` 再用 `payload.pool_slices.columns` 兜底；否则从机会把池列名当环境变量报「缺少变量」
-- 池切片：prepare 时主节点 `load_pool_sources` 只读一次池，再用 `pool_slices_for` 按全局 VU 切片（`PoolSliceRequest` 聚合 VU 参数），从节点只用 `config.pool_slices`；`per_vu` 条目不足时只下发本节点窗口（长度 = min(并发, 条目数)，按 `vu_start % len` 对齐），`per_request` / `random` 按节点分片；单节点序列化上限 `MAX_POOL_SLICE_BYTES = 64 MB`
+- 池切片：prepare 时主节点 `load_pool_sources` 只读一次池，再用 `pool_slices_for` 按全局 VU 切片（`PoolSliceRequest` 聚合 VU 参数），从节点只用 `config.pool_slices`；`per_vu` 条目不足时只下发本节点窗口（长度 = min(并发, 条目数)，按 `vu_start % len` 对齐），`per_request` / `random` 按节点分片；单节点序列化上限 `MAX_POOL_SLICE_BYTES = 16 MB`；prepare 只发元信息，密文按 256 KB 分块走 `PrepareChunk`（`PREPARE_CHUNK_BYTES`），`poolCrypto=false` 的旧节点直接失败（不再明文下发）
+- 帧预算与 done 裁剪（v4）：轻量帧（采样 / 心跳 / 时钟 / 回执）上限 `MAX_LIGHT_MESSAGE_BYTES = 512 KB`，单消息上限 `MAX_MESSAGE_BYTES = 8 MB`；`done` 按 7/8 预算裁剪（先错误样例 → URL 统计 → 池统计，`done_trim.rs`，节点发送前与主控落库前共用），字段级硬上限也在该文件
 - 目标预检：从节点 `preflight_target` 用应用 HTTP 客户端（沿用代理 / 客户端证书 / TLS 校验）先 HEAD 再 GET，任意 HTTP 响应即视为可达；`SETUP_TIMEOUT = 30s`，准备阶段不做 6s 心跳判死
 - 下发前校验：`ensure_pool_slice_size` 返回字节数（写入 `NodeState.pool_slice_bytes` 供前端展示），超限报 `E_POOL_SLICE_TOO_LARGE` 并指出最大来源池；`estimate_pool_bytes` 只做 COUNT / LENGTH 估算，不下发条目
 - 版本兼容：`NodeState.pool_columns` 来自 Hello；计划含非空 `column`（含 `*`）时必须让不支持的旧节点失败并列出节点名；`env_bundle` 能力位取决于是否收到公钥
 - Token 刷新：从节点 401 走 `PoolRefreshRequest / PoolRefreshResult`，主节点 `PoolRefreshCore` 按 `(pool, item_id)` 单飞；主节点本地引擎复用同一核心
 - 从节点资源采集：`SamplePayload.host` 带 `cpu / host_cpu_percent / mem_mb / host_mem_percent / threads / net_rx_kbps / net_tx_kbps / load1`。**引擎 CPU（`cpu`）与整机 CPU（`host_cpu_percent`）是两个字段**，别混用；从机 `HostSampler` / `HostPeaks` 逐指标取峰写入 `cluster_slave_history`
 - 采样与落库：`SAMPLE_RETAIN = 300` 裁剪内存 samples，`persist_node_throttled` 每 5 秒落库一次；从机发送走有界 `mpsc::channel(1024)`，队列余量 ≤16 时丢采样并累加 `droppedSamples`（丢采样要能在报告里看到，不要静默）
-- 在场发现与邀请（`services/cluster/presence.rs`，v1.1.6，UDP/TCP 17803）：广播 3 秒一次、TTL 10 秒；邀请令牌 32 字节一次性、绑定 `job_id`、120 秒过期；每 IP 5 分钟 3 次、同设备同时只保留 1 条待处理；`joinMode=invite` 携带 `HelloPayload.inviteToken`，主节点 `register_invite` **先登记再消费令牌**（登记失败时令牌仍可重试）；回连地址取 TCP 真实来源 IP，不信任报文 host。Windows 的 UDP `ConnectionReset`（ICMP port unreachable）与 `accept` 的 `ConnectionAborted` 必须当瞬时错误跳过，否则监听线程会永久退出
+- 在场发现与邀请（`crates/astroman-cluster/src/presence.rs`，v1.1.6，UDP/TCP 17803）：广播 3 秒一次、TTL 10 秒；邀请令牌 32 字节一次性、绑定 `job_id`、120 秒过期；每 IP 5 分钟 3 次、同设备同时只保留 1 条待处理；`joinMode=invite` 携带 `HelloPayload.inviteToken`，主节点 `register_invite` **先登记再消费令牌**（登记失败时令牌仍可重试）；回连地址取 TCP 真实来源 IP，不信任报文 host。Windows 的 UDP `ConnectionReset`（ICMP port unreachable）与 `accept` 的 `ConnectionAborted` 必须当瞬时错误跳过，否则监听线程会永久退出
 - 指标口径（v1.1.6 起）：`responses` 是 TTFB / 响应体的分母，只有 `status > 0` 才累加；APDEX 分子只累计成功请求；`report_samples` 改为区间增量且新增 `response_count` 列；集群 `SamplePayload` 带 `responseCount / sumBodyMs / bodyBuckets`，`DonePayload.metricsVersion = 2` 表示精确口径，旧节点或失联节点回退直方图估算。改动这些字段要同步 `protocol.rs`、`merge.rs`、`client.rs` 与 `src/types/models.ts`
 - 按接口 QPS（v1.1.7 起）：`Metrics::interface_counters` 按配置 `requests` 下标计数，采样时用 `interface_snapshot()` 取差值产出 `InterfaceSample`（`index / qps / successCount / errorCount / sumRtMs`）；`SamplePayload.interfaces` 随每秒采样上报，`merge.rs` 按 `(elapsed_sec, index)` 相加 QPS 与计数、按请求数加权 `avg_rt`。单接口下标恒为 0；`Metrics::new_with_interfaces(n)` 在 prepare 时按 `requests.len()` 初始化，不要在 worker 里动态扩容
 - 时钟：`clock_drift_ms` 开跑后每 60 秒用 `TimeProbe` / `TimeAck` 复测（序号基数 `RECHECK_SEQ_BASE = 900_000`，阈值 `CLOCK_DRIFT_WARN_MS = 50.0`）；复测分支**只更新 `clock_drift_ms`，不改已校准的 offset**
 - 配对防枚举：`PAIR_FAIL_TOTAL = 10` 次失败后按 IP 5 次 / 10 秒节流（`register_pair_failure`）
-- 历史（`services/cluster/history.rs`，DB_VERSION 21 起）：`cluster_jobs_list` / `cluster_job_detail` / `cluster_jobs_clear` / `cluster_slave_history_list` / `cluster_slave_history_clear`；主节点任务表存计划名、状态、节点数、总并发、平均 QPS、报告号与 `incomplete`（有节点失联或采样缺失）；从机历史存 `host_cpu_peak` / `net_peak_kbps` 等本机峰值，只在本机可见
+- 历史（`crates/astroman-cluster/src/history.rs`，DB_VERSION 21 起）：`cluster_jobs_list` / `cluster_job_detail` / `cluster_jobs_clear` / `cluster_slave_history_list` / `cluster_slave_history_clear`；主节点任务表存计划名、状态、节点数、总并发、平均 QPS、报告号与 `incomplete`（有节点失联或采样缺失）；从机历史存 `host_cpu_peak` / `net_peak_kbps` 等本机峰值，只在本机可见
 - 节点身份（DB v27）：从节点 `HelloPayload.facts` 上报 `NodeFacts`（`hostName / os / osVersion / arch / appVersion / cores / memGb / ips / machineId / fdLimit / budget`）与能力位 `nodeFacts`；主节点在 `HelloAckPayload` 回 `masterName / masterFacts`，从节点页面展示「我连的是谁」。`cluster_workers` 新增 `device_id / facts_json / transport / relay_id`，快照、历史、报告与诊断包共用同一组字段；旧节点缺省为 `None`，前端显示「未上报」，不做推断。`transport` 在 `set_relay_transport` 时统一改写为 `relay` 并带 `relayId`
 - 新增快照字段后同步 `ClusterNodeInfo` / `ClusterMasterSnapshot` / `ClusterJobDetail` 与前端 digest（航仔 `clusterNodeDigest` / `clusterJobDigest` / `clusterWorkerDigest` / `clusterSlaveHistoryDigest`）
 - 改完跑 `cargo test --lib cluster`（分配、合并、池切片、失联、时钟复测、双机 smoke），并行偶发失败时加 `--test-threads=1`

@@ -5,13 +5,14 @@
 #
 # 运行（局域网在线池，需要 host 网络才能广播发现）：
 #   docker run -d --name astroman-agent --restart unless-stopped --network host \
-#     --stop-timeout 15 \
+#     --stop-timeout 15 --ulimit nofile=100000:100000 \
 #     -e ASTROMAN_LAN=1 -e ASTROMAN_AUTO_ACCEPT=1 -e ASTROMAN_NAME=web-01 \
 #     -v astroman-agent-data:/var/lib/astroman-agent \
 #     astroman-agent:latest
 #
 # 运行（relay 模式，不要求 host 网络）：
 #   docker run -d --name astroman-agent --restart unless-stopped --stop-timeout 15 \
+#     --ulimit nofile=100000:100000 \
 #     -e ASTROMAN_RELAY_STRING='astroman://relay?...' \
 #     -v astroman-agent-data:/var/lib/astroman-agent \
 #     astroman-agent:latest

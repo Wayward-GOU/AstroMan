@@ -210,6 +210,8 @@ impl Drop for Loopback {
 }
 
 fn serve_connection(mut stream: TcpStream, stop: Arc<AtomicBool>) {
+    // accept 出的连接应使用阻塞读 + 超时；避免在继承监听套接字非阻塞标志的平台上忙轮询
+    stream.set_nonblocking(false).ok();
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];

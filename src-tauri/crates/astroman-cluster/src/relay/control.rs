@@ -936,12 +936,10 @@ fn handle_event(inner: &Arc<Mutex<Inner>>, value: &Value) {
                     if let Some(info) = closed {
                         if let Some(app) = app.as_ref() {
                             if let Some(app_state) = app.try_state() {
-                                let _ = app_state.master().set_auto_accept(
-                                    info.local_job_id,
-                                    info.previous_auto_accept,
-                                );
-                                let _ =
-                                    app_state.master().clear_relay_invited(info.local_job_id);
+                                let _ = app_state
+                                    .master()
+                                    .set_auto_accept(info.local_job_id, info.previous_auto_accept);
+                                let _ = app_state.master().clear_relay_invited(info.local_job_id);
                                 let _ = app_state.master().detach_relay(info.local_job_id);
                             }
                         }

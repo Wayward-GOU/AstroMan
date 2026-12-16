@@ -1,6 +1,6 @@
 # AstroMan 公网分布式压测联网操作说明书
 
-> 版本：v2.0.1
+> 版本：v2.0.2
 > 日期：2026-12-11
 > 适用对象：压测负责人、施压机提供方、运维与安全管理员
 > 关联文档：[relay-operations-manual.md](./relay-operations-manual.md)（部署脚本与完整运维手册）、[relay-deployment.md](./relay-deployment.md)（服务端部署与运维）、[relay-security.md](./relay-security.md)（安全基线与检查表）、[relay-protocol.md](./relay-protocol.md)（协议）、[distributed-relay-enterprise-plan.md](./distributed-relay-enterprise-plan.md)（设计）
@@ -74,7 +74,7 @@
 需要轮换时用 `relay-ctl org-key --rotate`（会生成新组织，旧组织数据保留但主控需重新连接）。
 
 ```bash
-# 查看面板地址、令牌、证书指纹、组织密钥与组织 ID
+# 查看面板地址、证书指纹、组织 ID 与掩码后的令牌 / 组织密钥（完整值用 handoff）
 sudo bash deploy/relay-ctl.sh info
 # 再签发 3 张 24 小时加入串
 sudo bash deploy/relay-ctl.sh join --count 3
@@ -127,7 +127,7 @@ sudo bash deploy/install.sh --domain relay.example.com
 
 ```bash
 sudo bash deploy/relay-ctl.sh handoff        # 地址/组织密钥/指纹/面板令牌/加入串
-sudo bash deploy/relay-ctl.sh info           # 只看面板令牌/指纹/组织密钥
+sudo bash deploy/relay-ctl.sh info           # 只看面板令牌 / 指纹 / 组织密钥（默认掩码，完整值用 handoff）
 sudo bash deploy/relay-ctl.sh join --count 3 # 只补签发加入串
 sudo bash deploy/relay-ctl.sh panel          # 面板怎么访问
 ```
@@ -177,10 +177,10 @@ sudo bash deploy/relay-ctl.sh status
 sudo systemctl status astroman-relay --no-pager
 curl -ksS "https://127.0.0.1:${ADMIN_PORT}/healthz"   # 面板改公网监听时走 HTTPS；回环默认 HTTP
 python3 -m relay --check --config /app/astroman/relay.json
-sudo bash deploy/relay-ctl.sh info          # 面板地址/令牌/指纹/组织密钥
+sudo bash deploy/relay-ctl.sh info          # 面板地址 / 指纹 / 组织 ID（令牌与组织密钥默认掩码）
 ```
 
-安装脚本结束时已经打印过同一份上手信息；漏记时随时用 `relay-ctl info` 找回。
+安装脚本结束时已经打印过同一份上手信息；漏记时用 `relay-ctl handoff` 重新输出完整交付块（`info` 默认掩码）。
 
 ### 3.5 运维面板
 
@@ -188,10 +188,10 @@ sudo bash deploy/relay-ctl.sh info          # 面板地址/令牌/指纹/组织�
 
 ```bash
 ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com
-# 浏览器打开 http://127.0.0.1:9443/，粘贴 relay-ctl info 里的令牌
+# 浏览器打开 http://127.0.0.1:9443/，粘贴 relay-ctl handoff 输出的令牌（info 默认掩码）
 ```
 
-安装时加 `--panel-public` 会监听 `0.0.0.0:9443` 并启用 HTTPS（自签证书），只建议在管理网使用。登录用 `relay-ctl info` 里的 `adminToken`；如需二次因子，先执行 `sudo bash deploy/relay-ctl.sh 2fa` 生成密钥，写入 `relay.json` 的 `adminTotpSecret` 并重启，之后登录还要输入认证器 App 的 6 位动态码。登录后浏览器保存默认 12 小时的会话令牌（默认 30 分钟无请求自动失效，可用 `adminSessionIdleMinutes` 调整，0 关闭），到期、空闲过久或 relay 重启需重新登录。面板可看：
+安装时加 `--panel-public` 会监听 `0.0.0.0:9443` 并启用 HTTPS（自签证书），只建议在管理网使用。登录用 `relay-ctl handoff` 输出的 `adminToken`（`info` 默认掩码）；如需二次因子，先执行 `sudo bash deploy/relay-ctl.sh 2fa` 生成密钥，写入 `relay.json` 的 `adminTotpSecret` 并重启，之后登录还要输入认证器 App 的 6 位动态码。登录后浏览器保存默认 12 小时的会话令牌（默认 30 分钟无请求自动失效，可用 `adminSessionIdleMinutes` 调整，0 关闭），到期、空闲过久或 relay 重启需重新登录。面板可看：
 
 - **概览**：在线设备 / 隧道 15 分钟趋势、配额、错误计数，以及 relay 主机 CPU / 内存 / 网卡 / 数据目录磁盘；
 - **主机告警条**：CPU、内存 ≥ 90% 或磁盘 ≥ 85% 时首屏直接提示（磁盘 ≥ 95% 标红）；
@@ -214,7 +214,7 @@ ssh -N -L 9443:127.0.0.1:9443 <user>@relay.example.com
 | 字段 | 示例 | 说明 |
 | --- | --- | --- |
 | 中转地址 | `relay.example.com:443` | 只填 host:port，不要带路径 |
-| 组织密钥 | `relay-ctl info` 输出的 64 位 hex | 首次连接后加密保存，之后可留空 |
+| 组织密钥 | 安装输出 / `relay-ctl handoff` 给出的 64 位 hex | 首次连接后加密保存，之后可留空 |
 | 证书指纹 | `AB:CD:...` | 自签证书必填，与 §3.2 完全一致 |
 | 隧道端口 | `8443` | 与 `listen.tunnel` 一致 |
 | 使用 TLS | 开启 | 公网必须开启 |
@@ -470,7 +470,7 @@ astroman://relay?url=relay.example.com%3A443&org=<orgId>&ticket=<ticket>&tunnel=
 3. 升级：用新离线包执行 `sudo relay-ctl upgrade`（保留配置、证书与数据），或替换 `relay/` 目录后 `sudo systemctl restart astroman-relay`；
 4. 升级后自检：`sudo relay-ctl check`、`sudo relay-ctl status`（按 `relay.json` 实际端口做监听与健康检查），再用一台施压机做一次接入冒烟；
 5. 回滚：停服后用 `sudo relay-ctl restore <备份包> --yes` 还原数据，再换回旧版 `relay/` 代码并启动，确认证书指纹、组织密钥与面板令牌未变；
-6. relay 数据目录的升级由启动迁移自动完成，不要手工改表；桌面端与 relay 按发布说明配套升级，主从协议为 v3。
+6. relay 数据目录的升级由启动迁移自动完成，不要手工改表；桌面端与 relay 按发布说明配套升级，主从协议为 v4（主从必须同版本）。
 
 ---
 
@@ -509,7 +509,7 @@ python3 -m relay --check --config /app/astroman/relay.json
 ss -lntp | grep -E ':(443|8443|9443)\b'
 ```
 
-面板（默认 SSH 隧道访问，令牌用 `relay-ctl info` 查看）：
+面板（默认 SSH 隧道访问，令牌用 `relay-ctl handoff` 获取；`info` 默认掩码）：
 
 ```bash
 ssh -N -L 9443:127.0.0.1:9443 ops@relay.example.com
@@ -578,7 +578,7 @@ curl -ksS https://127.0.0.1:9443/healthz
 一次完整演练后逐项确认：
 
 - [ ] relay 服务启动，443/8443 监听，9443 仅管理网（或 SSH 隧道）；
-- [ ] `relay-ctl info` 能取到面板令牌、指纹与组织密钥；
+- [ ] `relay-ctl info` 能取到指纹与组织 ID（面板令牌 / 组织密钥默认掩码，完整值用 `relay-ctl handoff`）；
 - [ ] 主控连接成功，relayId/orgId 正确；
 - [ ] 生成票据并复制加入串；
 - [ ] 施压机接入成功，设备池 2 秒内出现；

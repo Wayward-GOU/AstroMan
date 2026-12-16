@@ -294,3 +294,21 @@ fn cli_overrides_are_persisted_into_agent_config() {
     assert_eq!(config.device.max_concurrency, 256);
     assert_eq!(config.device.trust_level, "borrowed");
 }
+
+#[test]
+fn budget_flags_parse_and_normalize() {
+    let args = vec![
+        "--budget-mode".to_string(),
+        "MANUAL".to_string(),
+        "--budget-max".to_string(),
+        "8000".to_string(),
+    ];
+    let options = super::parse_options(&args).expect("预算参数应可解析");
+    assert_eq!(options.budget_mode.as_deref(), Some("manual"));
+    assert_eq!(options.budget_max_concurrent, Some(8_000));
+
+    let invalid = vec!["--budget-mode".to_string(), "fast".to_string()];
+    assert!(super::parse_options(&invalid).is_err());
+    let invalid = vec!["--budget-max".to_string(), "0".to_string()];
+    assert!(super::parse_options(&invalid).is_err());
+}

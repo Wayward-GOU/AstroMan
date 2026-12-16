@@ -310,7 +310,7 @@ ticket: <tunnel_ticket>\r\n
 
 ### 10.3 隧道内协议
 
-隧道内是 master ⇄ agent 的既有 `ClusterMessage`（WebSocket + JSON，`PROTOCOL_VERSION` 暂为 3），relay 不关心其内容。
+隧道内是 master ⇄ agent 的既有 `ClusterMessage`（WebSocket + JSON，当前 `PROTOCOL_VERSION = 4`），relay 不关心其内容。
 新增可选字段（全部 `serde(default)`）：`caps`、`resume_token`、`last_elapsed_sec`、`seq`。
 
 ## 11. 超时与限额
@@ -353,14 +353,14 @@ relay 的设备状态不覆盖 master 的节点状态；两者在 UI 上分区�
 | master | agent | relay | 结果 |
 | --- | --- | --- | --- |
 | 旧 | 旧 | 不使用 | 局域网功能不变 |
-| 新 | 旧 | 使用 | 旧 agent 无法进公网池，标记能力缺失 |
+| 新 | 旧 | 使用 | 主从协议版本不一致：旧 agent 可登记到设备池，但加入任务时会被拒绝，需升级 |
 | 新 | 新 | 使用 | 全功能 |
 | 新 | 新 | 不使用 | 局域网/直连，行为同旧版 |
 
 协议版本策略：
 
 - 控制协议 `v=1`；语义不兼容变更时提升 `v`，relay 对旧版本回 `E_VERSION` 并断开。
-- 隧道内 `ClusterMessage` 保持 `PROTOCOL_VERSION=3`；新增字段全部可选。
+- 隧道内 `ClusterMessage` 当前为 `PROTOCOL_VERSION=4`（prepare 池数据分块下发），主从必须同版本；同版本内新增字段保持可选。
 - 未知字段忽略、未知消息回 `error`，保证向前兼容的平滑降级。
 
 ## 14. 双端实现要点

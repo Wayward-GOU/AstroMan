@@ -732,6 +732,12 @@ pub struct StressConfig {
     pub cookie_enabled: Option<bool>,
     #[serde(default)]
     pub insecure: bool,
+    /// 压测协议偏好：auto（默认，按 ALPN 协商）/ http1（强制 HTTP/1.1）/ http2（强制 HTTP/2）
+    #[serde(default)]
+    pub protocol: Option<String>,
+    /// 自动饱和：阶梯压测中 QPS 增幅连续两档不足阈值或单档错误率过高时自动停止
+    #[serde(default)]
+    pub auto_saturation: bool,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
     /// 建立连接的超时（毫秒）

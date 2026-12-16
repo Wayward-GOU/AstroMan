@@ -7,7 +7,7 @@ description: AstroMan 离线工具箱（9 分类 / 92 个工具）的开发规�
 
 92 个工具、9 个分类，全部本机计算，不联网（IP 查询是唯一例外，走用户配置的网络）。所有实现必须有纯函数层，页面只负责交互。
 
-## 规模与分类（改数量先改这里，再改 `docs/toolbox.md`）
+## 规模与分类（改数量先改这里，再改 `docs/guides/toolbox.md`）
 
 | 分类 id | 名称 | 数量 |
 |---|---|---|
@@ -39,7 +39,7 @@ grep -o "category: '[a-z]*'" src/tools/registry.ts | sort | uniq -c     # 每个
 | `src/views/Tools.vue` | 搜索、分类导航、收藏 / 最近使用、`?tool=<id>` 深链 |
 | `src/stores/toolPrefs.ts` | 收藏（上限 20）与最近使用（上限 10），键 `astroman.tool.favorites` / `astroman.tool.recent` |
 | `src/tools/__tests__/toolbox.spec.ts` | 40 条单测：JSONPath、diff、Schema、编码往返、脱敏、造数校验位、ULID、UA / HTTP 解析、TOTP 向量、JWT 验签 |
-| `docs/toolbox.md` | 面向用户的清单，按分类逐条列能力 |
+| `docs/guides/toolbox.md` | 面向用户的清单，按分类逐条列能力 |
 
 ## 两种接入方式
 
@@ -74,7 +74,7 @@ grep -o "category: '[a-z]*'" src/tools/registry.ts | sort | uniq -c     # 每个
 3. 选接入方式：能用一个输入框 + 一个按钮搞定就写 `simple`；否则在 `src/components/tools/` 建组件并 `component: () => import(...)`
 4. 在 `toolbox.spec.ts` 补用例：正常路径、边界（空输入 / 超长 / 非法格式）、往返一致性（编码→解码）
 5. 访问工具：分类导航 + 搜索 + `?tool=<id>` 深链
-6. 同步 `docs/toolbox.md` 的分类条目与首行总数；分类数量变了还要改本文顶部表格
+6. 同步 `docs/guides/toolbox.md` 的分类条目与首行总数；分类数量变了还要改本文顶部表格
 7. 验证：
 
 ```bash
@@ -90,4 +90,4 @@ npm run build
 4. **收藏 / 最近使用走后端无关的 localStorage**：`useToolPrefsStore()` 统一维护，别在组件里自己读写
 5. **大输入要留意响应式开销**：超长文本先截断或提示，别把几十 MB 的字符串塞进 `ref` 再反复计算；图片 / 文件类工具走 Tauri dialog 与后端命令
 6. **二维码依赖 `qrcode` + `jsqr`**：生成与识别都在本机，别换成需要联网的 API
-7. **文档与代码同步**：`docs/toolbox.md` 的数量、分类与条目要和 `registry.ts` 一致；`CHANGELOG.md` 记新增工具时写清分类与总数变化（如「75 → 92」）
+7. **文档与代码同步**：`docs/guides/toolbox.md` 的数量、分类与条目要和 `registry.ts` 一致；`CHANGELOG.md` 记新增工具时写清分类与总数变化（如「75 → 92」）

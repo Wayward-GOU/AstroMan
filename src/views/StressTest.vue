@@ -24,6 +24,7 @@ import StressReportList from '@/components/StressReportList.vue'
 import { useProjectStore } from '@/stores/project'
 import { useAiAssistStore } from '@/stores/aiAssist'
 import { useErrorDialogStore } from '@/stores/errorDialog'
+import { readPageState, usePageStateWriter } from '@/composables/usePageState'
 import { stressPlanPrompt } from '@/utils/aiScenarios'
 import { ensurePoolPreview } from '@/utils/poolGate'
 import * as api from '@/api'
@@ -49,6 +50,8 @@ import type {
   StressStage,
   VarSourceItem,
 } from '@/types/models'
+
+defineOptions({ name: 'StressTest' })
 
 const route = useRoute()
 const router = useRouter()
@@ -1009,6 +1012,159 @@ function removeStage(index: number) {
   stages.value.splice(index, 1)
 }
 
+/* ---------- 配置草稿与任务恢复（页面保活 + 跨重启恢复） ---------- */
+interface StressDraft {
+  requestId: number | null
+  targetRequestIds: number[]
+  stressMode: 'single' | 'multi'
+  activePlanId: number | null
+  planName: string
+  activeProjectId: number | null
+  envId: number | null
+  settings: Record<string, unknown>
+  stages: StressStage[]
+}
+
+const STRESS_DRAFT_KEY = 'stress.draft'
+const STRESS_DRAFT_OPTIONS = { scope: 'local' as const, version: 1 }
+const STRESS_DRAFT_DEFAULTS: StressDraft = {
+  requestId: null,
+  targetRequestIds: [],
+  stressMode: 'single',
+  activePlanId: null,
+  planName: '',
+  activeProjectId: null,
+  envId: null,
+  settings: {},
+  stages: [],
+}
+
+function buildStressDraft(): StressDraft {
+  return {
+    requestId: request.value?.id ?? targetRequestIds.value[0] ?? null,
+    targetRequestIds: targetRequestIds.value.slice(),
+    stressMode: stressMode.value,
+    activePlanId: activePlanId.value,
+    planName: planName.value,
+    activeProjectId: activeProjectId.value,
+    envId: envId.value,
+    settings: { ...settings },
+    stages: stages.value.map((item) => ({ ...item })),
+  }
+}
+
+function readStressDraft(): StressDraft {
+  return readPageState(STRESS_DRAFT_KEY, STRESS_DRAFT_DEFAULTS, STRESS_DRAFT_OPTIONS)
+}
+
+function applyDraftSettings(draft: StressDraft) {
+  const source = draft.settings ?? {}
+  const target = settings as unknown as Record<string, unknown>
+  for (const key of Object.keys(target)) {
+    const value = source[key]
+    if (value === undefined) continue
+    const current = target[key]
+    if (key === 'baselineReportId') {
+      target[key] = typeof value === 'number' ? value : null
+      continue
+    }
+    if (Array.isArray(current)) {
+      if (Array.isArray(value)) target[key] = value
+      continue
+    }
+    if (value === null || typeof value !== typeof current) continue
+    target[key] = value
+  }
+  if (Array.isArray(draft.stages) && draft.stages.length) {
+    stages.value = draft.stages
+      .slice(0, 64)
+      .map((item) => ({
+        concurrent: Math.max(1, Math.floor(Number(item.concurrent) || 1)),
+        durationSec: Math.max(1, Math.floor(Number(item.durationSec) || 1)),
+      }))
+  }
+}
+
+async function restoreDraftTarget(draft: StressDraft) {
+  activePlanId.value = typeof draft.activePlanId === 'number' ? draft.activePlanId : null
+  planName.value = draft.planName || ''
+  activeProjectId.value = typeof draft.activeProjectId === 'number' ? draft.activeProjectId : null
+  envId.value = typeof draft.envId === 'number' ? draft.envId : null
+  stressMode.value = draft.stressMode === 'multi' ? 'multi' : 'single'
+  targetRequestIds.value = Array.isArray(draft.targetRequestIds)
+    ? draft.targetRequestIds.filter((id) => Number.isInteger(id) && id > 0).slice(0, 20)
+    : []
+  const mainId = typeof draft.requestId === 'number' ? draft.requestId : 0
+  if (mainId > 0 && !targetRequestIds.value.includes(mainId)) {
+    targetRequestIds.value.unshift(mainId)
+  }
+  if (activeProjectId.value) {
+    try {
+      environments.value = await api.envList(activeProjectId.value)
+      envId.value = pickEnvId(environments.value, envId.value)
+      await loadPlainVars(envId.value)
+    } catch {
+      environments.value = []
+    }
+  }
+  const firstId = mainId || targetRequestIds.value[0] || 0
+  if (firstId > 0) {
+    try {
+      request.value = await api.requestGet(firstId)
+    } catch {
+      request.value = null
+      targetRequestIds.value = []
+      stressMode.value = 'single'
+      return
+    }
+  }
+  if (stressMode.value === 'multi' && targetRequestIds.value.length > 1) {
+    const list = await Promise.all(
+      targetRequestIds.value.map((id) => api.requestGet(id).catch(() => null)),
+    )
+    selectedDetails.value = list.filter((item): item is HttpRequestDetail => item !== null)
+  }
+}
+
+/** 无路由参数进入时：恢复上次配置，并自动绑定本机仍在运行的最新压测任务 */
+async function resumeActiveJob() {
+  try {
+    const jobs = await api.stressJobs()
+    const active = jobs
+      .filter((item) => item.status === 'running')
+      .sort((a, b) => b.startedAt - a.startedAt)[0]
+    if (!active) return
+    jobId.value = active.id
+    await restoreJob(active.id)
+    void router.replace({ query: { ...route.query, jobId: String(active.id) } })
+  } catch {
+    /* 读取任务失败时保持草稿视图 */
+  }
+}
+
+const stressDraftWriter = usePageStateWriter(
+  STRESS_DRAFT_KEY,
+  buildStressDraft,
+  STRESS_DRAFT_OPTIONS,
+  250,
+)
+
+watch(
+  [
+    () => settings,
+    stages,
+    stressMode,
+    targetRequestIds,
+    activePlanId,
+    planName,
+    envId,
+    activeProjectId,
+    () => request.value?.id,
+  ],
+  () => stressDraftWriter.schedule(),
+  { deep: true },
+)
+
 /** 按 2 倍递增生成阶梯并开启自动饱和停止；仅单机支持 */
 function generateSaturationStages() {
   const start = Math.max(
@@ -1088,7 +1244,17 @@ onMounted(async () => {
   }
 
   try {
-    await initFromQuery()
+    const draft = readStressDraft()
+    applyDraftSettings(draft)
+    const hasQueryEntry = Boolean(
+      routeJobId.value || routePlanId.value || routeReportId.value || requestId.value,
+    )
+    if (hasQueryEntry) {
+      await initFromQuery()
+    } else {
+      await restoreDraftTarget(draft)
+      await resumeActiveJob()
+    }
     void loadTemplates()
     void loadBaselineReports()
     void loadCapacity()
@@ -1123,6 +1289,7 @@ async function initFromQuery() {
     return
   }
   if (!requestId.value) return
+  stressMode.value = 'single'
   request.value = await api.requestGet(requestId.value)
   // 请求详情不一定带 projectId，路由参数优先
   const pid = projectId.value || (request.value as { projectId?: number } | null)?.projectId || 0
@@ -1829,17 +1996,50 @@ function backToRequest() {
     </a-tabs>
 
     <a-spin :spinning="loading">
-      <div v-if="!request && !requestId" class="fm-card guide-empty">
-        <div class="empty-icon-wrap"><ThunderboltOutlined /></div>
-        <div class="empty-title">选择一个接口开始压测</div>
-        <div class="empty-desc">
-          点击「新建压测」，先选择项目与接口，再填写并发、时长、限速与 SLA 阈值，
-          确认后立即在本地发起真实压测并自动生成报告。
+      <div v-if="!request && !requestId" class="fm-card guide-welcome">
+        <div class="welcome-top">
+          <div class="empty-icon-wrap"><ThunderboltOutlined /></div>
+          <div class="welcome-copy">
+            <div class="welcome-eyebrow">STRESS TEST · LOCAL ENGINE</div>
+            <div class="empty-title">选择一个接口开始压测</div>
+            <div class="empty-desc">
+              点击「新建压测」，先选择项目与接口，再填写并发、时长、限速与 SLA 阈值，
+              确认后立即在本地发起真实压测并自动生成报告。
+            </div>
+            <div class="welcome-actions">
+              <a-button type="primary" size="large" @click="openConfig">
+                <template #icon><PlusOutlined /></template>
+                新建压测
+              </a-button>
+              <a-button size="large" @click="switchStressTab('plans')">查看压测计划</a-button>
+              <a-button size="large" @click="switchStressTab('reports')">历史报告</a-button>
+            </div>
+          </div>
         </div>
-        <a-button type="primary" size="large" @click="openConfig">
-          <template #icon><PlusOutlined /></template>
-          新建压测
-        </a-button>
+
+        <div class="welcome-features">
+          <div class="welcome-feature">
+            <span class="feature-no">01</span>
+            <div>
+              <strong>真实并发施压</strong>
+              <span>固定并发与阶梯加压，实时 QPS、P95 / P99 与错误分布</span>
+            </div>
+          </div>
+          <div class="welcome-feature">
+            <span class="feature-no">02</span>
+            <div>
+              <strong>参数池 / Token 池</strong>
+              <span>按 VU 固定或逐请求轮换，支持 401 自动换下一条</span>
+            </div>
+          </div>
+          <div class="welcome-feature">
+            <span class="feature-no">03</span>
+            <div>
+              <strong>SLA 与基线门禁</strong>
+              <span>自动判定达标情况，支持基线对比与 HTML / Excel 报告导出</span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div v-else-if="request" class="layout">
@@ -4138,6 +4338,104 @@ function backToRequest() {
   font-size: 11px;
   line-height: 1.9;
   color: var(--fm-muted);
+}
+
+.guide-welcome {
+  padding: 22px 24px;
+  overflow: hidden;
+  background: linear-gradient(135deg, var(--fm-surface), var(--fm-surface-alt));
+}
+
+.welcome-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.welcome-top .empty-icon-wrap {
+  flex: none;
+  margin: 0;
+}
+
+.welcome-copy {
+  min-width: 0;
+}
+
+.welcome-eyebrow {
+  margin: 2px 0 5px;
+  font-family: var(--fm-font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  color: var(--fm-brass-text);
+}
+
+.welcome-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.welcome-features {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--fm-border);
+}
+
+@media (max-width: 900px) {
+  .welcome-features {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.welcome-feature {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 11px;
+  background: color-mix(in srgb, var(--fm-surface) 72%, transparent);
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
+}
+
+.welcome-feature > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.welcome-feature strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fm-text);
+}
+
+.welcome-feature span:not(.feature-no) {
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--fm-muted);
+}
+
+.feature-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-surface-alt);
+  font-family: var(--fm-font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--fm-brass-text);
 }
 
 .guide-empty {

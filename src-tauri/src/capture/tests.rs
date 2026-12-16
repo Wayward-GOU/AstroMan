@@ -249,73 +249,6 @@ fn spawn_sse_upstream() -> (u16, std::thread::JoinHandle<()>) {
     (port, handle)
 }
 
-/// 抓包旁路记账：流式响应里的 usage 要原样落到 `capture/llm-usage.jsonl`，
-/// 同时客户端收到的字节不能被改写。
-#[test]
-fn llm_usage_sniffed_from_streaming_response() {
-    let data_dir = temp_dir();
-    let manager = CaptureManager::new(data_dir.clone());
-    let usage_path = manager.usage_sink().path().to_path_buf();
-    assert_eq!(
-        usage_path,
-        data_dir.join("capture").join(super::llm_usage::USAGE_FILE),
-        "记账文件位置是 Token 看板与抓包共用的契约"
-    );
-    let (upstream_port, upstream) = spawn_sse_upstream();
-
-    let status = manager
-        .start(Some(CaptureConfig {
-            port: 0,
-            bind_addr: "127.0.0.1".into(),
-            ..CaptureConfig::default()
-        }))
-        .expect("start capture");
-
-    let mut client = TcpStream::connect(("127.0.0.1", status.port)).expect("connect proxy");
-    let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
-    let payload = r#"{"model":"deepseek-chat","stream":true,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
-    let request = format!(
-        "POST http://127.0.0.1:{upstream_port}/v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{upstream_port}\r\nContent-Type: application/json\r\nUser-Agent: Claude/1.2.3 (macOS)\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        payload.len(),
-        payload
-    );
-    client
-        .write_all(request.as_bytes())
-        .expect("write proxy request");
-    let mut response = Vec::new();
-    let _ = client.read_to_end(&mut response);
-    let text = String::from_utf8_lossy(&response);
-    assert!(text.contains("message_stop"), "流式响应应完整下发：{text}");
-
-    // 旁路解析在泵任务里完成，轮询等记账文件出现
-    let mut lines: Vec<String> = Vec::new();
-    for _ in 0..100 {
-        if let Ok(content) = std::fs::read_to_string(&usage_path) {
-            lines = content
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .map(str::to_string)
-                .collect();
-            if !lines.is_empty() {
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(lines.len(), 1, "一条消息只记一行：{lines:?}");
-    let value: serde_json::Value = serde_json::from_str(&lines[0]).expect("记账行应为 JSON");
-    assert_eq!(value["model"], "deepseek-chat");
-    assert_eq!(value["input"], 21, "输入不含缓存");
-    assert_eq!(value["cacheRead"], 700);
-    assert_eq!(value["output"], 9);
-    assert_eq!(value["client"], "Claude");
-    assert_eq!(value["status"], 200);
-
-    manager.stop().expect("stop capture");
-    upstream.join().expect("upstream thread");
-    let _ = std::fs::remove_dir_all(&data_dir);
-}
-
 /// ZIP 解压后的文本、元数据与二进制 body 要能直接看懂 / 打开。
 #[test]
 fn zip_export_contains_readable_text_and_binary_bodies() {
@@ -1143,12 +1076,11 @@ fn spawn_connect_proxy() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>
     (port, hits)
 }
 
-/// 有上游代理时：流量必须经上游 CONNECT 出去，同时 usage 记账照旧。
+/// 有上游代理时：流量必须经上游 CONNECT 出去。
 #[test]
-fn upstream_proxy_carries_traffic_and_keeps_accounting() {
+fn upstream_proxy_carries_traffic() {
     let data_dir = temp_dir();
     let manager = CaptureManager::new(data_dir.clone());
-    let usage_path = manager.usage_sink().path().to_path_buf();
     let (target_port, target) = spawn_sse_upstream();
     let (proxy_port, hits) = spawn_connect_proxy();
 
@@ -1180,26 +1112,6 @@ fn upstream_proxy_carries_traffic_and_keeps_accounting() {
         hits.load(std::sync::atomic::Ordering::SeqCst) >= 1,
         "请求必须经上游代理的 CONNECT 隧道，不能由抓包代理自己直连"
     );
-
-    let mut lines: Vec<String> = Vec::new();
-    for _ in 0..100 {
-        if let Ok(content) = std::fs::read_to_string(&usage_path) {
-            lines = content
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .map(str::to_string)
-                .collect();
-            if !lines.is_empty() {
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(lines.len(), 1, "一条消息只记一行：{lines:?}");
-    let value: serde_json::Value = serde_json::from_str(&lines[0]).expect("记账行应为 JSON");
-    assert_eq!(value["input"], 21);
-    assert_eq!(value["cacheRead"], 700);
-    assert_eq!(value["output"], 9);
 
     manager.stop().expect("stop capture");
     target.join().expect("target thread");

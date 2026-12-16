@@ -349,16 +349,6 @@ pub fn run() {
                 }
             });
             app.manage(commands::winstats::WinStatsState::new());
-            // 抓包旁路记账文件由抓包管理器持有，Token 看板只读同一个路径
-            let capture_usage_path = app
-                .state::<state::AppState>()
-                .capture
-                .usage_sink()
-                .path()
-                .to_path_buf();
-            app.manage(commands::token_usage::TokenUsageState::new(
-                capture_usage_path,
-            ));
             setup_tray(app.handle())?;
 
             // 自动捕获：仅当用户显式开启过才在启动时接管（默认关闭，不修改系统代理）。
@@ -697,10 +687,6 @@ pub fn run() {
             commands::tools::tool_hmac,
             commands::tools::ip_lookup,
             commands::winstats::winstats_snapshot,
-            commands::token_usage::token_usage_scan,
-            commands::token_usage::token_usage_roots,
-            commands::token_usage::token_usage_clients,
-            commands::token_usage::token_usage_reveal,
             commands::notes::notes_list,
             commands::notes::notes_get,
             commands::notes::notes_create,

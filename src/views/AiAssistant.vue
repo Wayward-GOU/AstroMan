@@ -1758,6 +1758,7 @@ const CONFIRM_TEXT: Record<string, string> = {
   test_case_create: '将往套件里新增一条测试用例。',
   test_case_update: '将修改该测试用例的断言 / 脚本 / 压测快照。',
   test_case_delete: '将永久删除该测试用例，无法撤销。',
+  test_case_reorder: '将调整测试套件内用例的执行顺序，调整后立即按新顺序执行。',
   test_run_start: '将真实执行整个测试套件，按顺序发送请求或运行脚本。',
   test_run_stop: '将立即停止正在运行的测试套件，已完成的用例结果会保留。',
   test_report_export: '将为该次运行生成并写出测试报告文件。',
@@ -1782,6 +1783,9 @@ function describeWrite(tool: string): string {
 const TEST_FIELD_LABELS: Record<string, string> = {
   name: '名称',
   description: '描述',
+  suiteId: '套件',
+  runId: '运行',
+  caseIds: '用例顺序',
   envId: '环境',
   tags: '标签',
   config: '套件配置',
@@ -1907,6 +1911,27 @@ async function previewTest(tool: string, args: Record<string, unknown>): Promise
       }
     } catch {
       lines.push(`${tool === 'test_suite_delete' ? '套件' : '用例'}：#${id || '?'}`)
+    }
+    return lines.join('\n')
+  }
+
+  if (tool === 'test_case_reorder') {
+    const suiteId = num('suiteId')
+    const ids = Array.isArray(args.caseIds)
+      ? args.caseIds
+          .map((item) => Number(item))
+          .filter((item) => Number.isInteger(item) && item > 0)
+      : []
+    try {
+      const detail = await testSuiteGet(suiteId)
+      const nameById = new Map(detail.cases.map((item) => [item.id, item.name]))
+      lines.push(
+        `套件：${detail.suite.name}`,
+        `当前顺序：${detail.cases.map((item) => item.name).join(' → ') || '无'}`,
+        `调整后：${ids.map((id) => nameById.get(id) ?? `#${id}`).join(' → ') || '（空）'}`,
+      )
+    } catch {
+      lines.push(`套件：#${suiteId || '?'}`, `用例数：${ids.length}`)
     }
     return lines.join('\n')
   }

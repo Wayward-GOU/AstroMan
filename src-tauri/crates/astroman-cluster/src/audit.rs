@@ -1,6 +1,6 @@
 //! 公网调度审计、信任 relay 与任务 journal
 //!
-//! 设计口径（docs/distributed-relay-enterprise-plan.md §5.7 / §5.9 / §7.7）：
+//! 设计口径（docs/design/distributed-relay-enterprise-plan.md §5.7 / §5.9 / §7.7）：
 //! - 主控侧留痕：任务创建、准备、开跑、中止、关闭、邀请、白名单变更；
 //! - 信任 relay：首次连接记录证书指纹，后续指纹变化直接拒绝，需显式重置；
 //! - journal：定期保存任务与节点游标，主控异常退出后仍能看到收到多少数据。

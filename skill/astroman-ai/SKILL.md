@@ -11,8 +11,8 @@ description: AstroMan 内置 AI 助手「航仔」的开发与维护规范。接
 
 | 能力 | 落点 |
 |---|---|
-| **148 个工具**（135 业务 + 12 工具箱 + `tool_search`），其中 22 个自动化测试域、9 个抓包域、23 个集群域、10 个池工具 | `aiTools.ts` 的 `SPECS` / `SCHEMAS` / `WRITE_TOOLS` / `CORE_TOOL_NAMES` / `TOOL_KEYWORDS` |
-| 自动化测试：套件 / 用例 / 运行 / 报告 | 22 个 `test_*` 工具 → `commands/test_suite.rs`、`test_case.rs`、`test_run.rs`、`test_report.rs`、`test_preflight.rs`；流程见 §自动化测试域 |
+| **148 个工具**（135 业务 + 12 工具箱 + `tool_search`），其中 24 个自动化测试域、9 个抓包域、23 个集群域、10 个池工具 | `aiTools.ts` 的 `SPECS` / `SCHEMAS` / `WRITE_TOOLS` / `CORE_TOOL_NAMES` / `TOOL_KEYWORDS` |
+| 自动化测试：套件 / 用例 / 运行 / 报告 | 24 个 `test_*` 工具 → `commands/test_suite.rs`、`test_case.rs`、`test_run.rs`、`test_report.rs`、`test_preflight.rs`；流程见 §自动化测试域 |
 | 停止生成 / 自动重试 / 工具硬超时 | `ai.rs` 的 `ai_chat_cancel` + `request_id` 注册表、`retry` 事件；`aiTools.ts` 的 `toolTimeoutOf` / `withTimeout` / `ToolTimeoutError` |
 | 上下文预算与异步摘要 | `contextBudget.ts` / `modelMeta.ts`；`ai_sessions.summary / summary_until`；对话页预算条 |
 | 注入隔离、密钥掩码、CSP | `untrusted.ts` 三入口包裹；`api_key_masked` / `has_key`；`tauri.conf.json` 的 `csp` |
@@ -43,7 +43,7 @@ description: AstroMan 内置 AI 助手「航仔」的开发与维护规范。接
 | `src-tauri/src/models.rs` | `AiProvider`（`api_key_masked` / `has_key` / `max_tokens` / `timeout_secs`）、`AiMessage`、`AiChatPayload`、`AiStreamEvent`、`AiSession`（`pinned` / `summary`）、`AiStoredMessage`、`AiToolLog`（`round` / `trace_id` / `timeout`）、`AiUsageLog` / `AiUsagePage` / `AiUsageDay` |
 | `src-tauri/src/db/schema.sql` | `ai_providers`、`ai_sessions`、`ai_messages`、`ai_tool_logs`、`ai_usage_logs` 五张在用表（另有遗留的 `ai_conversations`，代码已不读写，见 §数据表） |
 | `src-tauri/src/commands/test_suite.rs` / `test_case.rs` / `test_run.rs` / `test_report.rs` / `test_preflight.rs` | 测试域工具的后端命令：`test_suite_*` / `test_case_*` / `test_run_*` / `test_report_generate` / `test_preflight`（工具侧只做参数归一、字段裁剪与中文键，业务逻辑在后端） |
-| `src/utils/aiTools.ts` | **工具注册表**：**148 个工具**（135 业务 + 12 工具箱 + `tool_search`，含 22 个测试域、9 个抓包域、23 个集群域与 10 个池工具）的声明、参数解析、执行、中文名、`danger` 标记、`isWriteTool()` 写操作判定（`WRITE_TOOLS` 59 项）、`SCHEMAS` 入参校验、`TOOL_KEYWORDS` 检索别名、`toolTimeoutOf()` 超时档位、`ToolResult` 输出信封、目录分层 |
+| `src/utils/aiTools.ts` | **工具注册表**：**148 个工具**（135 业务 + 12 工具箱 + `tool_search`，含 24 个测试域、9 个抓包域、23 个集群域与 10 个池工具）的声明、参数解析、执行、中文名、`danger` 标记、`isWriteTool()` 写操作判定（`WRITE_TOOLS` 60 项）、`SCHEMAS` 入参校验、`TOOL_KEYWORDS` 检索别名、`toolTimeoutOf()` 超时档位、`ToolResult` 输出信封、目录分层 |
 | `src/utils/aiProtocol.ts` | fenced 块解析：`parseSegments` / `normalizePseudoFence` / `liftNativeCalls` / `stripNativeTags` / `sanitizeAssistant` / `callKey` |
 | `src/utils/contextBudget.ts` | token 估算 `estimateTokens` / `estimateMessages`、预算裁剪 `buildContext`、摘要前缀 `SUMMARY_PREFIX` |
 | `src/utils/modelMeta.ts` | 模型 → 上下文窗口映射 `contextWindowOf`、预算比例 `contextBudgetOf`（窗口 60%，下限 2000） |
@@ -302,14 +302,14 @@ Rust 侧 `ai_chat(payload, on_event: Channel<AiStreamEvent>)`，逐块 `on_event
 | 压测 | `plan_list` `plan_get` `plan_save` `plan_delete` `plan_duplicate` `plan_templates` `plan_export` `stress_start` `stress_stop` `stress_stop_all` `stress_budget_get` `stress_budget_set` `stress_var_sources` `report_list` `report_get` `report_export` `report_export_xlsx` `report_interface_series` `report_node_series` `report_requests` `report_delete` `run_list` |
 | 分布式压测 | `cluster_status` `cluster_session_get` `cluster_nodes` `cluster_samples` `cluster_diagnostics` `cluster_discovered_masters` `cluster_presence_get` `cluster_invite_device` `cluster_pending_joins` `cluster_start` `cluster_prepare` `cluster_set_total` `cluster_launch` `cluster_var_audit` `cluster_stop` `cluster_close` `cluster_jobs_list` `cluster_job_detail` `cluster_slave_history` `cluster_approve_join` `cluster_reject_join` `cluster_auto_accept` `cluster_join_master` |
 | 数据池 | `pool_list` `pool_get` `pool_preview` `pool_create` `pool_import` `pool_delete` `pool_bind_plan` `pool_columns_set` `pool_item_toggle` `pool_health_refresh` |
-| 自动化测试 | `test_suite_list` `test_suite_get` `test_suite_create` `test_suite_update` `test_suite_delete` `test_case_create` `test_case_update` `test_case_delete` `test_run_start` `test_run_stop` `test_run_get` `test_report_export` `test_dataset_list` `test_dataset_get` `test_dataset_save` `test_dataset_delete` `test_suite_import` `test_suite_export` `test_run_list` `test_artifact_list` `test_artifact_export` `test_preflight` |
+| 自动化测试 | `test_suite_list` `test_suite_get` `test_suite_create` `test_suite_update` `test_suite_delete` `test_case_create` `test_case_update` `test_case_delete` `test_case_reorder` `test_suite_flow` `test_run_start` `test_run_stop` `test_run_get` `test_report_export` `test_dataset_list` `test_dataset_get` `test_dataset_save` `test_dataset_delete` `test_suite_import` `test_suite_export` `test_run_list` `test_artifact_list` `test_artifact_export` `test_preflight` |
 | 抓包 | `capture_status` `capture_flow_list` `capture_flow_get` `capture_start` `capture_stop` `capture_auto_get` `capture_auto_set` `capture_repeat` `capture_export` |
-| 数据 | `history_list` `history_export` `history_stats` `workspace_stats` `dashboard_metrics` `cookie_list` `token_usage_summary` `token_usage_clients` |
+| 数据 | `history_list` `history_export` `history_stats` `workspace_stats` `dashboard_metrics` `cookie_list` |
 | 导入导出 | `api_import` `openapi_import` `openapi_export` |
 | 工具箱 | `toolbox_json_format` `toolbox_json_to_entity` `toolbox_json_to_sql` `toolbox_convert` `toolbox_timestamp` `toolbox_base64` `toolbox_hash` `toolbox_url` `toolbox_regex` `toolbox_jwt` `toolbox_diff` `toolbox_uuid` |
 | 元工具 | `tool_search`（按中英文关键词检索长尾工具用法） |
 
-数一遍是 135 个业务工具 + 12 个工具箱 + `tool_search` = **148**。这个数字被算错过好几次（历史文档写过 61 / 62 / 74 / 75 / 92 / 130 / 147），原因是拿 `grep -o "name: '[a-z_0-9]*'"` 统计时会多出一个空匹配，直接多数一个。可靠算法：
+数一遍是 137 个业务工具 + 12 个工具箱 + `tool_search` = **148**。这个数字被算错过好几次（历史文档写过 61 / 62 / 74 / 75 / 92 / 130 / 147），原因是拿 `grep -o "name: '[a-z_0-9]*'"` 统计时会多出一个空匹配，直接多数一个。可靠算法：
 
 ```bash
 node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const n=[...s.slice(s.indexOf('const SPECS')).matchAll(/name: '([a-z][a-z0-9_]*)'/g)].map(m=>m[1]);console.log(n.length, new Set(n).size)"
@@ -354,7 +354,7 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 - `report_get` 对多接口报告额外返回「按接口汇总」（接口 / 方法 / 权重 / 请求数 / 成功数 / 失败数 / 成功率 / 平均响应 / 最长响应），数据来自引擎按配置下标的终态统计（`config.metrics.interfaceStats`），同一路径不同查询串不会混算；旧报告才退回 URL 归并并标注「URL 归并（旧报告，仅供参考）」。报告目标显示「全部接口（共 N 个）」；回答各接口表现时优先引用该字段。同一响应还包含 `interfaceSamples`（按接口每秒 QPS 曲线，`index` 对应 `config.requests` 下标），回答单接口吞吐 / 抖动时直接引用；`interfaceSamplesComplete=false` 表示有旧节点未上报，需说明曲线可能偏低；`interfaceStatsComplete=false` 表示有旧节点或失联节点未上报终态统计，接口汇总可能偏低。
 - `report_export` 的 `format` 支持 `html` 与 `classic`（经典版式，封面 / 目录 / KPI 卡片 / 完整时间轴）
 
-### 自动化测试域（22 个 `test_*` 工具）
+### 自动化测试域（24 个 `test_*` 工具）
 
 执行内核、断言、Python 边界与产物的完整规范见 skill `astroman-automation`；本节只讲工具层。
 
@@ -363,7 +363,8 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 | 能力 | 模型看到的工具 | 后端命令 / 文件 |
 |---|---|---|
 | 套件 | `test_suite_list` `test_suite_get` `test_suite_create` `test_suite_update` `test_suite_delete` | `test_suite_list` / `test_suite_get` / `test_suite_save` / `test_suite_delete`（`commands/test_suite.rs`）——**新增与修改共用 `test_suite_save`** |
-| 用例 | `test_case_create` `test_case_update` `test_case_delete` | `test_case_save` / `test_case_delete`（`commands/test_case.rs`），`testCasePayload()` 负责拼 payload 并兼容 `existing` 回填 |
+| 用例 | `test_case_create` `test_case_update` `test_case_delete` `test_case_reorder` | `test_case_save` / `test_case_delete` / `test_case_reorder`（`commands/test_case.rs`），`testCasePayload()` 负责拼 payload 并兼容 `existing` 回填；`test_case_reorder` 要求传该套件全部用例 id 的完整排列，执行前校验缺项 / 重复 / 跨套件 |
+| 执行流程 | `test_suite_flow` | 无后端命令，复用 `src/utils/automationFlow.ts` 的 `buildAutomationFlow()` 与 `testSuiteGet()`；返回配置、五段阶段、用例节点（顺序 / 类型 / 启用 / 依赖 / 数据集 / 重试 / 状态）、统计与风险告警，可传 `runId` 叠加运行状态 |
 | 运行 | `test_run_start` `test_run_stop` `test_run_get` `test_run_list` `test_preflight` | `test_preflight` → `test_run_start` / `test_run_stop` / `test_run_get` / `test_run_list`（`commands/test_run.rs`、`test_preflight.rs`），启动时 `trigger = "ai"` 留在运行记录里 |
 | 报告 | `test_report_export` | `test_report_generate`（`commands/test_report.rs`），`formats` 可选 `html` / `json` / `junit` / `summary` |
 | 数据集 | `test_dataset_list` `test_dataset_get` `test_dataset_save` `test_dataset_delete` | `test_dataset_list` / `get` / `save` / `delete`（`commands/test_dataset.rs`）；列表只回元信息，`get` 的 content 截 6000 字符 |
@@ -436,7 +437,7 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 
 ### 需要确认的操作
 
-**两层判定**：`isDangerousTool(tool)` 看工具自带的 `danger: true`（当前 55 个）；`isWriteTool(tool)` = `danger` ∪ `WRITE_TOOLS`（`WRITE_TOOLS` 59 项，并集当前 73 个，集群类 danger 工具不在 `WRITE_TOOLS` 里）。后者覆盖所有会新建 / 保存 / 修改 / 删除 / 导入导出 / 开压测 / 跑测试套件 / 抓包的工具，即使没打 `danger`（比如 `request_create`、`plan_save`、`test_report_export`、`capture_start`）也必须先确认。
+**两层判定**：`isDangerousTool(tool)` 看工具自带的 `danger: true`（当前 55 个）；`isWriteTool(tool)` = `danger` ∪ `WRITE_TOOLS`（`WRITE_TOOLS` 60 项，并集当前 74 个，集群类 danger 工具不在 `WRITE_TOOLS` 里）。后者覆盖所有会新建 / 保存 / 修改 / 删除 / 导入导出 / 开压测 / 跑测试套件 / 抓包的工具，即使没打 `danger`（比如 `request_create`、`plan_save`、`test_report_export`、`capture_start`）也必须先确认。
 
 `danger: true` 清单：
 
@@ -449,7 +450,7 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 4. 提示词强制要求：先给完整方案 → 问「是否确认执行」→ 用户同意后才输出工具块；未确认前只允许只读工具
 5. 新增工具时，只要会改数据 / 删数据 / 打流量 / 写文件，一律 `danger: true`，并同步补进 `WRITE_TOOLS` 与 `CONFIRM_TEXT`
 
-**`CONFIRM_TEXT` 已覆盖全部测试域与抓包域写工具**（`test_suite_create/update/delete`、`test_case_create/update/delete`、`test_run_start/stop`、`test_report_export`、`test_dataset_save/delete`、`test_suite_import/export`、`test_artifact_export`、`capture_start/stop/repeat/export`、`request_batch_create`），文案模板是「说清会动什么、会不会真发流量、能不能撤销」：
+**`CONFIRM_TEXT` 已覆盖全部测试域与抓包域写工具**（`test_suite_create/update/delete`、`test_case_create/update/delete/reorder`、`test_run_start/stop`、`test_report_export`、`test_dataset_save/delete`、`test_suite_import/export`、`test_artifact_export`、`capture_start/stop/repeat/export`、`request_batch_create`），文案模板是「说清会动什么、会不会真发流量、能不能撤销」：
 
 | 工具 | 文案 |
 |---|---|
@@ -459,6 +460,7 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 | `test_case_create` | 将往套件里新增一条测试用例。 |
 | `test_case_update` | 将修改该测试用例的断言 / 脚本 / 压测快照。 |
 | `test_case_delete` | 将永久删除该测试用例，无法撤销。 |
+| `test_case_reorder` | 将调整测试套件内用例的执行顺序，调整后立即按新顺序执行；确认卡展示当前顺序与调整后顺序。 |
 | `test_run_start` | 将真实执行整个测试套件，按顺序发送请求或运行脚本。 |
 | `test_run_stop` | 将立即停止正在运行的测试套件，已完成的用例结果会保留。 |
 | `test_report_export` | 将为该次运行生成并写出测试报告文件。 |
@@ -478,6 +480,7 @@ node -e "const s=require('fs').readFileSync('src/utils/aiTools.ts','utf8');const
 - `test_run_stop`：读 `test_run_get` 显示进度与已出结果，读失败只报 id
 - `test_suite_delete` / `test_case_delete`：调 `testSuiteGet` / `testCaseGet` 补出名字、用例数与类型，查不到退回 id
 - `test_suite_create` / `test_case_create`：名称、所属项目 / 套件、标签、配置项数、断言条数、脚本行数
+- `test_case_reorder`：套件名、当前用例顺序与调整后顺序（用 `→` 连接），查不到套件时退回 id 与用例数
 - `test_suite_update` / `test_case_update`：只列「将修改」字段的中文名（`changedFields()` + `TEST_FIELD_LABELS`）
 - 抓包域新增 `previewCapture()`：启动列端口 / 监听地址 / 解密域名 / 忽略规则 / 上游代理；重发先读原流量补出方法 + URL；导出列路径 / 格式 / 范围
 - `request_batch_create` 在 `previewArgs()` 里直接列前 10 条「名称：方法 URL」，超过 10 条只报余数

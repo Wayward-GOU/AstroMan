@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { usePageState } from '@/composables/usePageState'
 import { useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -81,10 +82,12 @@ const KIND_OPTIONS: { key: NoteKind; label: string; desc: string }[] = [
   { key: 'reference', label: '资料', desc: '链接、命令、配置片段' },
 ]
 
-const scope = ref<NoteScope>('today')
-const keyword = ref('')
-const tag = ref('')
-const kind = ref<NoteKind | ''>('')
+defineOptions({ name: 'Notes' })
+
+const scope = usePageState<NoteScope>('notes.scope', 'today')
+const keyword = usePageState('notes.keyword', '')
+const tag = usePageState('notes.tag', '')
+const kind = usePageState<NoteKind | ''>('notes.kind', '')
 const items = ref<NoteSummary[]>([])
 const counts = ref<NoteCounts>({ open: 0, dueToday: 0, overdue: 0, done: 0 })
 const tags = ref<TagCount[]>([])

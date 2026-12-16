@@ -29,7 +29,7 @@ Windows 下 `cargo check` 若报 `hit restricted ... D:\Software\Rust\cargo\.glo
 - `bundle.windows.webviewInstallMode = embedBootstrapper`：标准安装包约 5MB，缺 WebView2 时安装过程联网补齐；`src-tauri/tauri.offline.conf.json` 覆盖为 `offlineInstaller`，`npm run build:win:offline` 产出约 211MB 的离线包，CI 会重命名为 `AstroMan_<版本>_<arch>-offline-setup.exe` 一并上传
 - 32 位安装包：`rustup target add i686-pc-windows-msvc` 后执行 `npm run build:win32`，产物为 `AstroMan_<版本>_x86-setup.exe`；CI 已加对应矩阵
 - 便携版兜底：CI 每组 Windows 构建后额外把 `astroman.exe` 打成 `AstroMan_<版本>_<arch>-portable.zip` 并上传；个别机器 NSIS 创建快捷方式报 `0xc0000005`（安全软件拦截 shell）时，让用户改用便携版解压运行
-- 通用压测包（astroman-agent）：`release.yml` 的 `agent_linux` / `agent_macos` / `agent_windows` → `agent_manifest` → `agent_dist` job 在 tag 发布时自动打出「解压即启动」包（含 `start.sh` / `start.bat`、`README.txt`、二进制；`agent.json` 首次启动自动生成）、固定最新别名、`.sha256`、`manifest.json` 与安装脚本，并上传 Release / artifact；配置 Secrets `AGENT_DIST_SSH_HOST`、`AGENT_DIST_SSH_KEY` 后自动同步到服务器默认目录 `/app/astroman`（`AGENT_DIST_PATH` 可覆盖）。完整操作命令与分发配置见 `docs/agent-deployment.md`
+- 通用压测包（astroman-agent）：`release.yml` 的 `agent_linux` / `agent_macos` / `agent_windows` → `agent_manifest` → `agent_dist` job 在 tag 发布时自动打出「解压即启动」包（含 `start.sh` / `start.bat`、`README.txt`、二进制；`agent.json` 首次启动自动生成）、固定最新别名、`.sha256`、`manifest.json` 与安装脚本，并上传 Release / artifact；配置 Secrets `AGENT_DIST_SSH_HOST`、`AGENT_DIST_SSH_KEY` 后自动同步到服务器默认目录 `/app/astroman`（`AGENT_DIST_PATH` 可覆盖）。完整操作命令与分发配置见 `docs/deployment/agent-deployment.md`
 - relay 最小离线包：macOS job 在 `tauri-action` 之后打 `astroman-relay-<版本>.tar.gz` 并复制一份固定名 `astroman-relay.tar.gz`（给 `releases/latest/download/` 用），同时上传两份 `.sha256`。包内必须保持 `relay/` 与 `deploy/` 同级（`install-relay.sh` 靠 `../relay` 找代码），且只带 `install-relay.sh` / `astroman-relay.service` / `relay-ctl.sh` / `relay.example.json` 四项 deploy 文件
 - Cargo `[package] name = "astroman"` / `[lib] name = "astroman_lib"` → 未打包的裸可执行文件是 `target/release/astroman.exe`，与安装包命名一致；改 crate 名必须同步 `main.rs` 的 `astroman_lib::run()`
 - `identifier: "com.astroman.app"` → 决定配置文件目录（`%APPDATA%\com.astroman.app` / `~/Library/Application Support/com.astroman.app`）。旧值 `com.fbinhttp.app`、`com.finkmeter.app` 已迁走，`state.rs` 启动时会把旧目录里的 json 复制过来；数据目录默认 `AstroMan`，数据库 `astroman.db`，会依次从 `FbinHttp\fbinhttp.db` / `FinkMeter\finkmeter.db` 迁移（含 -wal/-shm）；自定义目录里的旧库也会自动改名。再次改动必须同时补迁移，否则数据会"消失"
@@ -47,7 +47,7 @@ Windows 下 `cargo check` 若报 `hit restricted ... D:\Software\Rust\cargo\.glo
 | `icons/installer.ico` | NSIS 安装向导 | Windows 安装图标 |
 | `icons/tray.png` | 系统托盘（32，透明底） | `logo/托盘图标.png` |
 | `public/logo.png` | 界面 favicon / 设置页展示 | 软件主图 |
-| `docs/social-preview.png` | GitHub 社交预览（1280×640） | `logo/社交预览图.png` |
+| `docs/assets/social-preview.png` | GitHub 社交预览（1280×640） | `logo/社交预览图.png` |
 
 - 源文件在 `logo/`：`Mac-Logo.png`（白底，需把外部白底转透明后生成 `icon.icns`）、`Windows-Logo.png`（**外圈带白色底板**，生成前必须从边缘 flood-fill 去掉白色底板，否则任务栏图标会出现白边）、`托盘图标.png`、`社交预览图.png`
 - 生成：`npx tauri icon <1024 主图> -o src-tauri/icons`；它会顺带生成 `android/`、`ios/`、`Square*Logo.png`、`StoreLogo.png`、`64x64.png`，本项目不用，生成后删除

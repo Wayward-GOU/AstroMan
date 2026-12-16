@@ -2,7 +2,7 @@
 
 > 发布日期：2026-11-22　｜　数据库：v21　｜　集群协议：v2（增量兼容，未变更）
 >
-> 完整变更见 [CHANGELOG](../../CHANGELOG.md)，代价与取舍见 [分布式压测优化清单](../cluster-optimization-plan.md)。
+> 完整变更见 [CHANGELOG](../../CHANGELOG.md)，代价与取舍见 [分布式压测优化清单](../design/cluster-optimization-plan.md)。
 
 ## 版本亮点
 

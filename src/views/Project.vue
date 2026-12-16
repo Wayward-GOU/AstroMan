@@ -43,6 +43,7 @@ import {
 import * as api from '@/api'
 import type { CollectionNode, RequestSearchHit, RequestSummary } from '@/types/models'
 import { copyToClipboard } from '@/utils/clipboard'
+import { usePageState } from '@/composables/usePageState'
 
 interface TreeNode {
   key: string
@@ -85,7 +86,7 @@ async function aiAudit() {
   }
 }
 
-const keyword = ref('')
+const keyword = usePageState('project.keyword', '')
 const searchHits = ref<RequestSearchHit[]>([])
 const searching = ref(false)
 const searchMode = computed(() => keyword.value.trim().length > 0)
@@ -95,7 +96,7 @@ const displayRows = computed<Array<RequestSummary | RequestSearchHit>>(() =>
 
 /** 接口数超过阈值才分页；用户可手动全部展开（P-03） */
 const currentPage = ref(1)
-const showAllRows = ref(false)
+const showAllRows = usePageState('project.show-all', false)
 const pagination = computed(() => {
   const base = projectPagination(displayRows.value.length, showAllRows.value)
   if (!base) return false
@@ -170,16 +171,30 @@ function toTreeData(nodes: CollectionNode[]): TreeNode[] {
 
 const treeData = computed(() => toTreeData(store.tree))
 
-onMounted(async () => {
+async function enterProjectPage() {
   tabs.ensureProject(projectId.value)
   try {
     await store.openProject(projectId.value)
     store.syncActiveEnvironment()
     await restoreSelection()
+    if (keyword.value.trim()) void runSearch()
   } catch (e) {
     message.error(String(e))
   }
-})
+}
+
+onMounted(enterProjectPage)
+
+// 同路由切换不同项目（/project/1 → /project/2）时重新加载
+let loadedProjectId = projectId.value
+watch(
+  () => (route.name === 'project' ? projectId.value : null),
+  (id) => {
+    if (!id || id === loadedProjectId) return
+    loadedProjectId = id
+    void enterProjectPage()
+  },
+)
 
 function ancestorsOf(nodes: CollectionNode[], id: number, path: number[] = []): number[] | null {
   for (const node of nodes) {

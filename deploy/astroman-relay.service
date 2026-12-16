@@ -58,7 +58,7 @@ RestrictSUIDSGID=true
 ReadWritePaths=/app/astroman/data
 
 # 系统休眠/挂起会打断长连接与任务，运维机建议关闭休眠
-# （不在单元层强制；见 docs/relay-deployment.md 前置条件）
+# （不在单元层强制；见 docs/deployment/relay-deployment.md 前置条件）
 
 # 日志统一进 journald，并按 relayId 标记
 StandardOutput=journal

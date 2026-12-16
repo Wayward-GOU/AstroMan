@@ -9,6 +9,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import DashboardMetrics from '@/components/DashboardMetrics.vue'
 import { useAiAssistStore } from '@/stores/aiAssist'
 import { useTabsStore } from '@/stores/tabs'
+import { usePageState } from '@/composables/usePageState'
 import { formatDateTime } from '@/utils/datetime'
 import { historyDiagnosePrompt } from '@/utils/aiScenarios'
 import * as api from '@/api'
@@ -20,8 +21,8 @@ const tabs = useTabsStore()
 const items = ref<HistoryItem[]>([])
 const stats = ref<HistoryStats | null>(null)
 const loading = ref(true)
-const keyword = ref('')
-const displayLimit = ref(500)
+const keyword = usePageState('history.keyword', '')
+const displayLimit = usePageState('history.limit', 500)
 
 onMounted(load)
 

@@ -238,5 +238,5 @@ const detail: ReportDetail = {
 }
 
 const html = buildReportHtml(detail, requests)
-writeFileSync('docs/sample-stress-report.html', html, 'utf8')
+writeFileSync('docs/assets/sample-stress-report.html', html, 'utf8')
 console.log('written', html.length, 'bytes', '| requests', totalRequests, '| errors', errorCount, '| errorRate', detail.report.errorRate)

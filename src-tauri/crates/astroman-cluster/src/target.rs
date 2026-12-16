@@ -1,6 +1,6 @@
 //! 公网压测目标白名单
 //!
-//! 设计口径（见 docs/distributed-relay-enterprise-plan.md §7.3）：
+//! 设计口径（见 docs/design/distributed-relay-enterprise-plan.md §7.3）：
 //! - 默认拒绝：白名单为空时，不允许创建公网任务；
 //! - 只做主机与端口匹配，不解析路径；
 //! - 支持精确域名、`*.` 后缀、IPv4/IPv6、IPv4 CIDR、可选端口。

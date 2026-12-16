@@ -9,7 +9,6 @@ import {
   ClusterOutlined,
   ExperimentOutlined,
   FolderOpenOutlined,
-  FundOutlined,
   HistoryOutlined,
   SettingOutlined,
   SafetyCertificateOutlined,
@@ -43,6 +42,9 @@ import { isMac, shortcutText } from '@/utils/platform'
 import { checkForUpdates, isAutoUpdateEnabled } from '@/utils/updater'
 import { useNotesStore } from '@/stores/notes'
 import { useHangzaiTaskStore } from '@/stores/hangzaiTask'
+import { KEEP_ALIVE_MAX, KEEP_ALIVE_VIEWS } from '@/router/keepAlive'
+
+const keepAliveInclude = [...KEEP_ALIVE_VIEWS, 'AiAssistant']
 
 const route = useRoute()
 const router = useRouter()
@@ -121,7 +123,6 @@ const navs: NavItem[] = [
   { key: 'notes', label: '记事本', hint: '待办 · 提醒 · 截图生成', to: '/notes', icon: ScheduleOutlined, group: '智能' },
   { key: 'ai', label: '航仔', hint: 'AI 助手 · 自动建请求并分析', to: '/ai', icon: AstroBuddyIcon, group: '智能' },
   { key: 'history', label: '历史记录', hint: '数据概览 · 最近发送记录', to: '/history', icon: HistoryOutlined, group: '智能' },
-  { key: 'token-usage', label: 'Token 看板', hint: '本机大模型用量 · 真实 usage', to: '/token-usage', icon: FundOutlined, group: '智能' },
   { key: 'monitor', label: '系统监视', hint: 'CPU · 内存 · 磁盘 · 网络', to: '/monitor', icon: LineChartOutlined, group: '系统' },
   { key: 'tools', label: '工具箱', hint: 'JSON · 加解密 · 时间戳', to: '/tools', icon: ToolOutlined, group: '系统' },
   { key: 'settings', label: '设置', hint: '应用与数据', to: '/settings', icon: SettingOutlined, group: '系统' },
@@ -188,6 +189,28 @@ function applyMotionPreference() {
 watch(
   () => route.fullPath,
   () => closeSidebarDrawer(),
+)
+
+/* ---------- 主内容区滚动位置：路由级缓存，返回时恢复上次停留位置 ---------- */
+const mainEl = ref<HTMLElement | null>(null)
+const scrollPositions = new Map<string, number>()
+let lastScrollPath = route.fullPath
+let scrollRestoreToken = 0
+
+watch(
+  () => route.fullPath,
+  async (to) => {
+    if (mainEl.value && !route.meta.bare) {
+      scrollPositions.set(lastScrollPath, mainEl.value.scrollTop)
+    }
+    lastScrollPath = to
+    const token = ++scrollRestoreToken
+    await nextTick()
+    requestAnimationFrame(() => {
+      if (token !== scrollRestoreToken || !mainEl.value) return
+      mainEl.value.scrollTop = scrollPositions.get(to) ?? 0
+    })
+  },
 )
 
 function toggleSidebar() {
@@ -439,7 +462,6 @@ const activeKey = computed(() => {
   if (path.startsWith('/ai')) return 'ai'
   if (path.startsWith('/history')) return 'history'
   if (path.startsWith('/monitor')) return 'monitor'
-  if (path.startsWith('/token-usage')) return 'token-usage'
   if (path.startsWith('/tools')) return 'tools'
   if (path === '/settings') return 'settings'
   return 'home'
@@ -735,9 +757,9 @@ const theme = computed(() => {
         </div>
       </aside>
 
-      <main class="main">
+      <main ref="mainEl" class="main">
         <router-view v-slot="{ Component }">
-          <keep-alive :include="['AiAssistant']">
+          <keep-alive :include="keepAliveInclude" :max="KEEP_ALIVE_MAX + 1">
             <component :is="Component" />
           </keep-alive>
         </router-view>

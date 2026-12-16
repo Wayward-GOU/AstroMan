@@ -133,7 +133,7 @@ bash deploy/relay-ctl.sh status|logs|backup|restore <包> --yes|upgrade|uninstal
 改 `deploy/` 或部署形态时，按顺序落地并验证：
 
 1. 脚本：`install-relay.sh`、`relay-ctl.sh`、`bootstrap-relay.sh`、`local-sim.sh`、`astroman-relay.service`、`Dockerfile`、`relay.example.json`。
-2. 文档：`README.md`（方式 A/C/D）、`docs/relay-deployment.md`、`docs/relay-online-operation-guide.md`、`docs/relay-operations-manual.md`、`docs/quick-start.md`、`docs/relay-security.md`（权限边界）。
+2. 文档：`README.md`（方式 A/C/D）、`docs/deployment/relay-deployment.md`、`docs/deployment/relay-online-operation-guide.md`、`docs/deployment/relay-operations-manual.md`、`docs/getting-started/quick-start.md`、`docs/deployment/relay-security.md`（权限边界）。
 3. 记录：`CHANGELOG.md` 与当前版本 `docs/release-vX.Y.Z.md` 增加条目；本 skill 与 `skill/README.md` 索引同步。
 4. 验证：
    ```bash
@@ -149,7 +149,7 @@ bash deploy/relay-ctl.sh status|logs|backup|restore <包> --yes|upgrade|uninstal
 
 ## 文档索引
 
-- 部署参数与证书、Docker、备份恢复：[relay-deployment.md](../../docs/relay-deployment.md)
-- 联网全流程（用户指导书）：[relay-online-operation-guide.md](../../docs/relay-online-operation-guide.md)
-- 日常运维与排障（操作手册）：[relay-operations-manual.md](../../docs/relay-operations-manual.md)
-- 协议与安全边界：[relay-protocol.md](../../docs/relay-protocol.md)、[relay-security.md](../../docs/relay-security.md)
+- 部署参数与证书、Docker、备份恢复：[relay-deployment.md](../../docs/deployment/relay-deployment.md)
+- 联网全流程（用户指导书）：[relay-online-operation-guide.md](../../docs/deployment/relay-online-operation-guide.md)
+- 日常运维与排障（操作手册）：[relay-operations-manual.md](../../docs/deployment/relay-operations-manual.md)
+- 协议与安全边界：[relay-protocol.md](../../docs/deployment/relay-protocol.md)、[relay-security.md](../../docs/deployment/relay-security.md)

@@ -5,7 +5,7 @@
 仅使用 Python 标准库（>= 3.9），面向 relay 部署前后的协议级联调与冒烟测试：
 组织注册、登记票据、设备登记、心跳、设备池、任务邀请、邀请应答、隧道 echo。
 
-协议细节见 docs/relay-protocol.md，接口契约见 relay/CONTRACT.md。
+协议细节见 docs/deployment/relay-protocol.md，接口契约见 relay/CONTRACT.md。
 
 示例：
   # 组织注册，拿到 masterToken

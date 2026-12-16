@@ -134,6 +134,15 @@ function installBridge() {
         sortOrder: 1,
         updatedAt: now,
       },
+      {
+        id: 13,
+        collectionId: 1,
+        name: '脚本异常示例',
+        method: 'GET',
+        url: 'https://api.example.com/broken',
+        sortOrder: 2,
+        updatedAt: now,
+      },
     ],
     environments: [
       {
@@ -172,6 +181,65 @@ function installBridge() {
         body: '',
         bodyMeta: '',
         preScript: '',
+        postScript: '',
+        assertions: '',
+        auth: {
+          kind: 'none',
+          token: '',
+          username: '',
+          password: '',
+          key: '',
+          value: '',
+          addTo: 'header',
+        },
+        requestEntity: null,
+        responseEntity: null,
+      },
+      12: {
+        id: 12,
+        collectionId: 1,
+        name: '创建用户',
+        method: 'POST',
+        protocol: 'http',
+        url: 'https://api.example.com/users',
+        headers: [{ key: 'Content-Type', value: 'application/json', enabled: true }],
+        params: [],
+        bodyType: 'json',
+        body: '{"name":"Ada"}',
+        bodyMeta: '',
+        preScript: "console.log('前置脚本：准备请求参数')",
+        postScript: [
+          "console.warn('后置脚本：检查响应')",
+          "console.log('响应状态：' + response.status)",
+          "test('状态码 200', () => assert(response.status === 200))",
+          "test('响应包含用户数据', () => { var data = response.json(); assert(Array.isArray(data.data) && data.data.length > 0, '缺少用户列表') })",
+        ].join('\n'),
+        assertions: '',
+        auth: {
+          kind: 'none',
+          token: '',
+          username: '',
+          password: '',
+          key: '',
+          value: '',
+          addTo: 'header',
+        },
+        requestEntity: null,
+        responseEntity: null,
+      },
+      13: {
+        id: 13,
+        collectionId: 1,
+        name: '脚本异常示例',
+        method: 'GET',
+        protocol: 'http',
+        url: 'https://api.example.com/broken',
+        headers: [],
+        params: [],
+        bodyType: 'none',
+        body: '',
+        bodyMeta: '',
+        preScript: "console.log('前置脚本开始')\nthrow new Error('签名参数缺失')",
         postScript: '',
         assertions: '',
         auth: {
@@ -625,7 +693,31 @@ function installBridge() {
   }
 
   function runDetail() {
-    return { run: state.run, cases: [], assertions: [] }
+    return {
+      run: state.run,
+      cases: [
+        {
+          id: 9001,
+          runId: 900,
+          caseId: 211,
+          name: '获取用户列表',
+          kind: 'http',
+          status: 'passed',
+          attempts: 1,
+          durationMs: 42,
+          httpDurationMs: 42,
+          pythonDurationMs: 0,
+          requestSnapshot: 'GET https://api.example.com/users\nHeader: Accept: application/json',
+          responseSnapshot: 'HTTP/1.1 200 OK\n\n{"data":[{"id":1,"name":"Ada"}],"total":1}',
+          assertionsTotal: 1,
+          assertionsFailed: 0,
+          logs: '[pre] 准备请求参数\n[post] 校验响应完成\n[stdout] 用户数量: 1',
+        },
+      ],
+      assertions: [
+        { id: 1, runCaseId: 9001, name: '状态码 200', passed: true, durationMs: 0 },
+      ],
+    }
   }
 
   const handlers: Record<string, (args: any) => any> = {

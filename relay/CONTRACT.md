@@ -1,6 +1,6 @@
 # relay 实现契约 v1
 
-> 本文件是 `relay/` 并行开发的唯一接口约定。实现代码前先读本文与 `docs/distributed-relay-enterprise-plan.md` 的 §3、§4、附录 A/D。
+> 本文件是 `relay/` 并行开发的唯一接口约定。实现代码前先读本文与 `docs/design/distributed-relay-enterprise-plan.md` 的 §3、§4、附录 A/D。
 
 ## 0. 硬约束
 
@@ -19,7 +19,7 @@
 | --- | --- |
 | Agent A（核心） | `relay/__init__.py`、`relay/__main__.py`、`relay/config.py`、`relay/protocol.py`、`relay/auth.py`、`relay/store.py`、`relay/registry.py`、`relay/server.py`、`relay/tests/test_auth.py`、`test_protocol.py`、`test_store.py`、`test_registry.py`、`test_server.py` |
 | Agent B（隧道/面板） | `relay/tunnel.py`、`relay/admin.py`、`relay/admin.html`、`relay/metrics.py`、`relay/audit.py`、`relay/tests/test_tunnel.py`、`test_admin.py` |
-| Agent C（工具/部署/文档） | `tools/relay_probe.py`、`deploy/astroman-relay.service`、`deploy/Dockerfile`、`deploy/relay.example.json`、`docs/relay-deployment.md`、`docs/relay-protocol.md` |
+| Agent C（工具/部署/文档） | `tools/relay_probe.py`、`deploy/astroman-relay.service`、`deploy/Dockerfile`、`deploy/relay.example.json`、`docs/deployment/relay-deployment.md`、`docs/deployment/relay-protocol.md` |
 | 集成 | 主流程统一接线与修复 |
 
 不要修改归属之外的文件。`relay/tests/__init__.py` 由主流程创建。

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { usePageActive } from '@/composables/usePageActive'
 import { message } from 'ant-design-vue'
 import {
   PauseCircleOutlined,
@@ -209,10 +210,17 @@ async function changeSort(value: string | number) {
 
 onMounted(async () => {
   await tick()
-  startTimer()
 })
 
-onUnmounted(stopTimer)
+defineOptions({ name: 'SystemMonitor' })
+
+// 保活缓存：离开页面暂停采样，回到页面继续轮询
+usePageActive(
+  () => {
+    if (!paused.value) startTimer()
+  },
+  stopTimer,
+)
 
 const labels = computed(() =>
   Array.from({ length: cpuHistory.value.length }, (_, i) => {

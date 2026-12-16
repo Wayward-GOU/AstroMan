@@ -10,7 +10,7 @@ v2.0.0 是 AstroMan 的第二个大版本，核心变化是把分布式压测从
 relay 是新增的独立服务端（仓库 `../../relay`），部署在自己的 Linux 服务器上，桌面端通过 TLS 连过去中转压测流量。
 
 - **纯标准库**：Python ≥ 3.9，无需 Node / Rust、无需构建，`python3 -m relay` 即启动；代码、`relay.json`、证书与 `org.key` 都放在安装目录，状态落 SQLite。
-- **控制面**：TLS + 组织密钥认证，13 条业务命令（`org.register`、`org.ticket.create|list|revoke`、`agent.enroll`、`agents.list`、`job.create|invite|cancel_invites|resume|close`、`invite.respond`、`agent.heartbeat`）与 `ping`；字段、错误码与握手样例见 [relay 控制与隧道协议](../relay-protocol.md) 与 `../../relay/CONTRACT.md`。
+- **控制面**：TLS + 组织密钥认证，13 条业务命令（`org.register`、`org.ticket.create|list|revoke`、`agent.enroll`、`agents.list`、`job.create|invite|cancel_invites|resume|close`、`invite.respond`、`agent.heartbeat`）与 `ping`；字段、错误码与握手样例见 [relay 控制与隧道协议](../deployment/relay-protocol.md) 与 `../../relay/CONTRACT.md`。
 - **隧道**：主控与施压机各自连到 relay，按票据配对后双向转发字节；票据带 TTL 与续签、配对看门狗，`drain` 用于升级时先停新连接、等存量隧道退出。
 - **设备与邀请**：接入需组织密钥签发的 enroll 票据（默认 24 小时），邀请逐条签发并落库；单组织默认每分钟最多 60 条邀请，配额与 TTL 可在 `relay.json` 调整。
 - **桌面端公网接入**：新增「公网接入 / 公网设备池」页面与 relay 客户端（`../../src-tauri/src/services/cluster/relay`），填地址、证书指纹与组织密钥即可把局域网集群扩到跨网段。
@@ -81,7 +81,7 @@ relay 的 Linux 部署口径统一如下，脚本、systemd 单元与文档同�
 
 ## 七、发版流水线与离线包
 
-- **Release 附带最小离线包**：每次发版在附件生成 `astroman-relay.tar.gz`（固定链接始终指向最新版，含 `../../relay` 与安装所需的 `deploy/`）与 `astroman-relay-<版本号>.tar.gz`、两份 SHA-256；内网 / 私有仓库可直接下载安装（README 方式 A）。
+- **Release 附带最小离线包**：每次发版在附件生成 `astroman-relay.tar.gz`（固定链接始终指向最新版，含 `../../relay` 与安装所需的 `deploy/`）与 `astroman-relay-<版本号>.tar.gz`、两份 SHA-256；内网 / 私有仓库可直接下载安装（见 [relay 部署手册](../deployment/relay-deployment.md#0-最快部署推荐)）。
 - **一个压缩包、一条命令**：上传、解压到 `/app/astroman`、`sudo bash /app/astroman/deploy/install.sh` 即完成安装并打印面板/令牌/指纹/组织密钥/加入串；卸载为 `sudo bash /app/astroman/deploy/uninstall.sh --yes`（`--keep-data` 保留数据）。装完代码、配置、证书、`org.key`、`data/`、`backup/`、`../../deploy` 全在 `/app/astroman`。
 - **CI 结构校验**：relay job 用与 `release.yml` 相同的文件清单先打一遍包，并要求 `install.sh` / `uninstall.sh` / 单元 / `relay-ctl.sh` 齐全，`../../deploy` 改名或漏文件在 CI 就会失败。
 - **macOS 构建门禁**：新增 macOS Rust job（clippy + 单测），macOS 专属代码在日常提交即可被检出。

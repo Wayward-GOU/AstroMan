@@ -71,7 +71,7 @@ description: AstroMan 的外观规范：24 套配色主题（16 浅 / 8 深）�
 4. 位置决定设置页顺序（数组顺序 = 网格顺序），想插队就插在对应位置
 5. 若给了 `radius`，必须同时给 `styles/tokens.css` 补一段 `[data-theme='<id>']` 覆盖 `--fm-radius-sm|base|lg`，否则 antd 变圆、自绘卡片还是直角
 6. 跑对比度检查（下一节），再出图看整体
-7. 同步文档：`CHANGELOG.md`、`docs/features.md`、`README.md` 的主题数量、`skill/*` 的口径（主题数量在这几处都会出现）
+7. 同步文档：`CHANGELOG.md`、`docs/guides/features.md`、`README.md` 的主题数量、`skill/*` 的口径（主题数量在这几处都会出现）
 
 ```ts
 {

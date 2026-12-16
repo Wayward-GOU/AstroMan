@@ -14,6 +14,7 @@ import {
   DownloadOutlined,
   DeleteOutlined,
   FileZipOutlined,
+  FilterOutlined,
   FolderOutlined,
   GlobalOutlined,
   PlayCircleOutlined,
@@ -28,6 +29,8 @@ import {
   StopOutlined,
 } from '@ant-design/icons-vue'
 import * as api from '@/api/capture'
+import { usePageState } from '@/composables/usePageState'
+import { usePageActive } from '@/composables/usePageActive'
 import type {
   AutoCaptureView,
   CaptureBody,
@@ -80,6 +83,8 @@ interface RepeatForm {
   originalBody: string
 }
 
+defineOptions({ name: 'Capture' })
+
 const status = ref<CaptureStatus>(emptyStatus())
 // 自动捕获：启动应用就接管系统代理，用户不用来这一页点「录制」
 const autoCapture = ref<AutoCaptureView | null>(null)
@@ -104,15 +109,16 @@ const ca = ref<CaptureCaInfo>(emptyCa())
 const flows = shallowRef<CaptureFlow[]>([])
 const detail = shallowRef<CaptureFlowDetail | null>(null)
 const selectedId = ref<number | null>(null)
-const filter = ref('')
-const onlyErrors = ref(false)
+const filter = usePageState('capture.filter', '')
+const onlyErrors = usePageState('capture.only-errors', false)
 // 展示层过滤：只影响列表显示，不影响录制、重发与导出
-const hostFilter = ref<string[]>([])
-const methodFilter = ref<string[]>([])
-const statusFilter = ref('all')
-const mimeFilter = ref<string[]>([])
-const minDuration = ref<number | null>(null)
+const hostFilter = usePageState<string[]>('capture.host-filter', [])
+const methodFilter = usePageState<string[]>('capture.method-filter', [])
+const statusFilter = usePageState('capture.status-filter', 'all')
+const mimeFilter = usePageState<string[]>('capture.mime-filter', [])
+const minDuration = usePageState<number | null>('capture.min-duration', null)
 const autoScroll = ref(true)
+const filtersOpen = ref(false)
 const port = ref(8888)
 const bindAddr = ref('127.0.0.1')
 const starting = ref(false)
@@ -151,8 +157,8 @@ const exporting = ref(false)
 /** 已展开的域名 / 目录节点键（h:域名、d:域名:/路径）；默认为空，即全部折叠 */
 const expandedNodes = ref<Set<string>>(new Set())
 const groupMenu = ref<GroupMenu | null>(null)
-const requestPretty = ref(true)
-const responsePretty = ref(true)
+const requestPretty = usePageState('capture.request-pretty', true)
+const responsePretty = usePageState('capture.response-pretty', true)
 const flowList = ref<HTMLElement | null>(null)
 /** 虚拟滚动的输入：列表滚动位置与可视高度（行高固定，窗口按像素算） */
 const listScrollTop = ref(0)
@@ -250,19 +256,6 @@ const stateText = computed(() => {
       return '异常'
     default:
       return '未开始'
-  }
-})
-const stateColor = computed(() => {
-  switch (status.value.state) {
-    case 'running':
-      return 'success'
-    case 'starting':
-    case 'stopping':
-      return 'processing'
-    case 'error':
-      return 'error'
-    default:
-      return undefined
   }
 })
 const proxyAddress = computed(() => {
@@ -1278,6 +1271,40 @@ function onGlobalKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') closeGroupMenu()
 }
 
+let captureRuntimeOn = false
+
+function startCaptureRuntime() {
+  if (captureRuntimeOn) return
+  captureRuntimeOn = true
+  if (timer) window.clearInterval(timer)
+  timer = window.setInterval(() => {
+    void tick()
+  }, 1500)
+  if (caTimer) window.clearInterval(caTimer)
+  caTimer = window.setInterval(() => {
+    // 已信任后不再轮询：证书状态查询要启动 reg/certutil，没必要一直空转；
+    // 手动卸载证书后可用「刷新」按钮重新检测。
+    if (ca.value.installed || document.visibilityState !== 'visible') return
+    void refreshCa(true)
+  }, 10000)
+}
+
+function stopCaptureRuntime() {
+  if (!captureRuntimeOn) return
+  captureRuntimeOn = false
+  if (timer) {
+    window.clearInterval(timer)
+    timer = undefined
+  }
+  if (caTimer) {
+    window.clearInterval(caTimer)
+    caTimer = undefined
+  }
+  listObserver?.disconnect()
+}
+
+let captureActivatedOnce = false
+
 onMounted(async () => {
   const stored = Number(localStorage.getItem('astroman.capture.split.v2'))
   if (Number.isFinite(stored) && stored >= 280) {
@@ -1294,21 +1321,24 @@ onMounted(async () => {
     refreshIntercept(),
     refreshAuto(),
   ])
-  timer = window.setInterval(() => {
-    void tick()
-  }, 1500)
-  caTimer = window.setInterval(() => {
-    // 已信任后不再轮询：证书状态查询要启动 reg/certutil，没必要一直空转；
-    // 手动卸载证书后可用「刷新」按钮重新检测。
-    if (ca.value.installed || document.visibilityState !== 'visible') return
-    void refreshCa(true)
-  }, 10000)
 })
 
+// 保活缓存：离开页面暂停轮询，回到页面立即刷新流量与状态
+usePageActive(
+  () => {
+    startCaptureRuntime()
+    if (captureActivatedOnce) {
+      void refreshStatus()
+      void refreshFlows(true)
+      void refreshIntercept()
+    }
+    captureActivatedOnce = true
+  },
+  stopCaptureRuntime,
+)
+
 onBeforeUnmount(() => {
-  if (timer) window.clearInterval(timer)
-  if (caTimer) window.clearInterval(caTimer)
-  listObserver?.disconnect()
+  stopCaptureRuntime()
   window.removeEventListener('pointermove', onResizeMove)
   window.removeEventListener('click', closeGroupMenu)
   window.removeEventListener('keydown', onGlobalKeydown)
@@ -1322,8 +1352,23 @@ watch(settingsOpen, (open) => {
 
 <template>
   <div class="page capture-page">
-    <header class="capture-toolbar">
-      <div class="toolbar-group">
+    <header class="capture-head">
+      <div class="head-copy">
+        <div class="head-eyebrow">CAPTURE</div>
+        <div class="head-title-row">
+          <h1 class="page-title">抓包</h1>
+          <span class="state-pill" :class="status.state">
+            <span class="state-dot" :class="status.state" />
+            {{ stateText }}
+          </span>
+          <span v-if="interceptActive" class="head-flag">拦截已开启</span>
+        </div>
+        <p class="head-sub">
+          本机代理抓取 HTTP / HTTPS 流量，支持断点改包、映射、弱网模拟与一键重发
+        </p>
+      </div>
+
+      <div class="head-actions">
         <a-button
           v-if="!running"
           type="primary"
@@ -1338,11 +1383,18 @@ watch(settingsOpen, (open) => {
           <template #icon><span class="rec-square" /></template>
           停止
         </a-button>
-        <a-button size="small" :disabled="!flows.length" @click="clearFlows">
+        <a-button :disabled="!flows.length" @click="clearFlows">
           <ClearOutlined />
           清空
         </a-button>
-        <a-divider type="vertical" class="toolbar-divider" />
+        <a-button class="icon-btn" title="抓包设置" @click="settingsOpen = true">
+          <SettingOutlined />
+        </a-button>
+      </div>
+    </header>
+
+    <div class="fm-card capture-control">
+      <div class="control-group">
         <a-tooltip :title="autoHint">
           <label class="auto-chip" :class="{ 'is-on': autoCapture?.enabled }">
             <a-switch
@@ -1355,15 +1407,34 @@ watch(settingsOpen, (open) => {
             <span v-if="autoVia" class="auto-hold">经上游</span>
           </label>
         </a-tooltip>
-        <a-tag :color="stateColor" class="state-pill">
-          <span class="state-dot" :class="status.state" />
-          {{ stateText }}
-        </a-tag>
-        <span class="toolbar-meta mono">{{ proxyAddress }}</span>
+        <span class="control-sep" />
+        <span class="proxy-chip">
+          <ApiOutlined />
+          <span class="mono">{{ proxyAddress }}</span>
+        </span>
+        <a-button
+          size="small"
+          class="ca-btn"
+          :class="{ trusted: ca.installed }"
+          @click="settingsOpen = true"
+        >
+          <SafetyCertificateOutlined />
+          {{ ca.installed ? 'CA 已信任' : 'CA 未安装' }}
+        </a-button>
+        <a-button
+          size="small"
+          :disabled="!running"
+          :type="status.sysproxyOn ? 'primary' : 'default'"
+          :loading="sysproxyBusy"
+          @click="toggleSysproxy"
+        >
+          <GlobalOutlined />
+          {{ status.sysproxyOn ? '系统代理已接管' : '接管系统代理' }}
+        </a-button>
         <span v-if="status.dropped" class="toolbar-warn">丢弃 {{ status.dropped }}</span>
       </div>
 
-      <div class="toolbar-group toolbar-right">
+      <div class="control-group control-right">
         <a-button
           size="small"
           :disabled="!flows.length"
@@ -1395,30 +1466,8 @@ watch(settingsOpen, (open) => {
           <span v-if="pendingCount" class="intercept-count">{{ pendingCount }}</span>
           <span v-else-if="interceptActive" class="intercept-dot" />
         </a-button>
-        <a-button
-          size="small"
-          class="ca-btn"
-          :class="{ trusted: ca.installed }"
-          @click="settingsOpen = true"
-        >
-          <SafetyCertificateOutlined />
-          {{ ca.installed ? 'CA 已信任' : 'CA 未安装' }}
-        </a-button>
-        <a-button
-          size="small"
-          :disabled="!running"
-          :type="status.sysproxyOn ? 'primary' : 'default'"
-          :loading="sysproxyBusy"
-          @click="toggleSysproxy"
-        >
-          <GlobalOutlined />
-          {{ status.sysproxyOn ? '系统代理已接管' : '接管系统代理' }}
-        </a-button>
-        <a-button size="small" class="icon-btn" title="抓包设置" @click="settingsOpen = true">
-          <SettingOutlined />
-        </a-button>
       </div>
-    </header>
+    </div>
 
     <a-alert
       v-if="!tauriReady"
@@ -1459,7 +1508,20 @@ watch(settingsOpen, (open) => {
         </div>
 
         <div class="tree-bar">
-          <span class="tree-head">域名 / 请求</span>
+          <div class="tree-left">
+            <span class="tree-head">域名 / 请求</span>
+            <button
+              type="button"
+              class="filter-toggle"
+              :class="{ active: filtersOpen || activeFilterCount > 0 }"
+              :title="filtersOpen ? '收起高级筛选' : '按域名、方法、状态、类型与耗时筛选'"
+              @click="filtersOpen = !filtersOpen"
+            >
+              <FilterOutlined />
+              筛选
+              <span v-if="activeFilterCount" class="filter-badge">{{ activeFilterCount }}</span>
+            </button>
+          </div>
           <div class="tree-actions">
             <a-checkbox v-model:checked="autoScroll" class="auto-check">自动滚动</a-checkbox>
             <a-button type="text" size="small" @click="expandAll">展开</a-button>
@@ -1467,7 +1529,7 @@ watch(settingsOpen, (open) => {
           </div>
         </div>
 
-        <div class="flow-filters">
+        <div v-show="filtersOpen" class="flow-filters">
           <a-select
             v-model:value="hostFilter"
             mode="multiple"
@@ -1514,17 +1576,18 @@ watch(settingsOpen, (open) => {
           >
             <template #suffix><span class="unit">ms</span></template>
           </a-input-number>
-          <a-button v-if="activeFilterCount" type="text" size="small" @click="resetFilters">
-            清除（{{ activeFilterCount }}）
+          <a-button v-if="activeFilterCount" size="small" type="link" @click="resetFilters">
+            清除筛选（{{ activeFilterCount }}）
           </a-button>
         </div>
 
         <div v-if="!flows.length" class="empty-state guide">
-          <div class="guide-top">
+          <div class="guide-hero">
             <div class="empty-icon">
               <ApiOutlined />
             </div>
-            <div>
+            <div class="guide-copy">
+              <div class="guide-eyebrow">LOCAL PROXY · {{ localProxy }}</div>
               <h2>{{ running ? '代理已就绪，等待流量' : '开始抓包' }}</h2>
               <p>
                 {{
@@ -1552,14 +1615,45 @@ watch(settingsOpen, (open) => {
               <SafetyCertificateOutlined />
               证书与代理
             </a-button>
+            <a-button size="small" @click="copyText(localProxy, '代理地址')">
+              <CopyOutlined />
+              复制代理地址
+            </a-button>
           </div>
           <ol class="mini-steps">
-            <li :class="{ done: running }"><b>1</b>开始录制</li>
-            <li :class="{ done: ca.installed }"><b>2</b>安装并信任根证书</li>
-            <li :class="{ done: status.sysproxyOn }"><b>3</b>接管系统代理</li>
-            <li><b>4</b>发起请求</li>
+            <li :class="{ done: running }">
+              <b>{{ running ? '✓' : '1' }}</b>
+              <div>
+                <strong>开始录制</strong>
+                <span>启动本机代理</span>
+              </div>
+            </li>
+            <li :class="{ done: ca.installed }">
+              <b>{{ ca.installed ? '✓' : '2' }}</b>
+              <div>
+                <strong>信任根证书</strong>
+                <span>HTTPS 解密前提</span>
+              </div>
+            </li>
+            <li :class="{ done: status.sysproxyOn }">
+              <b>{{ status.sysproxyOn ? '✓' : '3' }}</b>
+              <div>
+                <strong>接管系统代理</strong>
+                <span>或手动填写代理</span>
+              </div>
+            </li>
+            <li>
+              <b>4</b>
+              <div>
+                <strong>发起请求</strong>
+                <span>浏览器 / curl / 手机</span>
+              </div>
+            </li>
           </ol>
-          <div class="code-block mono">curl -x http://{{ localProxy }} http://example.com</div>
+          <div class="code-block mono">
+            <span class="code-label">curl 示例</span>
+            curl -x http://{{ localProxy }} http://example.com
+          </div>
           <p class="empty-hint">
             流量只存内存，最多 5000 条 / 128 MB body；重启后清空。HTTPS 需信任根证书，Firefox 要单独设代理。
           </p>
@@ -1943,11 +2037,19 @@ watch(settingsOpen, (open) => {
         </template>
 
         <template v-else>
-          <div class="empty-icon small">
-            <ApiOutlined />
+          <div class="detail-empty-card">
+            <div class="empty-icon small">
+              <ApiOutlined />
+            </div>
+            <h3>请求详情</h3>
+            <p>在左侧选择一个请求，查看概览、请求/响应头、Query、Cookie、body 与原始报文。</p>
+            <div class="detail-empty-tags">
+              <span>概览</span>
+              <span>请求 / 响应头</span>
+              <span>Body</span>
+              <span>原始报文</span>
+            </div>
           </div>
-          <h3>请求详情</h3>
-          <p>在左侧选择一个请求，查看概览、请求/响应头、Query、Cookie、body 与原始报文。</p>
         </template>
       </section>
     </div>
@@ -2382,47 +2484,62 @@ watch(settingsOpen, (open) => {
   min-height: 0;
 }
 
-.capture-toolbar {
+.capture-head {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 16px;
   flex: none;
-  padding: 7px 10px;
-  background: var(--fm-surface);
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius);
-  box-shadow: var(--fm-shadow-sm);
 }
 
-.toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.head-copy {
   min-width: 0;
 }
 
-.toolbar-right {
-  justify-content: flex-end;
+.head-eyebrow {
+  font-family: var(--fm-font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--fm-brass-text);
 }
 
-.toolbar-divider {
-  height: 18px;
-  margin: 0 2px;
-  border-color: var(--fm-border);
+.head-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.head-title-row .page-title {
+  margin: 0;
+}
+
+.head-sub {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fm-muted);
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
 }
 
 .record-btn {
-  min-width: 76px;
+  min-width: 84px;
+  font-weight: 600;
 }
 
 .rec-dot {
   display: inline-block;
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+  border-radius: var(--fm-radius-pill);
   background: var(--fm-surface);
 }
 
@@ -2438,26 +2555,107 @@ watch(settingsOpen, (open) => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin: 0;
+  padding: 2px 9px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface);
+  font-size: 10.5px;
+  color: var(--fm-text-2);
+  white-space: nowrap;
 }
 
-/* 自动捕获开关：紧挨状态标签，开启时用主色描边，避免和「录制」按钮的红色语义混在一起 */
+.state-pill.running {
+  color: var(--fm-success);
+  border-color: color-mix(in srgb, var(--fm-success) 35%, var(--fm-border));
+  background: var(--fm-success-soft);
+}
+
+.state-pill.starting,
+.state-pill.stopping {
+  color: var(--fm-warning);
+  border-color: color-mix(in srgb, var(--fm-warning) 35%, var(--fm-border));
+  background: var(--fm-warning-soft);
+}
+
+.state-pill.error {
+  color: var(--fm-danger);
+  border-color: color-mix(in srgb, var(--fm-danger) 35%, var(--fm-border));
+  background: var(--fm-danger-soft);
+}
+
+.head-flag {
+  padding: 2px 8px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-warning-soft);
+  font-size: 10px;
+  color: var(--fm-warning);
+}
+
+.capture-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  flex: none;
+  padding: 7px 10px;
+  background: linear-gradient(135deg, var(--fm-surface), var(--fm-surface-alt));
+}
+
+.control-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.control-right {
+  justify-content: flex-end;
+}
+
+.control-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--fm-border);
+}
+
+.proxy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-surface);
+  font-size: 10.5px;
+  color: var(--fm-text-2);
+}
+
+.proxy-chip .anticon {
+  font-size: 11px;
+  color: var(--fm-primary);
+}
+
+/* 自动捕获开关：开启时用主色描边，避免和「录制」按钮的红色语义混在一起 */
 .auto-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
-  height: 24px;
+  padding: 0 9px;
+  height: 26px;
   border: 1px solid var(--fm-border);
   border-radius: var(--fm-radius-sm);
-  font-size: 12px;
+  background: var(--fm-surface);
+  font-size: 11.5px;
   color: var(--fm-muted);
   cursor: pointer;
   user-select: none;
 }
 
 .auto-chip.is-on {
-  color: var(--fm-fg, var(--fm-muted));
+  color: var(--fm-text);
   border-color: var(--fm-primary);
   background: var(--fm-primary-soft);
 }
@@ -2475,7 +2673,7 @@ watch(settingsOpen, (open) => {
 .state-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: var(--fm-radius-pill);
   background: var(--fm-muted);
 }
 
@@ -2502,11 +2700,6 @@ watch(settingsOpen, (open) => {
   50% {
     opacity: 0.4;
   }
-}
-
-.toolbar-meta {
-  font-size: 11px;
-  color: var(--fm-muted);
 }
 
 .toolbar-warn {
@@ -2547,7 +2740,7 @@ watch(settingsOpen, (open) => {
 }
 
 .icon-btn {
-  width: 28px;
+  width: 32px;
   padding: 0;
 }
 
@@ -2647,12 +2840,56 @@ watch(settingsOpen, (open) => {
   justify-content: space-between;
   gap: 8px;
   flex: none;
-  height: 27px;
+  height: 30px;
   padding: 0 10px;
   font-size: 10.5px;
   color: var(--fm-muted);
   background: var(--fm-surface-alt);
   border-bottom: 1px solid var(--fm-border);
+}
+
+.tree-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 6px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-surface);
+  font-family: inherit;
+  font-size: 10px;
+  color: var(--fm-text-2);
+  cursor: pointer;
+  transition: border-color var(--fm-dur-fast) var(--fm-ease),
+    color var(--fm-dur-fast) var(--fm-ease);
+}
+
+.filter-toggle:hover,
+.filter-toggle.active {
+  border-color: var(--fm-primary);
+  color: var(--fm-primary);
+}
+
+.filter-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-primary);
+  color: var(--fm-on-accent);
+  font-size: 9px;
+  line-height: 1;
 }
 
 .tree-actions {
@@ -2666,7 +2903,7 @@ watch(settingsOpen, (open) => {
   flex-wrap: wrap;
   gap: 6px;
   flex: none;
-  padding: 6px 10px 8px;
+  padding: 8px 10px 10px;
   background: var(--fm-surface-alt);
   border-bottom: 1px solid var(--fm-border);
 }
@@ -3092,30 +3329,50 @@ watch(settingsOpen, (open) => {
 .guide {
   align-items: stretch;
   justify-content: flex-start;
+  gap: 12px;
   text-align: left;
-  padding: 18px;
+  padding: 16px;
   overflow: auto;
 }
 
-.guide-top {
+.guide-hero {
   display: flex;
   align-items: flex-start;
   gap: 12px;
+  padding: 12px;
+  background: linear-gradient(135deg, var(--fm-surface), var(--fm-surface-alt));
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
 }
 
-.guide-top .empty-icon {
+.guide-hero .empty-icon {
   flex: none;
   margin-bottom: 0;
 }
 
-.guide-top h2 {
-  margin: 2px 0 4px;
+.guide-copy {
+  min-width: 0;
+}
+
+.guide-eyebrow {
+  font-family: var(--fm-font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--fm-brass-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.guide-hero h2 {
+  margin: 4px 0 4px;
+  font-size: 14px;
+  font-weight: 650;
 }
 
 .guide-actions {
   display: flex;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -3123,7 +3380,7 @@ watch(settingsOpen, (open) => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
-  margin: 12px 0 0;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
@@ -3131,11 +3388,11 @@ watch(settingsOpen, (open) => {
 .mini-steps li {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 9px;
+  gap: 8px;
+  padding: 7px 9px;
   font-size: 11px;
   color: var(--fm-muted);
-  background: var(--fm-surface-alt);
+  background: var(--fm-surface);
   border: 1px solid var(--fm-border);
   border-radius: var(--fm-radius-sm);
 }
@@ -3144,17 +3401,34 @@ watch(settingsOpen, (open) => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 17px;
-  height: 17px;
+  width: 19px;
+  height: 19px;
   flex: none;
   font-size: 9.5px;
   color: var(--fm-primary);
   background: var(--fm-primary-soft);
-  border-radius: 50%;
+  border-radius: var(--fm-radius-pill);
+}
+
+.mini-steps li div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.mini-steps li strong {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fm-text-2);
+}
+
+.mini-steps li span {
+  font-size: 10px;
+  color: var(--fm-muted);
 }
 
 .mini-steps li.done {
-  color: var(--fm-success);
   border-color: color-mix(in srgb, var(--fm-success) 30%, var(--fm-border));
 }
 
@@ -3163,16 +3437,31 @@ watch(settingsOpen, (open) => {
   background: var(--fm-success-soft);
 }
 
+.mini-steps li.done strong {
+  color: var(--fm-success);
+}
+
 .code-block {
-  margin-top: 10px;
-  padding: 7px 9px;
-  font-size: 11px;
+  position: relative;
+  margin: 0;
+  padding: 18px 9px 8px;
+  font-size: 10.5px;
   line-height: 1.5;
   color: var(--fm-text-2);
   background: var(--fm-code-bg);
   border: 1px solid var(--fm-border);
   border-radius: var(--fm-radius-sm);
   word-break: break-all;
+}
+
+.code-label {
+  position: absolute;
+  top: 4px;
+  left: 9px;
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fm-muted);
 }
 
 .empty-hint {
@@ -3199,6 +3488,17 @@ watch(settingsOpen, (open) => {
   text-align: center;
 }
 
+.detail-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 360px;
+  padding: 22px 20px;
+  background: linear-gradient(160deg, var(--fm-surface), var(--fm-surface-alt));
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-lg);
+}
+
 .detail-empty h3 {
   margin: 0 0 5px;
   font-size: 13px;
@@ -3210,6 +3510,23 @@ watch(settingsOpen, (open) => {
   margin: 0;
   font-size: 11.5px;
   line-height: 1.7;
+  color: var(--fm-muted);
+}
+
+.detail-empty-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 12px;
+}
+
+.detail-empty-tags span {
+  padding: 2px 8px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface);
+  font-size: 10px;
   color: var(--fm-muted);
 }
 
@@ -3756,10 +4073,6 @@ watch(settingsOpen, (open) => {
 }
 
 @media (max-width: 1280px) {
-  .toolbar-meta {
-    display: none;
-  }
-
   .pane-title .sub {
     display: none;
   }
@@ -3788,11 +4101,17 @@ watch(settingsOpen, (open) => {
 }
 
 @media (max-width: 820px) {
-  .capture-toolbar {
+  .capture-head {
+    flex-direction: column;
     align-items: flex-start;
+    gap: 12px;
   }
 
-  .toolbar-right {
+  .head-actions {
+    flex-wrap: wrap;
+  }
+
+  .control-right {
     width: 100%;
     justify-content: flex-start;
   }

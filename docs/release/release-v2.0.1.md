@@ -49,7 +49,7 @@ v2.0.1 是 v2.0.0 的维护版本，不改变压测协议（主从仍为 v3）�
 
 ## 一、公网 relay 运维面板
 
-- **Prometheus 文本指标**：新增 `GET /metrics`（`text/plain; version=0.0.4`），指标名里的 `.` 转 `_`、同名只声明一次 `TYPE`、非数字值跳过，附 `relay_uptime_seconds`；`scrape_config` 示例见 [部署文档](../relay-deployment.md) §15.1。
+- **Prometheus 文本指标**：新增 `GET /metrics`（`text/plain; version=0.0.4`），指标名里的 `.` 转 `_`、同名只声明一次 `TYPE`、非数字值跳过，附 `relay_uptime_seconds`；`scrape_config` 示例见 [部署文档](../deployment/relay-deployment.md) §15.1。
 - **审计服务端检索**：`GET /api/audit` 支持 `limit / before / kind / org / device / job / q / since / until`，返回 `{items, nextBefore}` 游标；面板新增事件筛选、「加载更多（更早）」与「检索」，搜索覆盖全量历史而不是已加载的一页；旧 provider 返回数组时前端自动兼容。
 - **票据页与批量撤销**：列出各组织登记票据（已用 / 上限、过期时间、可用 / 已用尽 / 已过期 / 已撤销），支持逐张撤销与勾选（含全选）批量撤销；批量接口 `POST /api/tickets/revoke`（`{"ids": [...]}`，去重、单次 ≤ 100），逐张写 `ticket.revoked` 审计，返回 `{requested, revoked, missing}`。
 - **在线主控来源**：组织页新增「在线主控连接」表，展示组织、主控名称、来源 IP、连接 ID 与在线时长（`GET /api/masters`）；来源 IP 是 relay 看到的 TCP 对端地址，反向代理 / NAT 后为代理地址。
@@ -95,7 +95,7 @@ v2.0.1 是 v2.0.0 的维护版本，不改变压测协议（主从仍为 v3）�
 ## 五、文档、Skill 与流水线
 
 - relay 四篇文档同步面板会话、二次因子、票据、指标、审计检索与升级回滚，并补充「端口规划」、自定义端口安装示例与 Ubuntu / CentOS 两套环境要求；联网指导新增「升级与回滚 relay」，安全基线新增退役 / 卸载的密钥销毁检查项。
-- [压测文档](../load-testing.md) 补节点身份说明与「集群排障对照表」；[开发文档](../development.md) 补 relay 门禁命令与当前测试数量。
+- [压测文档](../guides/load-testing.md) 补节点身份说明与「集群排障对照表」；[开发文档](../development/development.md) 补 relay 门禁命令与当前测试数量。
 - `../../skill/astroman-relay-ops` 新增面板登录 / 会话 / 2FA / 票据 / CSV / 指标运维口径，并补自定义端口、`PYTHON_BIN` 与 CentOS 注意事项；`astroman-backend` 补 NodeFacts 与 DB v27；`astroman-frontend` 补节点详情与令牌约定；`astroman-dashboard` 的 FAQ 更新为 32 条。
 - CI 的 relay job 覆盖编译检查、190 项单测、部署脚本语法与探针可执行；发布流水线新增发布前校验（tag 与版本号一致、relay 编译与单测），避免不一致的 tag 触发发布。
 - 首页 FAQ 新增「没有公网 IP / 跨城市怎么压测」，引导第 6 步补公网 relay 中转。

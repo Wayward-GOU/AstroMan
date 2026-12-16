@@ -40,7 +40,7 @@ npx vitest run --pool=forks --poolOptions.forks.singleFork
 
 ### 重新生成示例报告
 
-`docs/sample-stress-report.html` 不是手写的，由 `scripts/gen-sample-report.mts` 调 `buildReportHtml()` 生成（5 阶段阶梯 + 503 突发 + 拐点）。改导出结构（KPI 卡片、表头、口径文案）后必须重新生成，否则文档里的样例会和真实导出不一致。
+`docs/assets/sample-stress-report.html` 不是手写的，由 `scripts/gen-sample-report.mts` 调 `buildReportHtml()` 生成（5 阶段阶梯 + 503 突发 + 拐点）。改导出结构（KPI 卡片、表头、口径文案）后必须重新生成，否则文档里的样例会和真实导出不一致。
 
 脚本是 `.mts` 且用了 `@/` 别名，直接用 vitest 跑最省事——建一个临时 spec，跑完删掉：
 

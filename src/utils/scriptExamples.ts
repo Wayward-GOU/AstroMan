@@ -70,7 +70,7 @@ export const POST_SCRIPT_EXAMPLES: ScriptExample[] = [
   {
     label: '断言状态码与业务码',
     code: join(
-      '// test() 里的断言失败不会中断脚本，会逐条记录在「测试」页',
+      '// test() 里的断言失败不会中断脚本，会逐条记录在「脚本输出」页',
       "test('HTTP 200', () => assert(response.status === 200))",
       "test('业务码为 0', () => {",
       '  var data = response.json()',

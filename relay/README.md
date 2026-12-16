@@ -7,7 +7,7 @@
 - 运维面板：只读 + 熔断（默认 127.0.0.1:9443）
 - 数据：SQLite（组织、设备、票据、任务、邀请、审计），不保存采样与报告
 
-完整设计见 [企业级方案](../docs/distributed-relay-enterprise-plan.md)，协议见 [relay-protocol.md](../docs/relay-protocol.md)，部署运维见 [relay-deployment.md](../docs/relay-deployment.md)。
+完整设计见 [企业级方案](../docs/design/distributed-relay-enterprise-plan.md)，协议见 [relay-protocol.md](../docs/deployment/relay-protocol.md)，部署运维见 [relay-deployment.md](../docs/deployment/relay-deployment.md)。
 
 ## 快速启动
 

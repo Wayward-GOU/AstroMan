@@ -121,8 +121,6 @@ describe('工具目录', () => {
       'cluster_invite_device',
       'stress_budget_set',
       'stress_stop_all',
-      'token_usage_summary',
-      'token_usage_clients',
       'capture_auto_get',
       'capture_auto_set',
       'report_interface_series',
@@ -139,7 +137,6 @@ describe('工具目录', () => {
     }
     expect(isWriteTool('cluster_invite_device')).toBe(true)
     expect(isWriteTool('cluster_presence_get')).toBe(false)
-    expect(isWriteTool('token_usage_summary')).toBe(false)
     expect(isWriteTool('capture_auto_set')).toBe(true)
     expect(validateToolArgs('stress_budget_set', { mode: 'manual', manualLimit: 500 })).toContain(
       '不能小于',
@@ -303,7 +300,7 @@ describe('阶段四：工具生态', () => {
     // 目录整体保持精简（v1.0.9 新增抓包 7 + 测试 10 + 批量创建 1 个长尾工具，
     // W5 列表工具补 offset / limit 参数；v1.1.2 新增 cluster_* / pool_* 只进名字清单，
     // v1.1.6 压测 / 报告工具补多接口说明；v1.1.7 补接口汇总与限速口径；
-    // v1.1.8 新增局域网设备 / Token 看板 / 自动捕获 / 报告曲线 / 池列与计划模板工具，
+    // v1.1.8 新增局域网设备 / 自动捕获 / 报告曲线 / 池列与计划模板工具，
     // 只进名字清单；上限随清单放宽，仍以 ratio ≤ 0.7 约束提示词占比
     expect(TOOL_CATALOG.length).toBeLessThan(6200)
     // 验收：注入字符数相比全量目录下降 ≥30%
@@ -504,5 +501,26 @@ describe('单一定义源（AI-11）', () => {
       '参数 pageSize 不能大于 100',
     )
     expect(validateToolArgs('cluster_slave_history', { limit: 20, offset: 0 })).toBeNull()
+  })
+
+  it('执行流程与用例排序工具已注册、有 Schema 且写入判定正确', () => {
+    const names = toolNames()
+    for (const name of ['test_suite_flow', 'test_case_reorder']) {
+      expect(names).toContain(name)
+      expect(TOOL_CATALOG).toContain(name)
+    }
+    expect(isWriteTool('test_case_reorder')).toBe(true)
+    expect(isWriteTool('test_suite_flow')).toBe(false)
+
+    expect(validateToolArgs('test_case_reorder', { suiteId: 1 })).toBe('缺少必填参数 caseIds')
+    expect(validateToolArgs('test_case_reorder', { suiteId: 1, caseIds: [] })).toContain(
+      '至少需要 1 项',
+    )
+    expect(validateToolArgs('test_case_reorder', { suiteId: 1, caseIds: ['x'] })).toContain(
+      '数字数组',
+    )
+    expect(validateToolArgs('test_case_reorder', { suiteId: 1, caseIds: [1, 2] })).toBeNull()
+    expect(validateToolArgs('test_suite_flow', {})).toBe('缺少必填参数 suiteId')
+    expect(validateToolArgs('test_suite_flow', { suiteId: 1, runId: 2 })).toBeNull()
   })
 })

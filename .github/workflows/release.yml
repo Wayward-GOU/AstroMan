@@ -651,8 +651,8 @@ jobs:
             --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' --exclude='relay/tests' \
             relay deploy/install.sh deploy/uninstall.sh deploy/install-relay.sh deploy/astroman-relay.service \
             deploy/relay-ctl.sh deploy/relay.example.json \
-            docs/relay-deployment.md docs/relay-operations-manual.md docs/relay-online-operation-guide.md \
-            docs/relay-security.md docs/relay-protocol.md
+            docs/deployment/relay-deployment.md docs/deployment/relay-operations-manual.md docs/deployment/relay-online-operation-guide.md \
+            docs/deployment/relay-security.md docs/deployment/relay-protocol.md
           cp "$versioned" astroman-relay.tar.gz
           shasum -a 256 "$versioned" > "$versioned.sha256"
           shasum -a 256 astroman-relay.tar.gz > astroman-relay.tar.gz.sha256

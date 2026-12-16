@@ -10,6 +10,8 @@ import RelayAgent from '@/components/cluster/RelayAgent.vue'
 import RelayPool from '@/components/cluster/RelayPool.vue'
 import NodeDetailDrawer from '@/components/cluster/NodeDetailDrawer.vue'
 import { useProjectStore } from '@/stores/project'
+import { usePageState } from '@/composables/usePageState'
+import { usePageActive } from '@/composables/usePageActive'
 import * as api from '@/api'
 import { copyToClipboard } from '@/utils/clipboard'
 import { ensurePoolPreview } from '@/utils/poolGate'
@@ -52,7 +54,9 @@ import type {
 const router = useRouter()
 const projectStore = useProjectStore()
 
-const activeTab = ref('master')
+defineOptions({ name: 'Cluster' })
+
+const activeTab = usePageState('cluster.tab', 'master')
 /** 节点详情抽屉：卡片 / 表格点击同一个节点 */
 const detailOpen = ref(false)
 /** 详情抽屉只记节点 id，节点对象由快照派生，避免运行中数据被冻结 */
@@ -70,7 +74,7 @@ const MAX_CONCURRENT = 100000
 
 /* ---------- 主节点：任务创建 ---------- */
 
-const projectId = ref<number | null>(null)
+const projectId = usePageState<number | null>('cluster.project-id', null)
 const plans = ref<PlanSummary[]>([])
 const plansLoading = ref(false)
 const planId = ref<number | null>(null)
@@ -83,12 +87,12 @@ const planRequestTargets = ref<{ requestId: number; weight: number }[]>([])
 const planLoading = ref(false)
 const planLoadError = ref('')
 const environments = ref<Environment[]>([])
-const totalConcurrent = ref(20)
+const totalConcurrent = usePageState('cluster.total-concurrent', 20)
 const port = ref(17801)
 const pairTtlMin = ref(5)
-const masterName = ref('')
+const masterName = usePageState('cluster.master-name', '')
 /** 主控是否参与施压：关闭后只调度，不占并发也不进报告节点 */
-const masterParticipates = ref(true)
+const masterParticipates = usePageState('cluster.master-participates', true)
 const creating = ref(false)
 /** 一键开局：创建本地任务后继续创建公网任务并邀请设备时的忙碌态 */
 const creatingRelay = ref(false)
@@ -333,7 +337,7 @@ const audit = ref<VarAuditReport | null>(null)
 const weights = ref<Record<string, number>>({})
 const weightDirty = ref<Record<string, boolean>>({})
 /** 分配模式：auto 能力分配 / even 平均分配 / custom 自定义权重与范围 */
-const allocationMode = ref<'auto' | 'even' | 'custom'>('auto')
+const allocationMode = usePageState<'auto' | 'even' | 'custom'>('cluster.allocation-mode', 'auto')
 
 // 分配模式变化时同步给主控：自定义模式必须人工下发，其余模式重新武装
 watch(allocationMode, (mode) => {
@@ -1847,9 +1851,9 @@ async function copyDiagnostics() {
 /* ---------- 历史记录 ---------- */
 
 const historyLoading = ref(false)
-const historyStatus = ref('')
-const historyKeyword = ref('')
-const historyPage = ref(1)
+const historyStatus = usePageState('cluster.history-status', '')
+const historyKeyword = usePageState('cluster.history-keyword', '')
+const historyPage = usePageState('cluster.history-page', 1)
 const historyPageSize = 20
 const historyTotal = ref(0)
 const historyItems = ref<ClusterJobSummary[]>([])
@@ -2184,14 +2188,51 @@ async function invitePeer(peer: DiscoveredPeer) {
   }
 }
 
-onMounted(() => {
-  void refreshPresence()
-  presenceTimer = window.setInterval(() => void refreshPresence(), 2000)
-})
+let clusterRuntimeOn = false
 
-onBeforeUnmount(() => {
+/** 启动页面内的定时轮询与内网发现监听；保活切回时重新调用 */
+function startClusterRuntime() {
+  if (clusterRuntimeOn) return
+  clusterRuntimeOn = true
+  if (!timer) timer = window.setInterval(() => void tick(), 1000)
+  startLiveTimer()
+  document.addEventListener('visibilitychange', onVisibilityChange)
   if (presenceTimer) window.clearInterval(presenceTimer)
-})
+  presenceTimer = window.setInterval(() => void refreshPresence(), 2000)
+  void refreshPresence()
+  void loadSessions()
+  void loadSlaveSnapshot()
+  if (activeTab.value === 'history') void loadHistory()
+  if (activeTab.value === 'slave') void loadSlaveHistory()
+}
+
+/** 离开页面停掉定时器与内网发现，避免后台空转与 UDP 监听残留 */
+function stopClusterRuntime() {
+  if (!clusterRuntimeOn) return
+  clusterRuntimeOn = false
+  if (timer) {
+    window.clearInterval(timer)
+    timer = undefined
+  }
+  if (liveTimer) {
+    window.clearInterval(liveTimer)
+    liveTimer = undefined
+  }
+  if (presenceTimer) {
+    window.clearInterval(presenceTimer)
+    presenceTimer = undefined
+  }
+  if (discoveryTimer) {
+    window.clearInterval(discoveryTimer)
+    discoveryTimer = undefined
+  }
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (discoveryOn.value) {
+    discoveryOn.value = false
+    discovered.value = []
+    void api.clusterDiscoveryStop().catch(() => {})
+  }
+}
 
 onMounted(async () => {
   loadSlaveCache()
@@ -2220,9 +2261,6 @@ onMounted(async () => {
   } catch (error) {
     console.error('集群事件监听失败', error)
   }
-  timer = window.setInterval(() => void tick(), 1000)
-  startLiveTimer()
-  document.addEventListener('visibilitychange', onVisibilityChange)
   void loadProtocol()
   if (!projectStore.projects.length) {
     try {
@@ -2234,18 +2272,14 @@ onMounted(async () => {
   if (!projectId.value && projectStore.projects.length) {
     projectId.value = projectStore.projects[0].id
   }
-  void loadSessions()
-  void loadSlaveSnapshot()
 })
 
+// 保活缓存：离开暂停轮询与发现，回到页面恢复并从后端重新同步
+usePageActive(startClusterRuntime, stopClusterRuntime)
+
 onBeforeUnmount(() => {
+  stopClusterRuntime()
   for (const off of unlisteners) off()
-  if (timer) window.clearInterval(timer)
-  if (liveTimer) window.clearInterval(liveTimer)
-  if (discoveryTimer) window.clearInterval(discoveryTimer)
-  document.removeEventListener('visibilitychange', onVisibilityChange)
-  // 离开页面停掉内网发现监听，避免后端 UDP 监听残留、重进时开关状态失真
-  if (discoveryOn.value) void api.clusterDiscoveryStop().catch(() => {})
   // 关闭页面不中断任务：主从会话都归后端进程，页面只是视图
 })
 </script>

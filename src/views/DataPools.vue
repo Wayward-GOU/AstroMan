@@ -1,21 +1,27 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { usePageState } from '@/composables/usePageState'
+import { usePageActive } from '@/composables/usePageActive'
 import { message, Modal } from 'ant-design-vue'
 import { useRouter } from 'vue-router'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
+  DatabaseOutlined,
   DeleteOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SearchOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import * as api from '@/api'
 import type { PoolItemStatus, PoolItemView, PoolItemsPage, PoolSummary } from '@/types/models'
+
+defineOptions({ name: 'DataPools' })
 
 const router = useRouter()
 
@@ -23,8 +29,8 @@ const router = useRouter()
 
 const pools = ref<PoolSummary[]>([])
 const poolsLoading = ref(false)
-const poolSearch = ref('')
-const activePoolId = ref<number | null>(null)
+const poolSearch = usePageState('pools.search', '')
+const activePoolId = usePageState<number | null>('pools.active-id', null)
 
 const filteredPools = computed(() => {
   const keyword = poolSearch.value.trim().toLowerCase()
@@ -36,11 +42,24 @@ const activePool = computed(
   () => pools.value.find((pool) => pool.id === activePoolId.value) ?? null,
 )
 
-/** 动态列较多时给出表格最小总宽度，避免列被挤压；系统列宽与模板保持一致 */
-const itemTableScrollX = computed(() => {
-  const dynamicColumns = activePool.value?.columns?.length ?? 0
-  return 64 + dynamicColumns * 160 + 96 + 72 + 64 + 110 + 190
+const poolStats = computed(() => {
+  const list = pools.value
+  const totalItems = list.reduce((sum, pool) => sum + (pool.itemCount ?? 0), 0)
+  const activeItems = list.reduce((sum, pool) => sum + (pool.activeCount ?? 0), 0)
+  return {
+    pools: list.length,
+    totalItems,
+    activeItems,
+    rate: totalItems ? Math.round((activeItems / totalItems) * 100) : 0,
+    sensitive: list.filter((pool) => pool.sensitive).length,
+  }
 })
+
+function poolActivePct(pool: PoolSummary) {
+  const total = pool.itemCount || 0
+  if (!total) return 0
+  return Math.min(100, Math.round(((pool.activeCount ?? 0) / total) * 100))
+}
 
 async function loadPools(selectId?: number) {
   poolsLoading.value = true
@@ -255,19 +274,10 @@ function deletePool(pool: PoolSummary) {
 
 const pageData = ref<PoolItemsPage | null>(null)
 const itemsLoading = ref(false)
-const page = ref(1)
-const pageSize = ref(50)
-const itemSearch = ref('')
-const statusFilter = ref<PoolItemStatus | ''>('')
-
-const statusOptions: Array<{ value: PoolItemStatus | ''; label: string }> = [
-  { value: '', label: '全部状态' },
-  { value: 'active', label: '可用' },
-  { value: 'cooling', label: '冷却中' },
-  { value: 'invalid', label: '失效' },
-  { value: 'expired', label: '已过期' },
-  { value: 'disabled', label: '已停用' },
-]
+const page = usePageState('pools.page', 1)
+const pageSize = usePageState('pools.page-size', 50)
+const itemSearch = usePageState('pools.item-search', '')
+const statusFilter = usePageState<PoolItemStatus | ''>('pools.status', '')
 
 const STATUS_LABELS: Record<string, string> = {
   active: '可用',
@@ -277,12 +287,12 @@ const STATUS_LABELS: Record<string, string> = {
   disabled: '已停用',
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  active: 'green',
-  cooling: 'gold',
-  invalid: 'red',
-  expired: 'volcano',
-  disabled: 'default',
+const STATUS_TONES: Record<string, string> = {
+  active: 'ok',
+  cooling: 'warn',
+  invalid: 'bad',
+  expired: 'bad',
+  disabled: 'muted',
 }
 
 async function loadItems() {
@@ -580,8 +590,8 @@ function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status
 }
 
-function statusColor(status: string): string {
-  return STATUS_COLORS[status] ?? 'default'
+function statusTone(status: string): string {
+  return STATUS_TONES[status] ?? 'muted'
 }
 
 /* ---------- Token 刷新配置（v19） ---------- */
@@ -670,6 +680,25 @@ async function init() {
 
 void init()
 
+// 保活缓存：离开页面立即清空明文视图并停止搜索防抖；回来时刷新池与条目
+let poolsActivatedOnce = false
+usePageActive(
+  () => {
+    if (poolsActivatedOnce) {
+      void loadPools()
+      void loadItems()
+    }
+    poolsActivatedOnce = true
+  },
+  () => {
+    if (searchTimer) {
+      window.clearTimeout(searchTimer)
+      searchTimer = undefined
+    }
+    clearReveals()
+  },
+)
+
 onBeforeUnmount(() => {
   if (searchTimer) window.clearTimeout(searchTimer)
   clearReveals()
@@ -689,28 +718,56 @@ onBeforeUnmount(() => {
       </a-button>
     </PageHeader>
 
+    <div class="overview-grid">
+      <div class="fm-card overview-card">
+        <span class="overview-label">数据池</span>
+        <b class="overview-value mono">{{ poolStats.pools }}</b>
+        <span class="overview-hint">{{ poolStats.sensitive }} 个敏感池</span>
+      </div>
+      <div class="fm-card overview-card">
+        <span class="overview-label">条目总数</span>
+        <b class="overview-value mono">{{ poolStats.totalItems.toLocaleString() }}</b>
+        <span class="overview-hint">跨全部数据池汇总</span>
+      </div>
+      <div class="fm-card overview-card">
+        <span class="overview-label">可用条目</span>
+        <b class="overview-value mono ok">{{ poolStats.activeItems.toLocaleString() }}</b>
+        <span class="overview-hint">占全部条目 {{ poolStats.rate }}%</span>
+      </div>
+      <div class="fm-card overview-card">
+        <span class="overview-label">当前选中</span>
+        <b class="overview-value">{{ activePool?.name || '—' }}</b>
+        <span class="overview-hint">
+          {{ activePool ? `${activePool.itemCount} 条 · ${activePool.columns.length} 列` : '从左侧选择或新建数据池' }}
+        </span>
+      </div>
+    </div>
+
     <div class="pools-layout">
       <!-- 左侧：池列表与新建 -->
       <aside class="pane pool-side">
         <div class="pane-head">
-          <span>数据池</span>
-          <span class="pane-count">{{ pools.length }}</span>
+          <div class="pane-heading">
+            <span class="pane-head-icon"><DatabaseOutlined /></span>
+            <span>数据池</span>
+            <span class="pane-count">{{ pools.length }}</span>
+          </div>
         </div>
 
-        <div class="create-box">
-          <a-button type="primary" size="small" block @click="openCreatePool">
+        <div class="side-tools">
+          <a-button type="primary" block @click="openCreatePool">
             <template #icon><PlusOutlined /></template>
             新建数据池
           </a-button>
+          <a-input
+            v-model:value="poolSearch"
+            allow-clear
+            placeholder="搜索池名称"
+            class="pool-search"
+          >
+            <template #prefix><SearchOutlined /></template>
+          </a-input>
         </div>
-
-        <a-input
-          v-model:value="poolSearch"
-          size="small"
-          allow-clear
-          placeholder="搜索池名称"
-          class="pool-search"
-        />
 
         <a-spin :spinning="poolsLoading">
           <div class="pool-list">
@@ -721,12 +778,32 @@ onBeforeUnmount(() => {
               :class="{ active: pool.id === activePoolId }"
               @click="activePoolId = pool.id"
             >
-              <div class="pool-list-main">
-                <span class="pool-list-name">{{ pool.name }}</span>
-                <a-tag :color="pool.kind === 'token' ? 'blue' : 'default'" class="tiny-tag">
-                  {{ pool.kind === 'token' ? 'Token' : '参数' }}
-                </a-tag>
-                <a-tag v-if="pool.sensitive" color="orange" class="tiny-tag">敏感</a-tag>
+              <div class="pool-list-top">
+                <div class="pool-list-main">
+                  <span class="pool-list-name">{{ pool.name }}</span>
+                  <span class="kind-pill" :class="pool.kind">
+                    {{ pool.kind === 'token' ? 'Token' : '参数' }}
+                  </span>
+                  <span v-if="pool.sensitive" class="sensitive-pill">敏感</span>
+                </div>
+                <button
+                  type="button"
+                  class="pool-delete"
+                  title="删除数据池"
+                  @click.stop="deletePool(pool)"
+                >
+                  <DeleteOutlined />
+                </button>
+              </div>
+              <div class="pool-health">
+                <div class="pool-health-track">
+                  <span
+                    class="pool-health-bar"
+                    :class="{ warn: poolActivePct(pool) < 60 }"
+                    :style="{ width: `${poolActivePct(pool)}%` }"
+                  />
+                </div>
+                <span class="pool-health-pct mono">{{ poolActivePct(pool) }}%</span>
               </div>
               <div class="pool-list-meta">
                 <span>{{ pool.itemCount }} 条</span>
@@ -734,31 +811,47 @@ onBeforeUnmount(() => {
                 <span v-if="(pool.invalidCount ?? 0) > 0" class="dot-bad">
                   失效 {{ pool.invalidCount }}
                 </span>
-                <a-button size="small" type="link" danger @click.stop="deletePool(pool)">
-                  删除
-                </a-button>
+                <span v-if="pool.expiredCount" class="dot-warn">过期 {{ pool.expiredCount }}</span>
               </div>
             </div>
-            <div v-if="!filteredPools.length" class="empty">还没有池，先在上方新建一个</div>
+            <div v-if="!filteredPools.length" class="side-empty">
+              <span class="side-empty-icon"><DatabaseOutlined /></span>
+              <strong>{{ poolSearch.trim() ? '没有匹配的数据池' : '还没有数据池' }}</strong>
+              <span>{{ poolSearch.trim() ? '换个关键词试试' : '新建一个池，集中管理 Token 或业务参数' }}</span>
+              <a-button v-if="!poolSearch.trim()" size="small" type="primary" ghost @click="openCreatePool">
+                新建数据池
+              </a-button>
+            </div>
           </div>
         </a-spin>
+
+        <div class="side-foot">
+          <span>新建后可编辑列、导入 Excel 或文本</span>
+        </div>
       </aside>
 
       <!-- 右侧：条目详情 -->
       <section class="pane pool-detail">
         <template v-if="activePoolId">
           <div class="detail-head">
-            <div>
-              <div class="detail-title">{{ activePool?.name }}</div>
+            <div class="detail-title-box">
+              <div class="detail-title-row">
+                <span class="detail-icon"><DatabaseOutlined /></span>
+                <div class="detail-title">{{ activePool?.name }}</div>
+                <span class="kind-pill" :class="activePool?.kind">
+                  {{ activePool?.kind === 'token' ? 'Token 池' : '参数池' }}
+                </span>
+                <span v-if="activePool?.sensitive" class="sensitive-pill">默认脱敏</span>
+              </div>
               <div class="detail-sub">
-                {{ activePool?.kind === 'token' ? 'Token 池' : '参数池' }} ·
-                {{ activePool?.sensitive ? '默认脱敏' : '可直接查看' }}
+                {{ activePool?.sensitive ? '明文需二次确认，显示 30 秒后自动隐藏' : '条目值可直接查看' }}
+                · 共 {{ activePool?.itemCount ?? 0 }} 条
               </div>
               <div class="detail-columns">
-                <span class="detail-columns-label">列：</span>
-                <a-tag v-for="col in activePool?.columns ?? []" :key="col" class="tiny-tag">
+                <span class="detail-columns-label">列定义</span>
+                <span v-for="col in activePool?.columns ?? []" :key="col" class="column-pill mono">
                   {{ col }}
-                </a-tag>
+                </span>
               </div>
             </div>
             <div class="detail-actions">
@@ -779,140 +872,165 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="health-row" v-if="pageData">
+          <div v-if="pageData" class="health-row">
             <button
               class="health-chip"
               :class="{ active: statusFilter === '' }"
               @click="statusFilter = ''"
             >
-              全部 <b>{{ pageData.health.total }}</b>
+              <span>全部</span>
+              <b class="mono">{{ pageData.health.total }}</b>
             </button>
             <button
               class="health-chip ok"
               :class="{ active: statusFilter === 'active' }"
               @click="statusFilter = 'active'"
             >
-              可用 <b>{{ pageData.health.active }}</b>
+              <span>可用</span>
+              <b class="mono">{{ pageData.health.active }}</b>
             </button>
             <button
               class="health-chip warn"
               :class="{ active: statusFilter === 'cooling' }"
               @click="statusFilter = 'cooling'"
             >
-              冷却 <b>{{ pageData.health.cooling }}</b>
+              <span>冷却</span>
+              <b class="mono">{{ pageData.health.cooling }}</b>
             </button>
             <button
               class="health-chip bad"
               :class="{ active: statusFilter === 'invalid' }"
               @click="statusFilter = 'invalid'"
             >
-              失效 <b>{{ pageData.health.invalid }}</b>
+              <span>失效</span>
+              <b class="mono">{{ pageData.health.invalid }}</b>
             </button>
             <button
               class="health-chip bad"
               :class="{ active: statusFilter === 'expired' }"
               @click="statusFilter = 'expired'"
             >
-              过期 <b>{{ pageData.health.expired }}</b>
+              <span>过期</span>
+              <b class="mono">{{ pageData.health.expired }}</b>
             </button>
             <button
               class="health-chip muted"
               :class="{ active: statusFilter === 'disabled' }"
               @click="statusFilter = 'disabled'"
             >
-              停用 <b>{{ pageData.health.disabled }}</b>
+              <span>停用</span>
+              <b class="mono">{{ pageData.health.disabled }}</b>
             </button>
           </div>
 
           <div class="toolbar">
             <a-input
               v-model:value="itemSearch"
-              size="small"
               allow-clear
               placeholder="搜索条目（任意列）"
               class="item-search"
-            />
-            <a-select v-model:value="statusFilter" size="small" class="status-select">
-              <a-select-option v-for="option in statusOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </a-select-option>
-            </a-select>
+            >
+              <template #prefix><SearchOutlined /></template>
+            </a-input>
+            <span class="toolbar-hint">
+              {{ statusFilter ? `当前筛选：${statusLabel(statusFilter)}` : '显示全部状态' }}
+              <template v-if="pageData"> · 共 {{ pageData.total }} 条</template>
+            </span>
           </div>
 
-          <a-table
-            :data-source="pageData?.items ?? []"
-            :loading="itemsLoading"
-            row-key="id"
-            size="small"
-            :pagination="false"
-            :scroll="{ x: itemTableScrollX }"
-            class="item-table"
-          >
-            <a-table-column title="#" key="index" :width="64">
-              <template #default="{ record }">{{ record.index }}</template>
-            </a-table-column>
-            <a-table-column
-              v-for="(col, colIndex) in activePool?.columns ?? []"
-              :key="`col-${col}`"
-              :title="col"
-            >
-              <template #default="{ record }">
-                <span class="mono item-value">
-                  {{ revealed[record.id]?.[col] ?? record.data?.[col] ?? '—' }}
-                </span>
-                <a-tag
-                  v-if="colIndex === 0 && revealed[record.id]"
-                  color="red"
-                  class="tiny-tag"
-                >
-                  明文 {{ revealLeft[record.id] }}s
-                </a-tag>
-              </template>
-            </a-table-column>
-            <a-table-column title="状态" key="status" :width="96">
-              <template #default="{ record }">
-                <a-tag :color="statusColor(record.status)" class="tiny-tag">
-                  {{ statusLabel(record.status) }}
-                </a-tag>
-              </template>
-            </a-table-column>
-            <a-table-column title="权重" key="weight" :width="72">
-              <template #default="{ record }">{{ record.weight }}</template>
-            </a-table-column>
-            <a-table-column title="失败" key="fail" :width="64">
-              <template #default="{ record }">{{ record.failCount }}</template>
-            </a-table-column>
-            <a-table-column title="最近使用" key="lastUsed" :width="110">
-              <template #default="{ record }">{{ fmtTime(record.lastUsedAt) }}</template>
-            </a-table-column>
-            <a-table-column title="操作" key="actions" :width="190">
-              <template #default="{ record }">
-                <a-button
-                  size="small"
-                  type="link"
-                  @click="revealItem(record)"
-                >
-                  <template #icon>
-                    <EyeInvisibleOutlined v-if="revealed[record.id]" />
-                    <EyeOutlined v-else />
-                  </template>
-                  {{ revealed[record.id] ? '隐藏' : '显示明文' }}
+          <div class="item-table-wrap">
+            <div v-if="itemsLoading" class="table-loading"><a-spin /></div>
+            <div v-if="(pageData?.items ?? []).length" class="item-table-scroll">
+              <table
+                class="item-table"
+                :style="{
+                  minWidth: `${Math.max(760, 520 + Math.max(0, (activePool?.columns.length ?? 1) - 2) * 130)}px`,
+                }"
+              >
+                <thead>
+                  <tr>
+                    <th class="col-index">#</th>
+                    <th v-for="col in activePool?.columns ?? []" :key="`h-${col}`">{{ col }}</th>
+                    <th class="col-status">状态</th>
+                    <th class="col-num">权重</th>
+                    <th class="col-num">失败</th>
+                    <th class="col-time">最近使用</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="record in pageData?.items ?? []" :key="record.id">
+                    <td class="col-index mono">{{ record.index }}</td>
+                    <td
+                      v-for="(col, colIndex) in activePool?.columns ?? []"
+                      :key="`c-${record.id}-${col}`"
+                    >
+                      <div class="value-cell">
+                        <span class="mono item-value">
+                          {{ revealed[record.id]?.[col] ?? record.data?.[col] ?? '—' }}
+                        </span>
+                        <span v-if="colIndex === 0 && revealed[record.id]" class="reveal-pill">
+                          明文 {{ revealLeft[record.id] }}s
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <span class="status-pill" :class="statusTone(record.status)">
+                        {{ statusLabel(record.status) }}
+                      </span>
+                    </td>
+                    <td class="col-num mono">{{ record.weight }}</td>
+                    <td class="col-num mono" :class="{ 'bad-num': record.failCount > 0 }">
+                      {{ record.failCount }}
+                    </td>
+                    <td class="col-time">{{ fmtTime(record.lastUsedAt) }}</td>
+                    <td class="col-actions">
+                      <div class="row-actions">
+                        <a-button size="small" type="link" @click="revealItem(record)">
+                          <template #icon>
+                            <EyeInvisibleOutlined v-if="revealed[record.id]" />
+                            <EyeOutlined v-else />
+                          </template>
+                          {{ revealed[record.id] ? '隐藏' : '显示明文' }}
+                        </a-button>
+                        <a-button size="small" type="link" @click="toggleItem(record)">
+                          {{ record.enabled ? '停用' : '启用' }}
+                        </a-button>
+                        <a-button size="small" type="link" danger title="删除条目" @click="removeItem(record)">
+                          <template #icon><DeleteOutlined /></template>
+                        </a-button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else-if="!itemsLoading" class="items-empty">
+              <span class="items-empty-icon"><DatabaseOutlined /></span>
+              <strong>{{ itemSearch.trim() || statusFilter ? '没有匹配的条目' : '这个池还没有条目' }}</strong>
+              <span>
+                {{
+                  itemSearch.trim() || statusFilter
+                    ? '调整搜索关键词或状态筛选后再看'
+                    : '支持 Excel 导入与文本批量粘贴；敏感池的明文默认脱敏显示'
+                }}
+              </span>
+              <div v-if="!itemSearch.trim() && !statusFilter" class="items-empty-actions">
+                <a-button size="small" :loading="excelBusy" @click="downloadTemplate">
+                  下载 Excel 模板
                 </a-button>
-                <a-button size="small" type="link" @click="toggleItem(record)">
-                  {{ record.enabled ? '停用' : '启用' }}
+                <a-button size="small" type="primary" :loading="excelBusy" @click="importExcel">
+                  导入 Excel
                 </a-button>
-                <a-button size="small" type="link" danger @click="removeItem(record)">
-                  <template #icon><DeleteOutlined /></template>
-                </a-button>
-              </template>
-            </a-table-column>
-          </a-table>
+              </div>
+            </div>
+          </div>
 
-          <div class="pager">
+          <div v-if="pageData && pageData.total > 0" class="pager">
             <a-pagination
               :current="page"
               :page-size="pageSize"
-              :total="pageData?.total ?? 0"
+              :total="pageData.total"
               :show-size-changer="true"
               :page-size-options="['20', '50', '100', '200']"
               size="small"
@@ -921,16 +1039,20 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="import-box">
-            <div class="import-head">批量导入</div>
-            <div class="import-actions">
-              <a-button size="small" :loading="excelBusy" @click="downloadTemplate">
-                下载 Excel 模板
-              </a-button>
-              <a-button size="small" type="primary" :loading="excelBusy" @click="importExcel">
-                导入 Excel
-              </a-button>
+            <div class="import-head">
+              <div>
+                <div class="import-title">批量导入</div>
+                <div class="hint">Excel 表头必须与列名一致，首列必填</div>
+              </div>
+              <div class="import-actions">
+                <a-button size="small" :loading="excelBusy" @click="downloadTemplate">
+                  下载 Excel 模板
+                </a-button>
+                <a-button size="small" type="primary" :loading="excelBusy" @click="importExcel">
+                  导入 Excel
+                </a-button>
+              </div>
             </div>
-            <div class="hint">Excel 表头必须与列名一致，首列必填。</div>
 
             <a-collapse ghost class="import-collapse">
               <a-collapse-panel key="text" header="文本导入">
@@ -953,7 +1075,15 @@ onBeforeUnmount(() => {
             </a-collapse>
           </div>
         </template>
-        <div v-else class="empty detail-empty">选择左侧的数据池查看条目</div>
+        <div v-else class="detail-empty">
+          <span class="detail-empty-icon"><DatabaseOutlined /></span>
+          <strong>选择或新建一个数据池</strong>
+          <span>数据池用于压测与批量运行时的参数、Token 轮换；支持自定义列、健康度与 Excel 导入。</span>
+          <a-button type="primary" @click="openCreatePool">
+            <template #icon><PlusOutlined /></template>
+            新建数据池
+          </a-button>
+        </div>
       </section>
     </div>
 
@@ -1149,10 +1279,55 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.overview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 11px 14px;
+  background: linear-gradient(135deg, var(--fm-surface), var(--fm-surface-alt));
+}
+
+.overview-label {
+  font-family: var(--fm-font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--fm-brass-text);
+}
+
+.overview-value {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--fm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-value.ok {
+  color: var(--fm-success);
+}
+
+.overview-hint {
+  font-size: 10.5px;
+  color: var(--fm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pools-layout {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 292px minmax(0, 1fr);
+  gap: 14px;
   align-items: start;
 }
 
@@ -1168,14 +1343,36 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   height: 44px;
-  padding: 0 14px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--fm-border);
   font-size: 13px;
   font-weight: 600;
 }
 
+.pane-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pane-head-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-size: 12px;
+}
+
 .pane-count {
-  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface-alt);
+  font-size: 10px;
+  font-weight: 500;
   color: var(--fm-muted);
 }
 
@@ -1187,30 +1384,31 @@ onBeforeUnmount(() => {
   flex-direction: column;
 }
 
-.create-box {
+.side-tools {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 8px;
-  align-items: center;
-  padding: 12px 12px 8px;
+  flex: none;
+  padding: 10px 10px 10px;
   border-bottom: 1px dashed var(--fm-border);
 }
 
 .pool-search {
-  margin: 10px 12px 4px;
   width: auto;
 }
 
 .pool-list {
   overflow-y: auto;
-  padding: 6px 8px 12px;
+  padding: 6px 7px 10px;
 }
 
 .pool-list-item {
-  padding: 9px 10px;
+  padding: 9px 9px 8px;
   border-radius: var(--fm-radius);
   cursor: pointer;
   border: 1px solid transparent;
+  transition: background var(--fm-dur-fast) var(--fm-ease),
+    border-color var(--fm-dur-fast) var(--fm-ease);
 }
 
 .pool-list-item:hover {
@@ -1218,28 +1416,143 @@ onBeforeUnmount(() => {
 }
 
 .pool-list-item.active {
-  background: var(--fm-primary-soft);
-  border-color: var(--fm-primary);
+  background: linear-gradient(
+    135deg,
+    var(--fm-primary-soft),
+    color-mix(in srgb, var(--fm-primary-soft) 55%, var(--fm-surface))
+  );
+  border-color: color-mix(in srgb, var(--fm-primary) 55%, var(--fm-border));
+}
+
+.pool-list-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .pool-list-main {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .pool-list-name {
   font-size: 12.5px;
   font-weight: 600;
+  color: var(--fm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.pool-delete {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--fm-radius-sm);
+  background: transparent;
+  font-size: 11px;
+  color: var(--fm-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--fm-dur-fast) var(--fm-ease),
+    color var(--fm-dur-fast) var(--fm-ease),
+    background var(--fm-dur-fast) var(--fm-ease);
+}
+
+.pool-list-item:hover .pool-delete,
+.pool-list-item.active .pool-delete,
+.pool-delete:focus-visible {
+  opacity: 1;
+}
+
+.pool-delete:hover {
+  color: var(--fm-danger);
+  background: var(--fm-danger-soft);
+}
+
+.kind-pill,
+.sensitive-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--fm-radius-pill);
+  font-size: 9.5px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.kind-pill {
+  background: var(--fm-surface-alt);
+  border-color: var(--fm-border);
+  color: var(--fm-text-2);
+}
+
+.kind-pill.token {
+  background: var(--fm-method-put-soft);
+  color: var(--fm-method-put);
+}
+
+.kind-pill.parameter {
+  background: var(--fm-method-get-soft);
+  color: var(--fm-method-get);
+}
+
+.sensitive-pill {
+  background: var(--fm-warning-soft);
+  color: var(--fm-warning);
+}
+
+.pool-health {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.pool-health-track {
+  flex: 1;
+  height: 3px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface-alt);
+  overflow: hidden;
+}
+
+.pool-health-bar {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--fm-success);
+}
+
+.pool-health-bar.warn {
+  background: var(--fm-warning);
+}
+
+.pool-health-pct {
+  width: 30px;
+  text-align: right;
+  font-size: 9.5px;
+  color: var(--fm-muted);
 }
 
 .pool-list-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 5px;
-  font-size: 11px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 6px;
+  font-size: 10.5px;
   color: var(--fm-muted);
 }
 
@@ -1251,6 +1564,52 @@ onBeforeUnmount(() => {
   color: var(--fm-danger);
 }
 
+.dot-warn {
+  color: var(--fm-warning);
+}
+
+.side-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--fm-muted);
+}
+
+.side-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  margin-bottom: 4px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-size: 16px;
+}
+
+.side-empty strong {
+  font-size: 12px;
+  color: var(--fm-text-2);
+}
+
+.side-empty .ant-btn {
+  margin-top: 8px;
+}
+
+.side-foot {
+  flex: none;
+  padding: 8px 12px;
+  border-top: 1px solid var(--fm-border);
+  background: var(--fm-surface-alt);
+  font-size: 10px;
+  color: var(--fm-muted);
+}
+
 .tiny-tag {
   font-size: 10px;
   line-height: 16px;
@@ -1259,7 +1618,8 @@ onBeforeUnmount(() => {
 }
 
 .pool-detail {
-  padding: 14px 16px 18px;
+  padding: 16px 18px 20px;
+  min-height: 360px;
 }
 
 .detail-head {
@@ -1268,76 +1628,127 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
-.detail-head > div:first-child {
+.detail-title-box {
   min-width: 0;
 }
 
-.detail-title {
+.detail-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detail-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--fm-radius);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
   font-size: 15px;
+}
+
+.detail-title {
+  font-size: 16px;
   font-weight: 600;
+  color: var(--fm-text);
 }
 
 .detail-sub {
+  margin-top: 5px;
   font-size: 11px;
   color: var(--fm-muted);
-  margin-top: 3px;
 }
 
 .detail-columns {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
+  gap: 5px;
+  margin-top: 7px;
 }
 
 .detail-columns-label {
-  font-size: 11px;
+  font-size: 10px;
   color: var(--fm-muted);
 }
 
-/* 长列名不撑破详情头部，超长时省略 */
-.detail-columns :deep(.ant-tag) {
-  max-width: 220px;
+.column-pill {
+  max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-surface-alt);
+  font-size: 10px;
+  color: var(--fm-text-2);
 }
 
 .detail-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+  align-items: flex-start;
 }
 
 .health-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
   margin-bottom: 12px;
 }
 
 .health-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 10px;
   border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
   background: var(--fm-surface);
   color: var(--fm-text-2);
-  border-radius: 999px;
-  padding: 3px 12px;
-  font-size: 11.5px;
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
+  transition: border-color var(--fm-dur-fast) var(--fm-ease),
+    background var(--fm-dur-fast) var(--fm-ease);
+}
+
+.health-chip span {
+  font-size: 10px;
+  color: var(--fm-muted);
 }
 
 .health-chip b {
-  margin-left: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--fm-text);
   font-variant-numeric: tabular-nums;
+}
+
+.health-chip:hover {
+  border-color: var(--fm-border-strong);
+  background: var(--fm-surface-alt);
 }
 
 .health-chip.active {
   border-color: var(--fm-primary);
-  color: var(--fm-primary);
   background: var(--fm-primary-soft);
+}
+
+.health-chip.active span {
+  color: var(--fm-primary);
 }
 
 .health-chip.ok b {
@@ -1345,7 +1756,7 @@ onBeforeUnmount(() => {
 }
 
 .health-chip.warn b {
-  color: #9c6414;
+  color: var(--fm-warning);
 }
 
 .health-chip.bad b {
@@ -1361,17 +1772,213 @@ onBeforeUnmount(() => {
 }
 
 .item-search {
-  flex: 1 1 180px;
-  max-width: 260px;
+  width: 260px;
+  max-width: 62vw;
 }
 
-.status-select {
-  width: 120px;
+.toolbar-hint {
+  font-size: 10.5px;
+  color: var(--fm-muted);
+}
+
+.item-table-wrap {
+  position: relative;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
+  overflow: hidden;
+  background: var(--fm-surface);
+}
+
+.table-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--fm-surface) 72%, transparent);
+}
+
+.item-table-scroll {
+  overflow: auto;
+  max-height: 460px;
+}
+
+.item-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.item-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 10px;
+  text-align: left;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--fm-muted);
+  background: var(--fm-surface-alt);
+  border-bottom: 1px solid var(--fm-border);
+  white-space: nowrap;
+}
+
+.item-table td {
+  padding: 8px 10px;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--fm-border);
+  color: var(--fm-text-2);
+}
+
+.item-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.item-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--fm-surface-alt) 70%, transparent);
+}
+
+.col-index {
+  width: 40px;
+  text-align: right;
+  color: var(--fm-muted);
+}
+
+.item-table th.col-index {
+  text-align: right;
+}
+
+.col-status {
+  width: 74px;
+}
+
+.col-num {
+  width: 52px;
+  text-align: right;
+}
+
+.item-table th.col-num {
+  text-align: right;
+}
+
+.bad-num {
+  color: var(--fm-danger);
+  font-weight: 600;
+}
+
+.col-time {
+  width: 96px;
+  color: var(--fm-muted);
+  white-space: nowrap;
+}
+
+.col-actions {
+  width: 176px;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-wrap: nowrap;
+}
+
+.row-actions :deep(.ant-btn) {
+  height: 22px;
+  padding: 0 4px;
+  font-size: 10.5px;
+}
+
+.value-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .item-value {
-  font-size: 11.5px;
+  font-size: 11px;
   word-break: break-all;
+  color: var(--fm-text);
+}
+
+.reveal-pill {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-danger-soft);
+  color: var(--fm-danger);
+  font-size: 9.5px;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--fm-radius-pill);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.status-pill.ok {
+  color: var(--fm-success);
+  background: var(--fm-success-soft);
+}
+
+.status-pill.warn {
+  color: var(--fm-warning);
+  background: var(--fm-warning-soft);
+}
+
+.status-pill.bad {
+  color: var(--fm-danger);
+  background: var(--fm-danger-soft);
+}
+
+.status-pill.muted {
+  color: var(--fm-muted);
+  background: var(--fm-surface-alt);
+  border-color: var(--fm-border);
+}
+
+.items-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 44px 20px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--fm-muted);
+}
+
+.items-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  margin-bottom: 4px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-size: 18px;
+}
+
+.items-empty strong {
+  font-size: 12.5px;
+  color: var(--fm-text-2);
+}
+
+.items-empty-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
 }
 
 .pager {
@@ -1382,25 +1989,35 @@ onBeforeUnmount(() => {
 
 .import-box {
   margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px dashed var(--fm-border);
+  padding: 12px 14px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
+  background: var(--fm-surface-alt);
 }
 
 .import-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.import-title {
+  margin-bottom: 3px;
   font-size: 12px;
   font-weight: 600;
-  margin-bottom: 8px;
+  color: var(--fm-text);
 }
 
 .import-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 6px;
 }
 
 .import-collapse {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 .column-editor {
@@ -1451,19 +2068,47 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-.empty {
-  padding: 18px 12px;
+.detail-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 340px;
+  padding: 40px 20px;
   text-align: center;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--fm-muted);
 }
 
-.detail-empty {
-  padding: 60px 0;
+.detail-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 4px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-size: 20px;
+}
+
+.detail-empty strong {
+  font-size: 13px;
+  color: var(--fm-text-2);
+}
+
+.detail-empty .ant-btn {
+  margin-top: 10px;
 }
 
 /* 窄屏下左右并排会挤压表格，改为上下堆叠 */
 @media (max-width: 1080px) {
+  .overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .pools-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1471,6 +2116,10 @@ onBeforeUnmount(() => {
   .pool-side {
     position: static;
     max-height: none;
+  }
+
+  .health-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 </style>

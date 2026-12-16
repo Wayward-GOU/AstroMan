@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import { PlusOutlined, CheckCircleOutlined, EyeInvisibleOutlined, EyeOutlined } from '@ant-design/icons-vue'
 import AiSparkIcon from '@/components/AiSparkIcon.vue'
@@ -9,6 +9,8 @@ import { useAiAssistStore } from '@/stores/aiAssist'
 import { envAuditPrompt } from '@/utils/aiScenarios'
 import * as api from '@/api'
 import type { Environment, EnvVariable } from '@/types/models'
+
+defineOptions({ name: 'Environment' })
 
 const route = useRoute()
 const router = useRouter()
@@ -41,36 +43,119 @@ function aiAudit() {
   })
 }
 
-onMounted(load)
+/* ---------- 未保存检测与离开保护 ---------- */
+const savedVarsSnapshot = ref('')
+const savedScriptSnapshot = ref('')
+const unsavedOpen = ref(false)
+let unsavedResolve: ((choice: 'save' | 'discard' | 'cancel') => void) | null = null
+
+function varsSnapshot() {
+  return JSON.stringify(
+    variables.value.map((item) => ({ key: item.key, value: item.value, isSecret: item.isSecret })),
+  )
+}
+
+const dirty = computed(
+  () =>
+    Boolean(currentId.value) &&
+    (savedVarsSnapshot.value !== varsSnapshot() || savedScriptSnapshot.value !== envScript.value),
+)
+
+function askUnsaved(): Promise<'save' | 'discard' | 'cancel'> {
+  unsavedOpen.value = true
+  return new Promise((resolve) => {
+    unsavedResolve = resolve
+  })
+}
+
+function answerUnsaved(choice: 'save' | 'discard' | 'cancel') {
+  unsavedOpen.value = false
+  const resolve = unsavedResolve
+  unsavedResolve = null
+  resolve?.(choice)
+}
+
+async function resolveUnsaved(): Promise<boolean> {
+  if (!dirty.value) return true
+  const choice = await askUnsaved()
+  if (choice === 'cancel') return false
+  if (choice === 'save') return await saveAll()
+  return true
+}
+
+onMounted(() => {
+  void load()
+})
+
+// 环境页被 keep-alive 缓存，切到其他页面时 route.params 也会变化；
+// 只有当前确实停留在环境页且项目 id 发生变化时才重新加载
+let loadedProjectId = projectId.value
+watch(
+  () => (route.name === 'environment' ? projectId.value : null),
+  (id) => {
+    if (!id || id === loadedProjectId) return
+    loadedProjectId = id
+    currentId.value = null
+    variables.value = []
+    envScript.value = ''
+    savedVarsSnapshot.value = ''
+    savedScriptSnapshot.value = ''
+    void load()
+  },
+)
+
+// 页面本身被 keep-alive 缓存，切走再回来草稿仍在；仅在切换项目（同路由参数变化）时提示保存
+onBeforeRouteUpdate(async () => await resolveUnsaved())
 
 async function load() {
   try {
     environments.value = await api.envList(projectId.value)
-    if (environments.value.length) {
-      select(environments.value.find((e) => e.isActive)?.id ?? environments.value[0].id)
+    if (!environments.value.length) {
+      currentId.value = null
+      variables.value = []
+      envScript.value = ''
+      savedVarsSnapshot.value = ''
+      savedScriptSnapshot.value = ''
+      return
     }
+    const keep = environments.value.find((item) => item.id === currentId.value)
+    const target = keep ?? environments.value.find((e) => e.isActive) ?? environments.value[0]
+    applySelect(target.id)
   } catch (e) {
     message.error(String(e))
   }
 }
 
-function select(id: number) {
+/** 直接切换编辑目标（不做未保存检查，供加载与保存流程内部使用） */
+function applySelect(id: number | null) {
   currentId.value = id
   const env = environments.value.find((e) => e.id === id)
   variables.value = (env?.variables ?? []).map((v) => ({ ...v }))
   envScript.value = env?.script ?? ''
+  showSecret.value = {}
+  savedVarsSnapshot.value = varsSnapshot()
+  savedScriptSnapshot.value = envScript.value
 }
 
-async function saveEnvScript() {
-  if (!currentId.value) return
+async function select(id: number) {
+  if (id === currentId.value) return
+  if (!(await resolveUnsaved())) return
+  applySelect(id)
+}
+
+async function saveEnvScript(): Promise<boolean> {
+  if (!currentId.value) return false
   scriptSaving.value = true
   try {
     await api.envScriptSave(currentId.value, envScript.value)
     const env = environments.value.find((e) => e.id === currentId.value)
     if (env) env.script = envScript.value
+    savedScriptSnapshot.value = envScript.value
     message.success('环境脚本已保存')
+    return true
   } catch (e) {
     message.error(String(e))
+    return false
   } finally {
     scriptSaving.value = false
   }
@@ -84,21 +169,34 @@ function removeVariable(index: number) {
   variables.value.splice(index, 1)
 }
 
-async function saveVariables() {
-  if (!currentId.value) return
+async function saveVariables(): Promise<boolean> {
+  if (!currentId.value) return false
   saving.value = true
   try {
-    await api.envVarSave(
-      currentId.value,
-      variables.value.map((v, i) => ({ ...v, sortOrder: i })),
-    )
-    await load()
+    const payload = variables.value.map((v, i) => ({ ...v, sortOrder: i }))
+    await api.envVarSave(currentId.value, payload)
+    const env = environments.value.find((e) => e.id === currentId.value)
+    if (env) env.variables = payload.map((item) => ({ ...item }))
+    savedVarsSnapshot.value = varsSnapshot()
     message.success('变量已保存')
+    return true
   } catch (e) {
     message.error(String(e))
+    return false
   } finally {
     saving.value = false
   }
+}
+
+/** 离开或切换环境前一次性保存变量与脚本；任一失败则阻止继续 */
+async function saveAll(): Promise<boolean> {
+  if (savedVarsSnapshot.value !== varsSnapshot()) {
+    if (!(await saveVariables())) return false
+  }
+  if (savedScriptSnapshot.value !== envScript.value) {
+    if (!(await saveEnvScript())) return false
+  }
+  return true
 }
 
 async function createEnv() {
@@ -122,7 +220,7 @@ async function activate(id: number) {
   try {
     await api.envActivate(projectId.value, id)
     await load()
-    select(id)
+    applySelect(id)
     message.success('已切换当前环境')
   } catch (e) {
     message.error(String(e))
@@ -161,6 +259,7 @@ function removeEnv(env: Environment) {
       title="环境变量"
       subtitle="请求里的 {{变量名}} 会被替换成当前环境变量、环境脚本或内置变量的值"
     >
+      <a-tag v-if="dirty" color="warning">有未保存修改</a-tag>
       <a-button :disabled="!current" @click="aiAudit">
         <template #icon><AiSparkIcon /></template>
         AI 体检
@@ -479,10 +578,37 @@ test('业务码为 0', () => assert(data.code === 0, `code=${data.code}`))</pre>
         @press-enter="createEnv"
       />
     </a-modal>
+
+    <a-modal
+      v-model:open="unsavedOpen"
+      title="有未保存的修改"
+      :footer="null"
+      :mask-closable="false"
+      @cancel="answerUnsaved('cancel')"
+    >
+      <p class="unsaved-tip">当前环境的变量或脚本还没有保存，请选择处理方式：</p>
+      <div class="unsaved-actions">
+        <a-button @click="answerUnsaved('cancel')">继续编辑</a-button>
+        <a-button danger @click="answerUnsaved('discard')">放弃修改</a-button>
+        <a-button type="primary" @click="answerUnsaved('save')">保存并继续</a-button>
+      </div>
+    </a-modal>
   </div>
 </template>
 
 <style scoped>
+.unsaved-tip {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  color: var(--fm-text-2);
+}
+
+.unsaved-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .layout {
   display: flex;
   gap: 16px;

@@ -6,7 +6,7 @@ AstroMan v2.0.2（2026-12-16 再次重发）— 修复 Windows 启动脚本杀�
 
 - 移除 Windows 包内 `start.bat` 与 oneclick 脚本中的后台隐藏 PowerShell 监视器（编码命令 + 隐藏进程 + 递归删除），消除被 Windows Defender 启发式判定为 `HEUR:Trojan/Vei.la` 的主要触发点。
 - Windows 直接运行包内 `start.bat` 现在退出后保留节点目录；oneclick 脚本仍在节点正常退出后清理，关闭窗口或强制结束后的残留用 `--exit` 清理。
-- 如果企业 EDR 仍拦截，先核对 Release / `manifest.json` 的 sha256，再按 `docs/agent-deployment.md` 的「Windows Defender 误报处理」恢复或仅排除节点目录，也可以直接运行 `astroman-agent.exe up --auto-accept --name win-01` 绕过批处理。
+- 如果企业 EDR 仍拦截，先核对 Release / `manifest.json` 的 sha256，再按 `docs/deployment/agent-deployment.md` 的「Windows Defender 误报处理」恢复或仅排除节点目录，也可以直接运行 `astroman-agent.exe up --auto-accept --name win-01` 绕过批处理。
 
 ### 下载
 - macOS 10.15+（Apple Silicon / Intel 通用）：`AstroMan_*_universal.dmg` + 一键安装脚本 `install-macos.sh`
@@ -17,7 +17,7 @@ AstroMan v2.0.2（2026-12-16 再次重发）— 修复 Windows 启动脚本杀�
   - Linux x86_64：`astroman-agent-linux-x86_64.tar.gz`（版本化 `astroman-agent-<版本>-linux-x86_64.tar.gz`）
   - macOS（Apple Silicon / Intel 通用）：`astroman-agent-macos-universal.tar.gz`（版本化 `astroman-agent-<版本>-macos-universal.tar.gz`）
   - Windows x86_64：`astroman-agent-windows-x86_64.zip`（版本化 `astroman-agent-<版本>-windows-x86_64.zip`）
-  - 均带 `.sha256` 与汇总 `manifest.json`；解压后直接 `./start.sh`（Windows 为 `start.bat`），完整命令与服务器发布配置见 [docs/agent-deployment.md](docs/agent-deployment.md)。
+  - 均带 `.sha256` 与汇总 `manifest.json`；解压后直接 `./start.sh`（Windows 为 `start.bat`），完整命令与服务器发布配置见 [docs/deployment/agent-deployment.md](docs/deployment/agent-deployment.md)。
 
 ### macOS 安装（推荐一键脚本）
 
@@ -26,7 +26,7 @@ curl -fLO https://github.com/Wayward-GOU/AstroMan/releases/download/v2.0.2/insta
 bash install-macos.sh v2.0.2
 ```
 
-> macOS dmg 为通用包，Intel 与 Apple Silicon 均无需单独下载；未公证应用首次打开拦截属正常，按 `docs/compatibility.md` 处理。
+> macOS dmg 为通用包，Intel 与 Apple Silicon 均无需单独下载；未公证应用首次打开拦截属正常，按 `docs/getting-started/compatibility.md` 处理。
 
 ### Windows 安装
 双击安装，可选语言与安装目录，当前用户安装无需管理员权限；标准包缺 WebView2 时自动联网补齐，离线包无需联网。
@@ -52,7 +52,7 @@ bash install-macos.sh v2.0.2
 
 **航仔与文档**
 - 航仔新增 `cluster_set_total` 工具；`plan_save` / `stress_start` 增加协议偏好与自动饱和参数校验（单机、至少 4 个递增阶段），工具描述、提示词、确认卡标签和 `tool_search` 关键词同步。
-- 航仔工具数更新为 148（135 业务 + 12 工具箱 + `tool_search`），集群域 23 个；README、CHANGELOG、路线图、`docs/quick-start.md`、`docs/load-testing.md`、`docs/agent-deployment.md`、`docs/ai-agent.md` 与相关 skill 已同步。
+- 航仔工具数更新为 148（135 业务 + 12 工具箱 + `tool_search`），集群域 23 个；README、CHANGELOG、路线图、`docs/getting-started/quick-start.md`、`docs/guides/load-testing.md`、`docs/deployment/agent-deployment.md`、`docs/guides/ai-agent.md` 与相关 skill 已同步。
 
 ### 升级说明
 - 桌面端：正常覆盖安装即可，数据、计划、报告与服务配置不受影响。

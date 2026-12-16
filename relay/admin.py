@@ -526,7 +526,7 @@ class _AdminRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, payload)
 
     def _handle_metrics(self) -> None:
-        """Prometheus 文本指标：抓取端用 Bearer token 鉴权（见 docs/relay-deployment.md）。"""
+        """Prometheus 文本指标：抓取端用 Bearer token 鉴权（见 docs/deployment/relay-deployment.md）。"""
         handler = getattr(self.provider, "metrics_prometheus", None)
         if not callable(handler):
             text = ""

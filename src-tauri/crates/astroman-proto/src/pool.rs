@@ -19,7 +19,7 @@ pub const E_POOL_BINDING_INVALID: &str = "POOL_BINDING_INVALID";
 pub const PER_ITEM_TOP: usize = 200;
 /// 同一个变量被多个池绑定：运行期后写入者会静默覆盖先写入者，按配置错误拦下
 ///
-/// 命名与技术方案 `docs/v1.1.2-tech-plan.md` 的池问题码表保持一致。
+/// 命名与技术方案 `docs/design/v1.1.2-tech-plan.md` 的池问题码表保持一致。
 pub const E_POOL_VAR_CONFLICT: &str = "POOL_VAR_CONFLICT";
 pub const E_POOL_SHARD_EMPTY: &str = "POOL_SHARD_EMPTY";
 pub const E_POOL_SLICE_GAP: &str = "POOL_SLICE_GAP";

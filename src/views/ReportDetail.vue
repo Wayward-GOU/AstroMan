@@ -23,6 +23,7 @@ import ScatterChart from '@/components/ScatterChart.vue'
 import BarChart from '@/components/BarChart.vue'
 import PieChart from '@/components/PieChart.vue'
 import { useAiAssistStore } from '@/stores/aiAssist'
+import { usePageState } from '@/composables/usePageState'
 import { reportReviewPrompt } from '@/utils/aiScenarios'
 import { formatDateTime } from '@/utils/datetime'
 import * as api from '@/api'
@@ -53,6 +54,8 @@ const router = useRouter()
  * 报告详情是整块替换的只读数据（长压测可达数万条采样），
  * 用 shallowRef 避免为每个采样点创建深层响应式代理。
  */
+defineOptions({ name: 'ReportDetail' })
+
 const detail = shallowRef<ReportDetail | null>(null)
 const loading = ref(true)
 const exporting = ref(false)
@@ -61,9 +64,9 @@ const includePoolStats = ref(true)
 
 const reportId = computed(() => Number(route.params.id))
 
-const requestFilter = ref<'all' | 'success' | 'failed'>('all')
+const requestFilter = usePageState<'all' | 'success' | 'failed'>('report-detail.filter', 'all')
 const requestPage = ref(1)
-const requestPageSize = ref(50)
+const requestPageSize = usePageState('report-detail.page-size', 50)
 const requestsLoading = ref(false)
 const requestPageData = ref<ReportRequestsPage | null>(null)
 
@@ -173,7 +176,10 @@ function onRequestPageChange(page: number, pageSize: number) {
   loadRequests()
 }
 
-onMounted(async () => {
+async function loadReport() {
+  loading.value = true
+  requestPage.value = 1
+  requestPageData.value = null
   try {
     detail.value = await api.reportGet(reportId.value)
   } catch (e) {
@@ -182,7 +188,20 @@ onMounted(async () => {
     loading.value = false
   }
   await loadRequests()
-})
+}
+
+onMounted(loadReport)
+
+// 保活缓存后切换不同报告需重新加载；切到其他页面（reportId 变 NaN）或返回同一报告时不重复加载
+let loadedReportId = reportId.value
+watch(
+  () => (route.name === 'report-detail' ? reportId.value : null),
+  (id) => {
+    if (!id || id === loadedReportId) return
+    loadedReportId = id
+    void loadReport()
+  },
+)
 
 const report = computed(() => detail.value?.report ?? null)
 

@@ -7,7 +7,6 @@
 
 use crate::capture::handler::CaptureHandler;
 use crate::capture::intercept::InterceptState;
-use crate::capture::llm_usage::UsageSink;
 use crate::capture::store::CaptureStore;
 use crate::capture::CaptureConfig;
 use hudsucker::certificate_authority::RcgenAuthority;
@@ -26,7 +25,6 @@ pub struct ProxyParts {
     pub config: CaptureConfig,
     pub store: Arc<CaptureStore>,
     pub intercept: Arc<InterceptState>,
-    pub usage_sink: Arc<UsageSink>,
 }
 
 /// 直连模式：仍用 hudsucker 的 `with_rustls_connector`，不改变既有行为。
@@ -34,7 +32,7 @@ pub async fn run<F>(parts: ProxyParts, shutdown: F) -> Result<(), String>
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let handler = CaptureHandler::new(parts.store, parts.config, parts.intercept, parts.usage_sink);
+    let handler = CaptureHandler::new(parts.store, parts.config, parts.intercept);
     Proxy::builder()
         .with_listener(parts.listener)
         .with_ca(parts.authority)
@@ -51,7 +49,7 @@ where
 
 /// 经上游 HTTP 代理转发：CONNECT 建隧道 → 隧道上做 TLS → 再交给 hudsucker。
 ///
-/// 这样客户端看到的仍是本机 MITM（能记 usage），实际出口仍是用户原来的代理，
+/// 这样客户端看到的仍是本机 MITM（可抓包 / 改包），实际出口仍是用户原来的代理，
 /// 不会把「本该出海的接口」变成直连。
 pub async fn run_via_upstream<F>(
     parts: ProxyParts,
@@ -61,7 +59,7 @@ pub async fn run_via_upstream<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let handler = CaptureHandler::new(parts.store, parts.config, parts.intercept, parts.usage_sink);
+    let handler = CaptureHandler::new(parts.store, parts.config, parts.intercept);
     let connector = upstream_connector(upstream)?;
     Proxy::builder()
         .with_listener(parts.listener)

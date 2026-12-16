@@ -12,7 +12,6 @@ pub mod ca;
 pub mod handler;
 pub mod har;
 pub mod intercept;
-pub mod llm_usage;
 pub mod pac;
 pub mod proxy;
 pub mod store;
@@ -118,8 +117,6 @@ pub struct CaptureManager {
     status: Arc<Mutex<CaptureStatus>>,
     store: Arc<CaptureStore>,
     intercept: Arc<InterceptState>,
-    /// 大模型用量记账（Token 看板的 capture 数据源）
-    usage_sink: Arc<llm_usage::UsageSink>,
     /// PAC 服务：自动捕获时随会话起停，停止后系统代理按 PAC 备份还原
     pac: Mutex<Option<pac::PacServer>>,
     control: Mutex<Control>,
@@ -145,7 +142,6 @@ impl CaptureManager {
             store: Arc::new(CaptureStore::new_with_limits(limits)),
             // 断点/映射/弱网规则落盘，重启后仍然生效
             intercept: Arc::new(InterceptState::load(&intercept_path(&data_dir))),
-            usage_sink: Arc::new(llm_usage::UsageSink::new(&data_dir)),
             pac: Mutex::new(None),
             control: Mutex::new(Control {
                 shutdown: None,
@@ -162,11 +158,6 @@ impl CaptureManager {
 
     pub fn data_dir(&self) -> &PathBuf {
         &self.data_dir
-    }
-
-    /// 用量记账落盘位置（Token 看板与抓包页共用）
-    pub fn usage_sink(&self) -> Arc<llm_usage::UsageSink> {
-        self.usage_sink.clone()
     }
 
     /// 拦截规则总览：规则、开关、挂起中的流量。
@@ -434,7 +425,6 @@ impl CaptureManager {
         let thread_config = config.clone();
         let thread_store = self.store.clone();
         let thread_intercept = self.intercept.clone();
-        let thread_sink = self.usage_sink.clone();
         let thread_data_dir = self.data_dir.clone();
         let spawned = std::thread::Builder::new()
             .name("capture-proxy".into())
@@ -466,7 +456,6 @@ impl CaptureManager {
                         config: thread_config,
                         store: thread_store,
                         intercept: thread_intercept,
-                        usage_sink: thread_sink,
                     };
                     match upstream {
                         // 有上游就建隧道再 TLS，出口仍是用户原来的代理

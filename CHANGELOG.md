@@ -32,7 +32,7 @@
 - **协议与自动饱和**：`StressConfig.protocol` 支持 auto / http1 / http2，HTTP/2 下剔除连接级头；单机阶梯模式支持自动饱和（2 倍递增，连续两档 QPS 增幅不足 5% 或单档错误率超过 5% 自动停止）；分布式明确拒绝自动饱和。
 - **集群与通用包**：配对阶段支持按每节点并发换算总并发（`cluster_master_set_total`），配置下发后锁定；池分片 v4 起强制加密并按 256 KB 分块下发，单节点上限 16 MB，旧节点不支持加密时明确失败；通用包新增预算参数 / 环境变量及安装脚本写入服务环境；默认自动接受邀请，修复无 Tokio 上下文时派发任务导致的闪退。
 - **航仔与文档**：新增 `cluster_set_total` 工具、协议 / 自动饱和参数校验和提示词；工具数更新为 148（135 业务 + 12 工具箱 + `tool_search`），集群域 23 个；同步 README、路线图、quick-start、部署文档、压测文档与相关 skill。
-- **Windows Defender 误报修复**：移除包内 `start.bat` 与 oneclick 脚本中的隐藏 PowerShell 监视器（编码命令 + 隐藏进程 + 递归删除），避免被启发式误报为 `HEUR:Trojan/Vei.la`；直接运行包内 `start.bat` 保留目录，oneclick 正常退出后再清理，残留用 `--exit`；处理步骤见 `docs/agent-deployment.md`「Windows Defender 误报处理」。
+- **Windows Defender 误报修复**：移除包内 `start.bat` 与 oneclick 脚本中的隐藏 PowerShell 监视器（编码命令 + 隐藏进程 + 递归删除），避免被启发式误报为 `HEUR:Trojan/Vei.la`；直接运行包内 `start.bat` 保留目录，oneclick 正常退出后再清理，残留用 `--exit`；处理步骤见 `docs/deployment/agent-deployment.md`「Windows Defender 误报处理」。
 
 本版完成通用压测包（astroman-agent）的独立拆分与「下载即启动」交付：把 `proto / engine / cluster / agent` 拆为独立 workspace crate，通用包二进制不再依赖 Tauri / GTK / WebKit；Release 在 tag 发布时自动打出三端解压即启动包并可选同步到服务器 `/app/astroman` 统一分发，同时补齐操作手册、版本同步与 CI 门禁。
 
@@ -41,7 +41,7 @@
 - **通用包一键启动**：新增 `astroman-agent up`；包内提供 `start.sh` / `start.bat` / `README.txt`；首次运行自动生成 `agent.json` 与 `data/`，升级不覆盖已有配置、令牌与数据；支持局域网在线池、配对码/审批加入、relay 常驻与一次性任务码；配置 `logLevel` 生效。
 - **Release 自动打包与分发**：`v*` tag 自动产出 Linux x86_64、macOS universal、Windows x86_64 三端包（版本化 + 固定最新别名 + `.sha256` + `manifest.json`）；macOS `lipo` 后重新 ad-hoc 签名并校验；打包后解压自检 `start.sh --help`；`agent_manifest` 上传安装脚本；新增 `agent_dist` 校验全部 sha256、上传 `agent-dist` artifact，并在配置 `AGENT_DIST_SSH_HOST` / `AGENT_DIST_SSH_KEY` 后自动同步到服务器 `/app/astroman`（`AGENT_DIST_PATH` 可覆盖）；新增 `deploy/agent/publish-dist.sh` 支持内网发布。
 - **修复与门禁**：`sync-version.mjs` 覆盖全部 workspace crate 版本，防止包名与二进制版本漂移；CI 修复 shell 语法检查并新增启动模板冒烟；修正 README 运行库说明、安装脚本帮助与 Windows ARM64 提示；`.gitignore` 修正 `docs/release/` 被误忽略。
-- **文档**：重写 `docs/agent-deployment.md`（各终端一条命令、服务器发布配置、Nginx 示例、平台矩阵、排障），同步更新 `README.md`、`docs/roadmap.md` 与通用包技术方案。
+- **文档**：重写 `docs/deployment/agent-deployment.md`（各终端一条命令、服务器发布配置、Nginx 示例、平台矩阵、排障），同步更新 `README.md`、`docs/guides/roadmap.md` 与通用包技术方案。
 
 ## 2.0.1 — 2026-12-14
 
@@ -92,7 +92,7 @@
 - 历史任务节点表、报告页、HTML / Excel 导出与一键诊断包都补上「系统 / 版本」「链路」；HTML 集群区块补「传输方式」「时钟质量」，公网任务在报告头标注 relay 与 relayId，旧报告统一显示「未上报」。
 - 数据库升到 v27：`cluster_workers` 新增 `device_id` / `facts_json` / `transport` / `relay_id` 四列，启动自动补列，旧任务、旧报告与旧节点保持可读。
 - 修正节点详情抽屉与集群页新增样式里的未定义 CSS 变量（`--text-*` / `--brand` / `--fm-accent`）与字面色值，改用设计令牌，保证浅色主题下文字对比度与全站一致。
-- 航仔的集群节点摘要同步「系统 / 版本 / 内网 IP / 设备指纹 / 链路」，可直接回答节点系统与公网中转问题；`docs/load-testing.md` 补集群排障对照表，`docs/development.md` 补 relay 门禁命令。
+- 航仔的集群节点摘要同步「系统 / 版本 / 内网 IP / 设备指纹 / 链路」，可直接回答节点系统与公网中转问题；`docs/guides/load-testing.md` 补集群排障对照表，`docs/development/development.md` 补 relay 门禁命令。
 
 ### 公网 relay 运维面板
 
@@ -127,7 +127,7 @@
 ### 公网 relay 服务端
 
 - 新增独立 Python 服务端 `relay/`：运行期只用标准库，不需要 Node / Rust，也不必构建；`python3 -m relay` 即启动，代码、`relay.json`、证书与 `org.key` 都在安装目录，数据落 SQLite。
-- 控制面走 TLS + 组织密钥：13 条业务命令（`org.register`、`org.ticket.create|list|revoke`、`agent.enroll`、`agents.list`、`job.create|invite|cancel_invites|resume|close`、`invite.respond`、`agent.heartbeat`）加 `ping`，字段、错误码与握手样例见 `relay/CONTRACT.md` 与 `docs/relay-protocol.md`。
+- 控制面走 TLS + 组织密钥：13 条业务命令（`org.register`、`org.ticket.create|list|revoke`、`agent.enroll`、`agents.list`、`job.create|invite|cancel_invites|resume|close`、`invite.respond`、`agent.heartbeat`）加 `ping`，字段、错误码与握手样例见 `relay/CONTRACT.md` 与 `docs/deployment/relay-protocol.md`。
 - 隧道中转：主控与施压机各自连到 relay，按票据配对后双向转发字节；票据带 TTL 与续签、配对看门狗、`drain` 排空（升级时先停新连接，等存量隧道退出）。
 - 设备注册与邀请：接入需组织密钥签发的 enroll 票据（默认 24 小时），邀请逐条签发并落库，单组织默认每分钟最多 60 条，配额与 TTL 可在 `relay.json` 调整。
 - 桌面端新增「公网接入 / 公网设备池」页面与 relay 客户端（`src-tauri/src/services/cluster/relay/`）：填地址、证书指纹与组织密钥，即可把局域网集群扩到跨网段。
@@ -188,7 +188,7 @@
 
 ### 文档
 
-- README 新增「relay 服务端部署（只拉必要文件）」四种方式（引导脚本 / 最小集合 / Release 离线包 / 本地模拟）与公网 relay 能力、安全默认说明；`docs/roadmap.md` 记录 M17，新增 `docs/release/release-v2.0.0.md` 与运维 skill，`release.yml` 的发版说明改为只写本版内容。
+- README 新增「relay 服务端部署（只拉必要文件）」四种方式（引导脚本 / 最小集合 / Release 离线包 / 本地模拟）与公网 relay 能力、安全默认说明；`docs/guides/roadmap.md` 记录 M17，新增 `docs/release/release-v2.0.0.md` 与运维 skill，`release.yml` 的发版说明改为只写本版内容。
 
 ## 1.1.9 — 2026-12-11
 
@@ -251,7 +251,7 @@
 
 ### 文档
 
-- README 收敛版本发布说明入口到 CHANGELOG，新增典型工作流、版本策略与质量基线；`docs/features.md`、`docs/load-testing.md`、航仔提示词与后端 Skill 同步 Cookie 下发、按需变量、池窗口与代理预检口径；新增本发布说明并更新 `release.yml`。
+- README 收敛版本发布说明入口到 CHANGELOG，新增典型工作流、版本策略与质量基线；`docs/guides/features.md`、`docs/guides/load-testing.md`、航仔提示词与后端 Skill 同步 Cookie 下发、按需变量、池窗口与代理预检口径；新增本发布说明并更新 `release.yml`。
 
 ## 1.1.8 — 2026-12-10
 
@@ -291,7 +291,7 @@
 
 ### 文档
 
-- README、`docs/roadmap.md`、`docs/ai-agent.md` 更新到 147 工具与 v1.1.8 能力；新增本发布说明；`release.yml` 更新 1.1.8 变更摘要。
+- README、`docs/guides/roadmap.md`、`docs/guides/ai-agent.md` 更新到 147 工具与 v1.1.8 能力；新增本发布说明；`release.yml` 更新 1.1.8 变更摘要。
 
 ## 1.1.7 — 2026-11-27
 
@@ -328,7 +328,7 @@
 - 新增「供应商 / 中转」切面：卡片 2 可在「工作空间 / 供应商」之间切换，看 token 流向哪个通道；本地日志来源没有供应商字段时按客户端名归组，脚注写明。
 - 新增「抓包观测」数据源（第五来源）：抓包录制期间对流式响应做旁路，从 `*/v1/messages`（Anthropic `message_start` / `message_delta`）、`*/chat/completions`（末包 `usage`）、`*/responses`（`response.completed`）抽真实 token 与模型，一条 assistant 消息写一行 `<数据目录>/capture/llm-usage.jsonl`；只记数字不落正文、不改写客户端字节、不缓冲整段响应。桌面版直连别家中转（不经任何代理后台）时不再只有金额估算，KPI 与明细都能看到输入 / 输出 / 缓存读 / 缓存写。与 CC Switch 代理流水按「总量 + 输出 + 一分钟内」判重，费用走同一份价目表估算。
 - 新增 8 个 Rust 单测（ISO 时间解析、Anthropic 口径补缓存、Codex 精确 / 汇总记录、工作空间取末段）与 11 个聚合单测；`npm run test`（465 例）、`npm run ui:check`（24 套对比度 + 硬编码基线）、`npm run build` 全绿。
-- 文档口径校正：`skill/astroman-appearance` 的主题表按 `PALETTES` 实际顺序重写为 24 套（16 浅 / 8 深，此前误记为 23 套 / 7 深且缺 `paper` / `night`），新增主题流程改为「`THEME_IDS` + 11 个基色 + 派生 24 个令牌」，并补上 `radius` 需同步 `tokens.css` 的注意事项；README、`docs/features.md`、`docs/development.md` 的主题数量一并校正。
+- 文档口径校正：`skill/astroman-appearance` 的主题表按 `PALETTES` 实际顺序重写为 24 套（16 浅 / 8 深，此前误记为 23 套 / 7 深且缺 `paper` / `night`），新增主题流程改为「`THEME_IDS` + 11 个基色 + 派生 24 个令牌」，并补上 `radius` 需同步 `tokens.css` 的注意事项；README、`docs/guides/features.md`、`docs/development/development.md` 的主题数量一并校正。
 
 ### 抓包支持上游代理（Clash / Surge 等）
 
@@ -605,7 +605,7 @@
 
 - 航仔新增 `cluster_*` / `pool_*` / `stress_budget_get` 等工具，写操作一律先确认；集群摘要新增「池兼容 / 变量下发 / 池切片 / 数据池体量」，可直接回答分发与兼容问题。
 - 系统提示词补齐数据池 8 步教学、Excel 导入与改列规则、集群环境变量下发、池切片机制、旧节点兼容与体量口径。
-- 工作台补充数据池完整流程与 Excel 导入 FAQ；`docs/features.md`、`docs/load-testing.md`、`docs/ai-agent.md` 与相关 skill 同步到 v1.1.2。
+- 工作台补充数据池完整流程与 Excel 导入 FAQ；`docs/guides/features.md`、`docs/guides/load-testing.md`、`docs/guides/ai-agent.md` 与相关 skill 同步到 v1.1.2。
 
 ### 体验与修复
 

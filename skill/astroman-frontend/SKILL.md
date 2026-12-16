@@ -109,15 +109,24 @@ description: AstroMan 前端开发规范（Vue 3 + Ant Design Vue + Pinia + 设�
 - 请求编辑器「格式化 JSON」必须用它，不要换回 `formatJsonAsync`；普通 JSON 行为保持不变（`repairs` 为空时提示「已格式化」，非空时列出修正项）
 - 发送前体检用 `checkJsonTemplate`（同一套掩码），不要直接用 `checkJsonBody`，否则模板写法每次发送都会误报
 
+## 项目管理与压测计划页（`views/Projects.vue` / `views/Plans.vue`）
+
+- 项目管理页：顶部 `.hero` 工作区概览（项目总数 / 当前展示 / 最近更新）+ 项目卡片栅格 + 「进入项目后的常用能力」入口；搜索词沿用 `usePageState('projects.keyword', '')`，新建/编辑共用同一个弹窗
+- 压测计划页：列表是自绘 `.plans-card` 行列表，不再使用 `a-table`；保留全选 / 单选用 `selectedIds`，前端每页 20 条，工具栏筛选变化时重置页码；空态卡片提供清空筛选、导入与去创建三个出口
+
 ## 数据池页（`views/DataPools.vue`）
 
 - 左栏池列表 + 右栏条目：池类型（Token / 参数）、是否敏感、列定义、条目数与健康度都在池摘要里；新建池弹窗里先编辑列，再创建
-- 动态列：表格列来自 `pool.columns`，数据取 `item.data`；不要再固定「值 / 账号」两列
+- 页面顶部是 4 格概览指标条，左栏池卡片带可用率进度条；右栏健康度用可点击的 `.health-chip` 指标格做筛选，不再额外放状态下拉框
+- 动态列：条目表是自绘 `.item-table`（非 `a-table`），列来自 `pool.columns`，数据取 `item.data`；不要再固定「值 / 账号」两列。最小宽度按 `520 + max(0, 列数 - 2) * 130` 计算，避免少列时把操作列挤出视口
+- 条目状态用 `.status-pill` + `statusTone()`（ok / warn / bad / muted），不要回到 antd 彩色 `a-tag`
 - Excel：`下载 Excel 模板` 与 `导入 Excel` 只调 Rust 命令（`pool_excel_template` / `pool_excel_import`），前端只负责保存路径与文件选择，**不要在前端解析 xlsx**
 - 改列弹窗提交差量 `{ from?, name }[]`，后端在事务里迁移；列名规则与 24 列上限由后端校验，前端只做即时提示
 - 敏感池「查看明文」一次展示整行 `data`，30 秒后自动隐藏
 
 ## 压测绑定与集群页（`views/StressTest.vue` / `views/Cluster.vue`）
+
+- 压测首页空态是 `.guide-welcome`（标题 + 新建 / 计划 / 报告入口 + 三格能力说明），不是居中空行；`statusLabel` / 报告卡片沿用原逻辑
 
 - 绑定行的列选择：`"*"` 表示全部列同名注入（隐藏目标输入），具体列默认把目标填成列名；同池多绑定只能选同一 mode
 - 开跑前统一走 `utils/poolGate.ts::ensurePoolPreview`，预览失败或用户取消都要阻止启动
@@ -166,15 +175,18 @@ v1.0.8 起大屏不在首页：`views/Dashboard.vue` 只剩总览 KPI、快捷�
 
 ## 自动化测试页（`views/Automation.vue`）
 
-套件列表 → 用例 / 运行记录 / 数据集 / 设置四个页签；运行前先调 `test_preflight` 展示阻断项，运行中拉进度、结束后跳报告。用例编辑器按 `kind`（`request` / `python` / `stress`）切换表单，压测用例可直接从压测计划导入。
+左侧套件列表（`.suite-item`，含搜索 / 导入 / 新建 / 删除）→ 右侧套件概览（`.suite-title h2`、统计与 `.suite-actions`：流程图 / 导出 / 环境 / 运行）→ 用例 / 执行流程 / 运行记录 / 数据集 / 套件设置五个页签；运行前先调 `test_preflight` 展示阻断项，运行中拉进度、结束后跳报告。用例编辑器按 `kind`（`request` / `python` / `stress`）切换表单，压测用例可直接从压测计划导入。
 
 - 写操作与起跑前都要二次确认；`test_run_start` 返回 `runId` 后轮询 `test_run_get`，不要阻塞等待整个套件跑完
+- 运行详情抽屉（`:title` 仍为 `运行 #<id>`，`.run-head` 内保留状态 `a-tag`）展示进度、指标、执行流程图、用例列表与选中用例详情；`syncActiveCase` 在首次打开 / 刷新时优先选中失败用例，再选运行中或第一条用例
+- 脚本输出展示用 `components/CodeLogViewer.vue`（日志带行号、行数、复制；`activeCase.logs` 为空时也要给出提示，避免用户以为日志丢失）；套件列表、运行记录与用例列表均为自定义列表，不再使用 `a-table`
 - 数据模型、产物与 CLI 口径见 skill `astroman-automation`
 
 ## 抓包页（`views/Capture.vue`）
 
-左右两栏：左侧按 host 分组的流量树，右侧详情（概览 / 请求 / 响应 / 原始）。工具栏是录制、清空、导出 HAR / ZIP、CA 状态、系统代理与设置抽屉；详情里的「重发」打开可编辑弹窗；域名分组右键可导出该分组 HAR / ZIP。
+左右两栏：左侧按 host 分组的流量树，右侧详情（概览 / 请求 / 响应 / 原始）。顶部是标题区（录制 / 清空 / 设置）+ 状态控制条（自动捕获、代理地址、CA 状态、系统代理、导出 HAR / ZIP、拦截）；高级筛选默认折叠在「筛选」按钮后（`filtersOpen`），有筛选条件时按钮显示数量徽标。详情里的「重发」打开可编辑弹窗；域名分组右键可导出该分组 HAR / ZIP。E2E 依赖 `.record-btn`（录制 / 停止）与拦截按钮文案「拦截」，保留这些文案与类名。
 
+- 无流量空态是 `.guide-hero`（代理地址 + 操作按钮 + 四步状态卡 + curl 示例），详情空态是 `.detail-empty-card`；筛选栏用 `v-show="filtersOpen"` 折起，重置筛选仍走 `resetFilters()`
 - 页面用 `import * as api from '@/api/capture'`，类型在 `src/types/capture.ts`，**不要**把这些命令再塞进 `api/index.ts`
 - 流量与状态分别 1.5 秒轮询；CA 信任状态 10 秒轮询、已信任后停止，只在页面可见时刷
 - 分组右键菜单用 `Teleport to="body"` 定位，点击窗口任意位置 / 失焦都要关闭
@@ -229,6 +241,27 @@ v1.0.8 起大屏不在首页：`views/Dashboard.vue` 只剩总览 KPI、快捷�
 
 约定：**跨页面共享的状态才进 store**，单页面状态用 `ref`；调用后端后主动更新 store 而不是让多个页面各自缓存。
 
+## 页面状态保留与缓存
+
+用户反馈「切页后页面操作丢失」时的统一处理方式，不要每个页面各自手写一套：
+
+| 机制 | 位置 | 用途 |
+|---|---|---|
+| 路由级 keep-alive 白名单 | `router/keepAlive.ts` + `App.vue` | 缓存重交互页面（请求编辑、压测、集群、自动化、批量运行、数据池、抓包、工具箱、报告详情、环境变量、系统监控）；超出 `KEEP_ALIVE_MAX` 按 LRU 淘汰 |
+| 组件名 | 各页面 `defineOptions({ name })` | 必须与白名单字符串完全一致，否则 keep-alive 不生效 |
+| `usePageActive(onActive, onInactive)` | `composables/usePageActive.ts` | 统一首次挂载 / 保活激活 / 失活 / 卸载：定时器、轮询、发现监听在失活时暂停，激活时恢复 |
+| `usePageState(key, defaults)` | `composables/usePageState.ts` | 筛选、分页、选中项、配置草稿等轻量 UI 状态持久化（默认 sessionStorage，可传 `scope: 'local'` 跨重启）；对象值自动补齐新增字段，单 key 上限 64KB |
+| `usePageStateWriter` / `readPageState` | 同上 | 给 reactive 表单对象（如压测配置）手动防抖落盘；读取草稿用 `readPageState` |
+
+约定与安全红线：
+
+- 白名单页面的路由参数监听必须加路由守卫（如 `route.name === 'request' ? requestId.value : null`），否则切到其他页面时 `route.params` 变成 `undefined`，返回原页面会误触发重新加载；同一路由切换不同 id（`/project/1` → `/project/2`）仍要正确重新加载
+- 只持久化小体积 UI 状态，**不把响应正文、Token、Cookie、环境变量值写进 sessionStorage / localStorage**
+- 失活时如页面有明文展示（数据池掩码查看），必须在 `onInactive` 立即清理，离开页面即恢复掩码
+- 主内容区滚动位置由 `App.vue` 按路由记忆，新页面回到顶部、返回缓存页恢复上次位置
+- 运行中任务的恢复（压测、自动化）在无路由参数进入时向后端查询仍在运行的任务并重新绑定，不能只依赖 `route.query`
+- 补充状态保留用例时放在 `e2e/state-retention.spec.ts`（归入 smoke project），单测覆盖持久化读写与版本/容量/降级逻辑
+
 ## API 层
 
 - 全部走 `src/api/index.ts` 的封装，页面里不直接 `invoke`；抓包与记事本各自有 `src/api/capture.ts` / `src/api/notes.ts`
@@ -244,8 +277,8 @@ v1.0.8 起大屏不在首页：`views/Dashboard.vue` 只剩总览 KPI、快捷�
 - `env`：环境变量读写；`vars`：运行时变量（`vars.set` 的值优先级最高）
 - `cipher`（`utils/cryptoScript.ts`）：AES/DES/3DES 加解密、`md5`/`sha1`/`sha256`、hmac、base64/hex
 - `rsa.publicEncrypt`（`utils/rsa.ts`）
-- `test(name, fn)` + `assert`：断言结果显示在响应区「测试」页
-- `console.log/warn/error`：写入脚本日志
+- `test(name, fn)` + `assert`：断言与 `console.log/warn/error` 输出统一由 `components/ScriptOutputPanel.vue` 渲染在响应区「脚本输出」页（带阶段标签、级别、断言通过 / 失败、运行时变量、复制日志）；环境 / 前置脚本有日志时自动切到该页，请求未发出（脚本报错）时在响应空态区也展示脚本输出
+- 批量运行（`views/Runner.vue`）的每条结果记录 `logs` / `scriptMs` / `scriptError`，结果行显示日志数徽标，明细弹窗复用 `ScriptOutputPanel`；脚本摘要口径统一走 `utils/scriptOutput.ts` 的 `summarizeScriptOutput`
 
 密钥长度约束：AES 16/24/32 字节、DES 8、3DES 24，IV 分别 16/8；十六进制或 Base64 密钥要传 `{ keyFormat: 'hex' | 'base64' }`。
 插入示例代码由 `utils/scriptExamples.ts` 提供，改示例时同步更新 Dashboard 的「签名与加密」提示文案，避免两处说法不一致。

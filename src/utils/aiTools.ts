@@ -94,6 +94,7 @@ import {
   testArtifactList,
   testCaseDelete,
   testCaseGet,
+  testCaseReorder,
   testCaseSave,
   testDatasetDelete,
   testDatasetGet,
@@ -117,6 +118,7 @@ import {
   winstatsSnapshot,
   workspaceStats,
 } from '@/api'
+import { buildAutomationFlow, FLOW_STATUS_LABEL } from './automationFlow'
 import {
   captureAutoGet,
   captureAutoSet,
@@ -129,8 +131,6 @@ import {
   captureStatus,
   captureStop,
 } from '@/api/capture'
-import { tokenUsageClients, tokenUsageScan } from '@/api/tokenUsage'
-import { TOKEN_SOURCE_LABEL, type TokenSourceId } from '@/types/tokenUsage'
 import { notesCounts, notesSnooze, notesTags } from '@/api/notes'
 import type {
   CookieItem,
@@ -798,6 +798,14 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     retries: { kind: 'number', min: 0, max: 3 },
   },
   test_case_delete: { id: { kind: 'number', required: true } },
+  test_case_reorder: {
+    suiteId: { kind: 'number', required: true },
+    caseIds: { kind: 'array', required: true, item: 'number', min: 1 },
+  },
+  test_suite_flow: {
+    suiteId: { kind: 'number', required: true },
+    runId: { kind: 'number' },
+  },
   test_run_start: {
     suiteId: { kind: 'number', required: true },
     envId: { kind: 'number' },
@@ -901,16 +909,6 @@ const SCHEMAS: Record<string, Record<string, ArgRule>> = {
     offset: { kind: 'number', min: 0 },
   },
   stress_var_sources: { config: { kind: 'object', required: true } },
-  /* ---------------- 本机 Token 用量看板（只读） ---------------- */
-  token_usage_summary: {
-    days: { kind: 'number', min: 1, max: 365 },
-    top: { kind: 'number', min: 1, max: 50 },
-    source: {
-      kind: 'string',
-      enum: ['workbuddy', 'codex', 'claude', 'chatgpt', 'ccswitch', 'capture'],
-    },
-  },
-  token_usage_clients: {},
 }
 
 function checkRule(key: string, value: unknown, rule: ArgRule): string | null {
@@ -2984,117 +2982,6 @@ function downsample<T>(rows: T[], limit: number): T[] {
   return out
 }
 
-function localDayKey(ts: number): string {
-  const date = new Date(ts)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
-
-/**
- * 本机 Token 用量摘要：调用 `token_usage_scan` 的真实记录后在前端聚合。
- * 只回汇总与 TopN，不把逐条记录塞进模型上下文，也不做任何估算。
- */
-async function tokenUsageDigest(args: ToolArgs): Promise<Record<string, unknown>> {
-  const days = Math.min(365, Math.max(1, Math.round(optionalNum(args.days) ?? 7)))
-  const top = Math.min(50, Math.max(1, Math.round(optionalNum(args.top) ?? 10)))
-  const source = str(args.source).trim() as TokenSourceId | ''
-  const scan = await tokenUsageScan(false)
-  const since = Date.now() - days * 86_400_000
-  const records = scan.records.filter(
-    (item) => item.ts >= since && (!source || item.source === source),
-  )
-
-  const totals = {
-    tokens: 0,
-    input: 0,
-    output: 0,
-    cachedRead: 0,
-    cacheWrite: 0,
-    reasoning: 0,
-    requests: records.length,
-    costUsd: 0,
-    unpriced: 0,
-  }
-  const bySource = new Map<string, { tokens: number; requests: number; costUsd: number }>()
-  const byModel = new Map<string, { tokens: number; requests: number; costUsd: number }>()
-  const byWorkspace = new Map<string, { tokens: number; requests: number; costUsd: number }>()
-  const byDay = new Map<string, { tokens: number; requests: number; costUsd: number }>()
-  const bump = (
-    map: Map<string, { tokens: number; requests: number; costUsd: number }>,
-    key: string,
-    record: { total: number; costUsd: number },
-  ) => {
-    const row = map.get(key) ?? { tokens: 0, requests: 0, costUsd: 0 }
-    row.tokens += record.total
-    row.requests += 1
-    row.costUsd += record.costUsd
-    map.set(key, row)
-  }
-
-  for (const record of records) {
-    totals.tokens += record.total
-    totals.input += record.input
-    totals.output += record.output
-    totals.cachedRead += record.cachedRead
-    totals.cacheWrite += record.cacheWrite
-    totals.reasoning += record.reasoning
-    totals.costUsd += record.costUsd
-    if (record.costKind === 'none') totals.unpriced += 1
-    bump(bySource, TOKEN_SOURCE_LABEL[record.source] ?? record.source, record)
-    bump(byModel, record.model || '未标注模型', record)
-    bump(byWorkspace, record.workspace || '未标注工作空间', record)
-    bump(byDay, localDayKey(record.ts), record)
-  }
-
-  const topRows = (map: Map<string, { tokens: number; requests: number; costUsd: number }>) =>
-    [...map.entries()]
-      .sort((a, b) => b[1].tokens - a[1].tokens)
-      .slice(0, top)
-      .map(([name, row]) => ({
-        名称: name,
-        token: row.tokens,
-        请求数: row.requests,
-        费用USD: Number(row.costUsd.toFixed(4)),
-      }))
-
-  return {
-    统计窗口: `近 ${days} 天${source ? `（仅 ${TOKEN_SOURCE_LABEL[source] ?? source}）` : ''}`,
-    记录数: records.length,
-    合计: {
-      token: totals.tokens,
-      输入: totals.input,
-      输出: totals.output,
-      缓存读: totals.cachedRead,
-      缓存写: totals.cacheWrite,
-      推理: totals.reasoning,
-      请求数: totals.requests,
-      费用USD: Number(totals.costUsd.toFixed(4)),
-      未计价记录: totals.unpriced,
-    },
-    扫描: {
-      扫描时间: fmtTime(scan.stats.scannedAt),
-      耗时毫秒: scan.stats.durationMs,
-      文件数: scan.stats.files,
-      解析错误: scan.stats.parseErrors,
-      去重条数: scan.stats.deduped,
-      全量费用USD: Number(scan.stats.costUsd.toFixed(4)),
-      未计价记录: scan.stats.unpriced,
-    },
-    按来源: topRows(bySource),
-    按模型: topRows(byModel),
-    按工作空间: topRows(byWorkspace),
-    按天: [...byDay.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([day, row]) => ({
-        日期: day,
-        token: row.tokens,
-        请求数: row.requests,
-        费用USD: Number(row.costUsd.toFixed(4)),
-      })),
-    说明: '只统计本机 AI 客户端日志里的真实 usage；浏览器网页版、第三方中转与手机调用无法被本机日志覆盖',
-  }
-}
-
 const SPECS: ToolSpec[] = [
   {
     name: 'project_list',
@@ -5114,6 +5001,121 @@ const SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'test_case_reorder',
+    desc: '调整套件内用例执行顺序：传入该套件全部用例 id 的完整新顺序（写操作，需用户确认）',
+    handler: async (args) => {
+      const suiteId = needNum(args.suiteId, 'suiteId')
+      const rawIds = Array.isArray(args.caseIds) ? args.caseIds : []
+      const ids = rawIds
+        .map((item) => Number(item))
+        .filter((item) => Number.isInteger(item) && item > 0)
+      if (!ids.length) throw new Error('参数 caseIds 不能为空')
+      if (ids.length !== rawIds.length) throw new Error('caseIds 只能包含正整数用例 id')
+      if (new Set(ids).size !== ids.length) throw new Error('caseIds 不能包含重复用例 id')
+      const detail = await testSuiteGet(suiteId)
+      const existingIds = new Set(detail.cases.map((item) => item.id))
+      if (existingIds.size !== ids.length || ids.some((id) => !existingIds.has(id))) {
+        throw new Error('caseIds 必须是该套件全部用例 id 的完整排列，不能遗漏或包含其他套件的用例')
+      }
+      await testCaseReorder(suiteId, ids)
+      const nameById = new Map(detail.cases.map((item) => [item.id, item.name]))
+      return {
+        suiteId,
+        name: detail.suite.name,
+        order: ids.map((id, index) => `${index + 1}. ${nameById.get(id) ?? `#${id}`}`),
+        说明: '用例顺序已更新，执行时将按此顺序串行运行',
+      }
+    },
+  },
+  {
+    name: 'test_suite_flow',
+    desc: '分析测试套件执行流程：返回准备 / Setup / 用例序列 / Teardown / 产出、用例依赖与风险告警；可传 runId 叠加某次运行状态',
+    handler: async (args) => {
+      const suiteId = needNum(args.suiteId, 'suiteId')
+      const detail = await testSuiteGet(suiteId)
+      const runId = optionalNum(args.runId)
+      let runDetail: Awaited<ReturnType<typeof testRunGet>> | null = null
+      if (runId) runDetail = await testRunGet(runId)
+      let envName = ''
+      if (detail.suite.envId) {
+        try {
+          const envs = await envList(detail.suite.projectId)
+          envName = envs.find((item) => item.id === detail.suite.envId)?.name ?? ''
+        } catch {
+          envName = ''
+        }
+      }
+      const model = buildAutomationFlow({
+        suite: detail.suite,
+        cases: detail.cases,
+        datasets: detail.datasets,
+        envName,
+        runCases: runDetail?.cases,
+        run: runDetail?.run,
+        runActive: ['queued', 'running'].includes(runDetail?.run.status ?? ''),
+      })
+      return {
+        suiteId,
+        name: detail.suite.name,
+        config: {
+          failFast: model.config.failFast,
+          cookieMode: model.config.cookieMode,
+          suiteTimeoutSec: model.config.suiteTimeoutSec,
+          teardownFailureFatal: model.config.teardownFailureFatal,
+          configError: model.config.parseError,
+        },
+        stages: {
+          prepare: {
+            title: model.prepare.title,
+            subtitle: model.prepare.subtitle,
+            chips: model.prepare.chips,
+          },
+          setup: {
+            configured: model.setup.configured,
+            subtitle: model.setup.subtitle,
+            status: FLOW_STATUS_LABEL[model.setup.status],
+          },
+          teardown: {
+            configured: model.teardown.configured,
+            subtitle: model.teardown.subtitle,
+            chips: model.teardown.chips,
+            status: FLOW_STATUS_LABEL[model.teardown.status],
+          },
+          finish: {
+            subtitle: model.finish.subtitle,
+            status: FLOW_STATUS_LABEL[model.finish.status],
+          },
+        },
+        cases: model.cases.map((item) => ({
+          id: item.caseId,
+          order: item.order,
+          name: item.name,
+          kind: item.kindLabel,
+          enabled: item.enabled,
+          status: FLOW_STATUS_LABEL[item.status],
+          dependsOn: item.dependsOn,
+          dataset: item.datasetName ? `${item.datasetName}（${item.datasetRows} 行）` : undefined,
+          badges: item.badges,
+          warnings: item.warnings,
+        })),
+        counts: model.counts,
+        warnings: model.warnings,
+        ...(runDetail
+          ? {
+              run: {
+                id: runDetail.run.id,
+                status: runDetail.run.status,
+                passed: runDetail.run.passed,
+                failed: runDetail.run.failed,
+                skipped: runDetail.run.skipped,
+                errored: runDetail.run.errored,
+              },
+            }
+          : {}),
+      }
+    },
+  },
+  {
     name: 'test_run_start',
     desc: '启动测试套件运行（先做预检；生产环境需用户确认）。立即返回 runId，用 test_run_get 查询结果',
     danger: true,
@@ -5888,39 +5890,6 @@ const SPECS: ToolSpec[] = [
     },
   },
   {
-    name: 'token_usage_summary',
-    desc: '本机 AI 客户端 Token 用量汇总（只读，v1.1.6）：扫描 WorkBuddy / Codex / Claude / CC Switch 代理 / 抓包观测日志，按时间窗口汇总 token、请求数、费用，并按来源 / 模型 / 工作空间 / 天给出 TopN；不做估算，浏览器网页版与手机调用无法统计',
-    handler: async (args) => tokenUsageDigest(args),
-  },
-  {
-    name: 'token_usage_clients',
-    desc: 'Token 看板数据源体检（只读）：逐个客户端返回已接入 / 无调用 / 读不到 / 未安装、可解析日志来源、路径数、请求数、token 与本地数据体积',
-    handler: async () => {
-      const clients = await tokenUsageClients()
-      const statusText: Record<string, string> = {
-        covered: '已接入',
-        idle: '已接入但无调用',
-        blind: '读不到（无可用用量日志）',
-        absent: '未安装',
-      }
-      return {
-        数量: clients.length,
-        客户端: clients.map((item) => ({
-          名称: item.name,
-          类型: item.kind,
-          状态: statusText[item.status] ?? item.status,
-          来源: item.source ? TOKEN_SOURCE_LABEL[item.source] ?? item.source : '无',
-          路径数: item.paths.length,
-          请求数: item.requests,
-          token: item.tokens,
-          本地体积MB: item.dataMB === null ? '未知' : item.dataMB,
-          说明: item.detail,
-        })),
-        说明: '只读本机日志；浏览器网页版、第三方中转与手机调用不在本机，天然无法统计',
-      }
-    },
-  },
-  {
     name: 'notes_counts',
     desc: '读取记事本计数：待办、今日到期、逾期、已完成；回答「我还有多少事」',
     handler: async () => {
@@ -6331,7 +6300,6 @@ const TOOL_KEYWORDS: Array<{ words: string[]; tools: string[] }> = [
   { words: ['自动饱和', '饱和', '拐点'], tools: ['stress_start', 'plan_save'] },
   { words: ['设备', '在线设备', '邀请', '局域网', 'presence', 'invite'], tools: ['cluster_presence_get', 'cluster_invite_device', 'cluster_discovered_masters'] },
   { words: ['预算', '并发上限', 'budget'], tools: ['stress_budget_'] },
-  { words: ['token 用量', 'token 看板', '费用', '用量统计', 'token usage'], tools: ['token_usage_'] },
   { words: ['自动捕获', '系统代理', 'pac', 'auto capture'], tools: ['capture_auto_'] },
   { words: ['接口曲线', '节点曲线', 'qps 曲线', '逐秒'], tools: ['report_interface_series', 'report_node_series'] },
   { words: ['excel', '表格报告', 'xlsx'], tools: ['report_export_xlsx'] },
@@ -6363,6 +6331,8 @@ const TOOL_KEYWORDS: Array<{ words: string[]; tools: string[] }> = [
   { words: ['数据集', 'dataset', '测试数据'], tools: ['test_dataset_'] },
   { words: ['附件', 'artifact', '用例日志'], tools: ['test_artifact_'] },
   { words: ['预检', '运行前检查'], tools: ['test_preflight'] },
+  { words: ['流程图', '执行流程', '依赖检查', '流程分析', 'flow'], tools: ['test_suite_flow'] },
+  { words: ['排序', '调整顺序', '用例顺序', '上移', '下移', 'reorder'], tools: ['test_case_reorder'] },
   { words: ['批量创建', '批量新建', '铺量'], tools: ['request_batch_create'] },
 ]
 
@@ -6430,8 +6400,6 @@ export const TOOL_LABELS: Record<string, string> = {
   pool_columns_set: '修改数据池列',
   pool_item_toggle: '启停数据池条目',
   pool_health_refresh: '刷新数据池健康度',
-  token_usage_summary: '汇总 Token 用量',
-  token_usage_clients: 'Token 数据源体检',
   test_suite_list: '读取测试套件',
   test_suite_get: '读取套件详情',
   test_suite_create: '新建测试套件',
@@ -6440,6 +6408,8 @@ export const TOOL_LABELS: Record<string, string> = {
   test_case_create: '新增测试用例',
   test_case_update: '修改测试用例',
   test_case_delete: '删除测试用例',
+  test_case_reorder: '调整用例执行顺序',
+  test_suite_flow: '分析套件执行流程',
   test_run_start: '启动套件运行',
   test_run_stop: '停止套件运行',
   test_run_get: '读取运行结果',
@@ -6531,6 +6501,7 @@ const WRITE_TOOLS = new Set([
   'test_case_create',
   'test_case_update',
   'test_case_delete',
+  'test_case_reorder',
   'test_run_start',
   'test_run_stop',
   'test_report_export',
@@ -6662,7 +6633,6 @@ const FILE_TOOLS = new Set([
   'report_export',
   'report_export_xlsx',
   'plan_export',
-  'token_usage_summary',
   'project_export',
   'openapi_export',
   'project_import',

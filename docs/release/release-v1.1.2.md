@@ -2,7 +2,7 @@
 
 > 发布日期：2026-11-22　｜　数据库：v20　｜　集群协议：v2（增量兼容）
 >
-> 完整变更见 [CHANGELOG](../../CHANGELOG.md#112--2026-11-22)，能力清单见 [features.md](../features.md)。
+> 完整变更见 [CHANGELOG](../../CHANGELOG.md#112--2026-11-22)，能力清单见 [features.md](../guides/features.md)。
 
 ## 版本亮点
 

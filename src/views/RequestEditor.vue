@@ -28,6 +28,7 @@ import AiSparkIcon from '@/components/AiSparkIcon.vue'
 import KeyValueEditor from '@/components/KeyValueEditor.vue'
 import CodeArea from '@/components/CodeArea.vue'
 import ResponseBody from '@/components/ResponseBody.vue'
+import ScriptOutputPanel from '@/components/ScriptOutputPanel.vue'
 import EnvironmentDrawer from '@/components/EnvironmentDrawer.vue'
 import DocsPreviewDrawer from '@/components/DocsPreviewDrawer.vue'
 import RequestEntityEditor from '@/components/RequestEntityEditor.vue'
@@ -97,8 +98,11 @@ import {
   type ScriptRequest,
 } from '@/utils/scriptRunner'
 import { runScriptJob } from '@/utils/scriptHost'
+import { summarizeScriptOutput } from '@/utils/scriptOutput'
 import { POST_SCRIPT_EXAMPLES, PRE_SCRIPT_EXAMPLES } from '@/utils/scriptExamples'
 import { copyToClipboard } from '@/utils/clipboard'
+
+defineOptions({ name: 'RequestEditor' })
 
 const route = useRoute()
 const router = useRouter()
@@ -691,9 +695,16 @@ function insertExample(phase: 'pre' | 'post', index?: number) {
 
 const passedAssertions = computed(() => scriptAssertions.value.filter((item) => item.passed).length)
 const failedAssertions = computed(() => scriptAssertions.value.length - passedAssertions.value)
-const scriptVarsList = computed(() =>
-  Object.entries(scriptVars.value).map(([key, value]) => ({ key, value })),
+const scriptSummary = computed(() =>
+  summarizeScriptOutput({
+    logs: scriptLogs.value,
+    assertions: scriptAssertions.value,
+    error: scriptError.value,
+    durationMs: scriptMs.value,
+  }),
 )
+/** 有日志 / 断言 / 错误任一产物时，即使请求未发出也要展示脚本输出 */
+const hasScriptOutput = computed(() => scriptSummary.value.hasOutput)
 
 function resetScriptOutput() {
   scriptLogs.value = []
@@ -1429,15 +1440,22 @@ onMounted(async () => {
   await loadQuickOptions()
 })
 
-watch(requestId, async (id, previous) => {
-  if (!id || id === previous) return
-  // 路由已被其他入口（关闭标签、返回）带走了，作废还在排队的 switchTab
-  switchToken++
-  await flushSave()
-  // 连续点击多个标签时，路由最终停在最后一个；前面排队的旧切换直接放弃
-  if (requestId.value !== id) return
-  await loadRequest(id)
-})
+// 页面被 keep-alive 缓存：切到其他页面时 route.params 会变成 undefined，
+// 只在当前确实停留在请求页且请求 id 变化时才重新加载，返回原请求时保留现场
+let loadedRequestId = requestId.value
+watch(
+  () => (route.name === 'request' ? requestId.value : null),
+  async (id) => {
+    if (!id || id === loadedRequestId) return
+    loadedRequestId = id
+    // 路由已被其他入口（关闭标签、返回）带走了，作废还在排队的 switchTab
+    switchToken++
+    await flushSave()
+    // 连续点击多个标签时，路由最终停在最后一个；前面排队的旧切换直接放弃
+    if (requestId.value !== id) return
+    await loadRequest(id)
+  },
+)
 
 onBeforeRouteLeave(async () => {
   saveSnapshot()
@@ -1813,6 +1831,7 @@ async function send() {
       turn.ms += envResult.durationMs
       turn.error = envResult.error ?? ''
       commitTurn()
+      if (envResult.logs.length) responseTab.value = 'tests'
       if (envResult.error) {
         if (ownerId) {
           workspace.save(ownerId, { turn: { ...turn }, resultSource: 'none' })
@@ -1842,6 +1861,7 @@ async function send() {
       turn.ms += preResult.durationMs
       turn.error = preResult.error ?? ''
       commitTurn()
+      if (preResult.logs.length) responseTab.value = 'tests'
       if (preResult.error) {
         if (ownerId) {
           workspace.save(ownerId, { turn: { ...turn }, resultSource: 'none' })
@@ -1956,7 +1976,9 @@ async function send() {
             context: execContext('后置脚本'),
           })
         }
-        if (postResult.assertions.length || postResult.error) responseTab.value = 'tests'
+        if (postResult.assertions.length || postResult.logs.length || postResult.error) {
+          responseTab.value = 'tests'
+        }
       }
       // 后置脚本的日志与断言也写进现场
       if (ownerId) {
@@ -3749,7 +3771,7 @@ function copyResponseHeaders() {
                 </a-tooltip>
               </span>
               <span
-                v-if="result.cancelled || result.retries.length || result.redirects.length || scriptAssertions.length"
+                v-if="result.cancelled || result.retries.length || result.redirects.length || scriptSummary.hasOutput"
                 class="meta-group meta-group-flags"
               >
                 <a-tooltip
@@ -3770,24 +3792,40 @@ function copyResponseHeaders() {
                 >
                   <span class="proto-pill mono">跳转 ×{{ result.redirects.length }}</span>
                 </a-tooltip>
-                <span
+                <button
+                  v-if="scriptLogs.length"
+                  type="button"
+                  class="script-log-pill mono"
+                  :class="{ warn: scriptSummary.errorLogCount > 0 || scriptSummary.warnCount > 0 }"
+                  :title="`查看脚本控制台输出（${scriptLogs.length} 条）`"
+                  @click="responseTab = 'tests'"
+                >
+                  <CodeOutlined />
+                  日志 {{ scriptLogs.length }}
+                </button>
+                <button
                   v-if="scriptAssertions.length"
-                  class="assert-pill mono"
+                  type="button"
+                  class="assert-pill mono clickable"
                   :class="{ bad: failedAssertions > 0 }"
+                  title="查看断言与脚本输出"
+                  @click="responseTab = 'tests'"
                 >
                   {{ failedAssertions > 0 ? '✗' : '✓' }}
                   断言 {{ passedAssertions }}/{{ scriptAssertions.length }}
-                </span>
+                </button>
               </span>
             </template>
-            <span
-              v-else-if="scriptAssertions.length"
-              class="assert-pill mono"
-              :class="{ bad: failedAssertions > 0 }"
+            <button
+              v-else-if="hasScriptOutput"
+              type="button"
+              class="script-log-pill mono"
+              :class="{ bad: Boolean(scriptError) || failedAssertions > 0 }"
+              title="查看脚本输出"
             >
-              {{ failedAssertions > 0 ? '✗' : '✓' }}
-              断言 {{ passedAssertions }}/{{ scriptAssertions.length }}
-            </span>
+              <CodeOutlined />
+              脚本输出
+            </button>
             <span class="res-spacer" />
             <span v-if="result && !result.error" class="res-actions">
               <a-button
@@ -3818,20 +3856,36 @@ function copyResponseHeaders() {
             </span>
           </div>
 
-          <div v-if="!result" class="res-standby">
-            <div v-if="!responseEntityCount" class="res-empty">
-              <div class="res-empty-icon">⇥</div>
-              <div class="res-empty-title">准备就绪</div>
-              <div class="res-empty-desc">填写 URL 后点「发送」或按 Enter 查看响应结果</div>
-            </div>
-            <div v-else class="res-entity-fallback">
-              <div class="res-entity-title">返回实体（暂无实时响应，显示上次保存的结构）</div>
-              <RequestEntityEditor
-                v-model="form.responseEntity"
-                target="response"
-                :request-id="form.id"
+          <div v-if="!result" class="res-standby" :class="{ 'has-script-output': hasScriptOutput }">
+            <div v-if="hasScriptOutput" class="standby-script">
+              <div class="standby-script-head">
+                <span class="standby-script-title"><CodeOutlined /> 脚本执行结果</span>
+                <span class="standby-script-hint">请求尚未发出或已中断，以下为脚本实际输出</span>
+              </div>
+              <ScriptOutputPanel
+                :logs="scriptLogs"
+                :assertions="scriptAssertions"
+                :error="scriptError"
+                :vars="scriptVars"
+                :duration-ms="scriptMs"
+                @clear-vars="resetScriptVars"
               />
             </div>
+            <template v-else>
+              <div v-if="!responseEntityCount" class="res-empty">
+                <div class="res-empty-icon">⇥</div>
+                <div class="res-empty-title">准备就绪</div>
+                <div class="res-empty-desc">填写 URL 后点「发送」或按 Enter 查看响应结果</div>
+              </div>
+              <div v-else class="res-entity-fallback">
+                <div class="res-entity-title">返回实体（暂无实时响应，显示上次保存的结构）</div>
+                <RequestEntityEditor
+                  v-model="form.responseEntity"
+                  target="response"
+                  :request-id="form.id"
+                />
+              </div>
+            </template>
           </div>
           <template v-else>
             <a-alert v-if="result.error" type="error" :message="result.error" show-icon style="margin: 12px 14px" />
@@ -4097,62 +4151,31 @@ function copyResponseHeaders() {
               </a-tab-pane>
               <a-tab-pane key="tests">
                 <template #tab>
-                  测试
+                  脚本输出
                   <span
                     v-if="scriptAssertions.length"
                     class="tab-count"
-                    :class="{ bad: failedAssertions > 0, ok: scriptAssertions.length > 0 && failedAssertions === 0 }"
+                    :class="{ bad: failedAssertions > 0, ok: failedAssertions === 0 }"
                   >
                     {{ passedAssertions }}/{{ scriptAssertions.length }}
                   </span>
+                  <span
+                    v-else-if="scriptLogs.length"
+                    class="tab-count"
+                    :class="{ bad: scriptSummary.errorLogCount > 0 }"
+                  >{{ scriptLogs.length }}</span>
+                  <span v-else-if="scriptError" class="tab-count bad">!</span>
                 </template>
                 <div class="test-panel">
-                  <a-alert
-                    v-if="scriptError"
-                    type="error"
-                    show-icon
-                    class="test-alert"
-                  >
-                    <template #message>脚本执行出错</template>
-                    <template #description>
-                      <pre class="script-error-pre">{{ scriptError }}</pre>
-                    </template>
-                  </a-alert>
-                  <div v-if="scriptAssertions.length" class="test-list">
-                    <div
-                      v-for="(item, index) in scriptAssertions"
-                      :key="`${index}-${item.name}`"
-                      class="test-row"
-                      :class="{ failed: !item.passed }"
-                    >
-                      <span class="test-mark">{{ item.passed ? '✓' : '✗' }}</span>
-                      <span class="test-name">{{ item.name }}</span>
-                      <span v-if="item.message" class="test-msg mono">{{ item.message }}</span>
-                    </div>
-                  </div>
-                  <div v-else-if="!scriptError" class="empty-hint">
-                    后置脚本没有产生断言。可在「脚本」页的 后置脚本 中用 test() 添加。
-                  </div>
-                  <div v-if="scriptLogs.length" class="test-block">
-                    <div class="test-section">控制台输出</div>
-                    <div v-for="(log, index) in scriptLogs" :key="`log-${index}`" class="log-row" :class="log.level">
-                      <span class="log-phase">{{
-                        log.phase === 'env' ? '环境' : log.phase === 'pre' ? '前置' : '后置'
-                      }}</span>
-                      <span class="log-text mono">{{ log.text }}</span>
-                    </div>
-                  </div>
-                  <div v-if="scriptVarsList.length" class="test-block">
-                    <div class="test-section">
-                      运行时变量
-                      <a class="vars-clear" @click="resetScriptVars">清空</a>
-                    </div>
-                    <div v-for="item in scriptVarsList" :key="item.key" class="var-row">
-                      <span class="var-key mono">{{ item.key }}</span>
-                      <span class="var-value mono">{{ item.value }}</span>
-                    </div>
-                  </div>
-                  <div v-if="scriptMs" class="test-time">脚本耗时 {{ scriptMs }} ms</div>
+                  <ScriptOutputPanel
+                    :logs="scriptLogs"
+                    :assertions="scriptAssertions"
+                    :error="scriptError"
+                    :vars="scriptVars"
+                    :duration-ms="scriptMs"
+                    empty-text="本次请求没有脚本输出。在「脚本」页的前置 / 后置脚本中使用 console.log() 或 test() 后会显示在这里。"
+                    @clear-vars="resetScriptVars"
+                  />
                 </div>
               </a-tab-pane>
               <a-tab-pane key="responseEntity">
@@ -5646,155 +5669,86 @@ function copyResponseHeaders() {
   color: var(--fm-danger);
 }
 
-/* ---------- 脚本测试结果 ---------- */
+/* ---------- 脚本输出 ---------- */
 .test-panel {
   height: 100%;
   box-sizing: border-box;
-  padding: 6px 14px 14px;
+  padding: 10px 14px 14px;
   overflow: auto;
   font-size: 11.5px;
 }
 
-.test-alert {
-  margin-bottom: 10px;
+.res-head .assert-pill {
+  margin-left: 0;
 }
 
-.script-error-pre {
-  margin: 2px 0 0;
-  max-height: 190px;
+.assert-pill.clickable {
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.script-log-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface);
+  color: var(--fm-text-2);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--fm-dur-fast) var(--fm-ease);
+}
+
+.script-log-pill:hover {
+  border-color: var(--fm-border-strong);
+  color: var(--fm-text);
+}
+
+.script-log-pill.warn {
+  color: var(--fm-warning);
+  background: var(--fm-warning-soft);
+  border-color: transparent;
+}
+
+.script-log-pill.bad {
+  color: var(--fm-danger);
+  background: var(--fm-danger-soft);
+  border-color: transparent;
+}
+
+.standby-script {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: var(--fm-font-mono);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.test-list {
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 10px;
 }
 
-.test-row {
+.standby-script-head {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  padding: 6px 9px;
-  border-radius: var(--fm-radius);
-  background: var(--fm-success-soft);
-  color: var(--fm-text-2);
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.test-row.failed {
-  background: var(--fm-danger-soft);
-}
-
-.test-mark {
-  width: 12px;
-  flex-shrink: 0;
-  color: var(--fm-success);
-  font-weight: 700;
-}
-
-.test-row.failed .test-mark {
-  color: var(--fm-danger);
-}
-
-.test-name {
-  flex-shrink: 0;
-}
-
-.test-msg {
-  margin-left: auto;
-  max-width: 60%;
-  color: var(--fm-danger);
-  font-size: 10.5px;
-  word-break: break-all;
-  white-space: pre-wrap;
-  text-align: right;
-}
-
-.test-block {
-  margin-top: 14px;
-}
-
-.test-section {
-  display: flex;
+.standby-script-title {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-  font-size: 10.5px;
+  gap: 6px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--fm-text-2);
 }
 
-.vars-clear {
-  font-weight: 400;
-  color: var(--fm-primary);
-  font-size: 10px;
-}
-
-.log-row {
-  display: flex;
-  gap: 8px;
-  padding: 4px 8px;
-  border-radius: var(--fm-radius-sm);
-  border-bottom: 1px dashed var(--fm-border);
-}
-
-.log-row.warn .log-text {
-  color: var(--fm-warning);
-}
-
-.log-row.error .log-text {
-  color: var(--fm-danger);
-}
-
-.log-phase {
-  flex-shrink: 0;
-  padding: 0 5px;
-  height: 15px;
-  line-height: 15px;
-  border-radius: var(--fm-radius-sm);
-  background: var(--fm-surface-alt);
-  color: var(--fm-muted);
-  font-size: 9.5px;
-}
-
-.log-text {
-  flex: 1;
-  min-width: 0;
+.standby-script-hint {
   font-size: 10.5px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: var(--fm-text-2);
-}
-
-.var-row {
-  display: flex;
-  gap: 10px;
-  padding: 5px 8px;
-  border-bottom: 1px dashed var(--fm-border);
-  font-size: 10.5px;
-}
-
-.var-key {
-  width: 150px;
-  flex-shrink: 0;
-  color: var(--fm-primary);
-}
-
-.var-value {
-  flex: 1;
-  min-width: 0;
-  color: var(--fm-text-2);
-  word-break: break-all;
-}
-
-.test-time {
-  margin-top: 12px;
-  font-size: 10px;
   color: var(--fm-muted);
 }
 

@@ -24,7 +24,6 @@ description: AstroMan 抓包模块的开发与使用约定（HTTP/HTTPS 录制�
 | `src-tauri/src/capture/auto.rs` | 自动捕获开关（`capture/auto.json`：`enabled` + `scope: llm / all`），默认开启 |
 | `src-tauri/src/capture/har.rs` | HAR 1.2 渲染与导出 |
 | `src-tauri/src/capture/archive.rs` | ZIP 导出：index.html、HAR、summary.json、flows 明细 |
-| `src-tauri/src/capture/llm_usage.rs` | 大模型接口的 token 旁路嗅探与 `<数据目录>/capture/llm-usage.jsonl` 记账（Token 看板的 `capture` 来源） |
 | `src-tauri/src/capture/tests.rs` | 代理链路与重发的 Rust 单测 |
 | `src-tauri/src/commands/capture.rs` | 全部 IPC 命令，注册在 `lib.rs::generate_handler!` |
 | `src/api/capture.ts` | 前端 invoke 封装 |
@@ -64,23 +63,7 @@ idle → starting → running → stopping → idle
 - `ignorePatterns` 命中 host 或 path 即跳过；`sslHosts` 目前只是契约字段，尚未参与解密决策。前端两项都传空数组，也没有对应设置项——扩展前先补 UI 与 handler。
 - `CONNECT` 请求本身不记一条。
 
-### 3.1 LLM 用量旁路（`llm_usage.rs`）
-
-录制期间对三类接口额外做一次「只抽数字」的旁听，供 Token 看板记账——解决桌面版直连别家中转时本地没有任何 usage 日志的问题：
-
-| 路径 | 抽取位置 |
-|---|---|
-| `*/v1/messages` | `message_start.message.usage`（输入 / 缓存读写）+ `message_delta.usage`（累计输出）；`/v1/messages/count_tokens` 不匹配 |
-| `*/chat/completions` | 末包 `usage`，`prompt_tokens` 要减掉 `prompt_tokens_details.cached_tokens` |
-| `*/responses` | 流式 `response.completed.response.usage`，非流式顶层 `usage` |
-
-- 命中路径才接线：SSE 分支用 `tap_response` 把 body 的分帧塞进 `tokio::sync::mpsc`（16 容量），泵任务一边喂嗅探器一边原样转发，**不改字节、不缓冲整段**；非流式响应在已缓冲的 `bytes` 上直接 `sniff_buffered`。
-- 记账口径：`input` 不含缓存，`cacheRead` / `cacheWrite` 单列；一条 assistant 消息一行，id 用 `主机:message.id`，取不到时用 `主机:时间戳:序号` 兜底。
-- 只写 `<数据目录>/capture/llm-usage.jsonl`，不碰 SQLite、不存正文；读侧在 `commands/token_usage.rs::read_capture`，费用按 cc-switch 价目表估算并标 `estimate`。
-- 与 cc-switch 代理流水按「总量 + 输出 + 一分钟内」判重，避免同一次调用被记两遍。
-- 验证：`cargo test --lib capture::tests::llm_usage_sniffed_from_streaming_response`（真实起代理 + chunked SSE 上游，断言客户端字节不变且记账正确）。
-
-### 3.2 自动捕获与 PAC 分流（`auto.rs` + `pac.rs`）
+### 3.1 自动捕获与 PAC 分流（`auto.rs` + `pac.rs`）
 
 默认关闭：`lib.rs` 的 setup 读完 `capture/auto.json`，只有用户显式开启（`enabled: true`）才调 `CaptureManager::start_auto()`；关闭时启动不会碰系统代理。
 

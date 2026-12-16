@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -20,6 +20,7 @@ import {
 import PageHeader from '@/components/PageHeader.vue'
 import LineChart from '@/components/LineChart.vue'
 import { useProjectStore } from '@/stores/project'
+import { usePageState } from '@/composables/usePageState'
 import * as api from '@/api'
 import { ensurePoolPreview } from '@/utils/poolGate'
 import type {
@@ -38,9 +39,9 @@ const loading = ref(false)
 const plans = ref<PlanSummary[]>([])
 const projects = ref<{ id: number; name: string }[]>([])
 const reports = ref<StressReport[]>([])
-const projectFilter = ref<number | null>(null)
-const keyword = ref('')
-const includeSensitive = ref(false)
+const projectFilter = usePageState<number | null>('plans.project', null)
+const keyword = usePageState('plans.keyword', '')
+const includeSensitive = usePageState('plans.include-sensitive', false)
 const selectedIds = ref<number[]>([])
 
 const detailOpen = ref(false)
@@ -83,6 +84,46 @@ const filteredPlans = computed(() => {
   )
 })
 
+const listPage = ref(1)
+const listPageSize = 20
+const pagedPlans = computed(() =>
+  filteredPlans.value.slice((listPage.value - 1) * listPageSize, listPage.value * listPageSize),
+)
+
+const allVisibleSelected = computed(
+  () =>
+    filteredPlans.value.length > 0 &&
+    filteredPlans.value.every((item) => selectedIds.value.includes(item.id)),
+)
+
+function toggleSelect(id: number, checked: boolean) {
+  if (checked) {
+    if (!selectedIds.value.includes(id)) selectedIds.value = [...selectedIds.value, id]
+  } else {
+    selectedIds.value = selectedIds.value.filter((item) => item !== id)
+  }
+}
+
+function toggleSelectAll(checked: boolean) {
+  const visible = filteredPlans.value.map((item) => item.id)
+  if (checked) {
+    selectedIds.value = [...new Set([...selectedIds.value, ...visible])]
+  } else {
+    selectedIds.value = selectedIds.value.filter((id) => !visible.includes(id))
+  }
+}
+
+watch([keyword, projectFilter], () => {
+  listPage.value = 1
+})
+
+function resetFilters() {
+  keyword.value = ''
+  projectFilter.value = null
+  listPage.value = 1
+  void loadAll()
+}
+
 const detailReports = computed(() => {
   if (!detail.value) return []
   return reports.value.filter((item) => item.planId === detail.value?.id).slice(0, 10)
@@ -124,6 +165,7 @@ async function loadAll() {
     plans.value = planList
     reports.value = reportList
     selectedIds.value = []
+    listPage.value = 1
   } catch (e) {
     message.error(String(e))
   } finally {
@@ -305,27 +347,6 @@ async function applyImport() {
   }
 }
 
-const columns = [
-  { title: '计划名', key: 'name', dataIndex: 'name', width: 190, fixed: 'left' as const },
-  { title: '项目', key: 'project', dataIndex: 'projectName', width: 130 },
-  { title: '目标接口', key: 'request', dataIndex: 'requestName', width: 170 },
-  { title: '方法', key: 'method', dataIndex: 'method', width: 76 },
-  { title: '完整地址', key: 'url', dataIndex: 'resolvedUrl', width: 320 },
-  { title: '环境', key: 'env', dataIndex: 'envName', width: 110 },
-  { title: '压测方式', key: 'mode', dataIndex: 'stagesSummary', width: 190 },
-  { title: '最近运行', key: 'lastRunAt', dataIndex: 'lastRunAt', width: 160 },
-  { title: '最近状态', key: 'lastStatus', dataIndex: 'lastStatus', width: 96 },
-  { title: '报告数', key: 'reportCount', dataIndex: 'reportCount', width: 82 },
-  { title: '操作', key: 'actions', width: 210, fixed: 'right' as const },
-]
-
-const rowSelection = computed(() => ({
-  selectedRowKeys: selectedIds.value,
-  onChange: (keys: (string | number)[]) => {
-    selectedIds.value = keys.map((key) => Number(key))
-  },
-}))
-
 onMounted(loadAll)
 </script>
 
@@ -352,20 +373,22 @@ onMounted(loadAll)
       <a-tab-pane key="reports" tab="报告" />
     </a-tabs>
 
-    <div class="fm-card toolbar">
-      <a-select
-        v-model:value="projectFilter"
-        allow-clear
-        placeholder="全部项目"
-        style="width: 188px"
-        :options="projects.map((item) => ({ value: item.id, label: item.name }))"
-        @change="loadAll"
-      />
-      <a-input v-model:value="keyword" allow-clear placeholder="搜索计划名 / 接口 / 地址" class="search">
-        <template #prefix><SearchOutlined /></template>
-      </a-input>
-      <a-checkbox v-model:checked="includeSensitive">导出包含敏感信息</a-checkbox>
+    <div class="fm-card plan-toolbar">
+      <div class="toolbar-left">
+        <a-select
+          v-model:value="projectFilter"
+          allow-clear
+          placeholder="全部项目"
+          class="project-select"
+          :options="projects.map((item) => ({ value: item.id, label: item.name }))"
+          @change="loadAll"
+        />
+        <a-input v-model:value="keyword" allow-clear placeholder="搜索计划名 / 接口 / 地址" class="search">
+          <template #prefix><SearchOutlined /></template>
+        </a-input>
+      </div>
       <div class="toolbar-right">
+        <a-checkbox v-model:checked="includeSensitive" class="sens-check">导出包含敏感信息</a-checkbox>
         <a-button :disabled="!selectedIds.length" @click="exportPlans(selectedIds)">
           <template #icon><ExportOutlined /></template>
           导出所选（{{ selectedIds.length }}）
@@ -378,106 +401,144 @@ onMounted(loadAll)
     </div>
 
     <a-spin :spinning="loading">
-      <div class="fm-card table-card">
-        <a-table
-          :columns="columns"
-          :data-source="filteredPlans"
-          :row-key="(record: PlanSummary) => record.id"
-          :row-selection="rowSelection"
-          :pagination="{ pageSize: 20, showSizeChanger: true, showTotal: (total: number) => `共 ${total} 个计划` }"
-          :scroll="{ x: 1750, y: 'calc(100vh - 360px)' }"
-          size="middle"
-          class="plans-table"
-        >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'name'">
-              <a-button type="link" size="small" class="plan-name-btn" @click="openDetail(record)">
-                {{ record.name }}
-              </a-button>
-            </template>
-            <template v-else-if="column.key === 'project'">
-              {{ record.projectName || '—' }}
-            </template>
-            <template v-else-if="column.key === 'request'">
-              <div class="request-cell">
+      <div v-if="filteredPlans.length" class="fm-card plans-card">
+        <div class="plans-head">
+          <a-checkbox
+            :checked="allVisibleSelected"
+            :indeterminate="selectedIds.length > 0 && !allVisibleSelected"
+            @change="toggleSelectAll(Boolean(($event.target as HTMLInputElement)?.checked))"
+          />
+          <span class="head-col col-main">计划 / 目标接口</span>
+          <span class="head-col col-mode">压测方式</span>
+          <span class="head-col col-run">最近运行</span>
+          <span class="head-col col-report">报告</span>
+          <span class="head-col col-actions">操作</span>
+        </div>
+        <div class="plans-list">
+          <article
+            v-for="record in pagedPlans"
+            :key="record.id"
+            class="plan-row"
+            :class="{ selected: selectedIds.includes(record.id) }"
+          >
+            <a-checkbox
+              class="row-check"
+              :checked="selectedIds.includes(record.id)"
+              @change="toggleSelect(record.id, Boolean(($event.target as HTMLInputElement)?.checked))"
+            />
+            <div class="plan-main">
+              <div class="plan-title-line">
+                <button type="button" class="plan-name" :title="record.name" @click="openDetail(record)">
+                  {{ record.name }}
+                </button>
+                <span
+                  class="status-pill"
+                  :class="record.lastStatus === 'completed' ? 'ok' : record.lastStatus === 'failed' ? 'bad' : 'muted'"
+                >
+                  {{ statusLabel(record.lastStatus) }}
+                </span>
+              </div>
+              <div class="plan-sub">
+                <span class="method-chip" :class="`method-${(record.method || 'GET').toLowerCase()}`">
+                  {{ record.method || 'GET' }}
+                </span>
                 <span class="request-name" :title="record.requestName || ''">
                   {{ record.requestName || '未绑定接口' }}
                 </span>
                 <span v-if="record.requestMissing" class="missing-tag">接口已删除</span>
+                <span class="meta-sep">·</span>
+                <span class="meta-text">{{ record.projectName || '—' }}</span>
+                <span class="meta-sep">·</span>
+                <span class="meta-text">{{ record.envName || '未绑定环境' }}</span>
               </div>
-            </template>
-            <template v-else-if="column.key === 'method'">
-              <span class="method-chip">{{ record.method || 'GET' }}</span>
-            </template>
-            <template v-else-if="column.key === 'url'">
-              <span class="url-cell mono" :title="record.resolvedUrl || record.urlTemplate || ''">
+              <div class="plan-url mono" :title="record.resolvedUrl || record.urlTemplate || ''">
                 {{ record.resolvedUrl || record.urlTemplate || '—' }}
-              </span>
-            </template>
-            <template v-else-if="column.key === 'env'">
-              {{ record.envName || '—' }}
-            </template>
-            <template v-else-if="column.key === 'mode'">
-              {{ record.stagesSummary }}
-            </template>
-            <template v-else-if="column.key === 'lastRunAt'">
-              {{ fmtTime(record.lastRunAt) }}
-            </template>
-            <template v-else-if="column.key === 'lastStatus'">
-              <a-tag :color="record.lastStatus === 'completed' ? 'green' : record.lastStatus === 'failed' ? 'red' : 'default'">
-                {{ statusLabel(record.lastStatus) }}
-              </a-tag>
-            </template>
-            <template v-else-if="column.key === 'reportCount'">
-              <a-button v-if="record.reportCount" type="link" size="small" @click="router.push('/reports')">
-                {{ record.reportCount }}
-              </a-button>
-              <span v-else>0</span>
-            </template>
-            <template v-else-if="column.key === 'actions'">
-              <div class="row-actions">
-                <a-button type="link" size="small" @click="runPlan(record)">
-                  <template #icon><PlayCircleOutlined /></template>
-                  运行
-                </a-button>
-                <a-tooltip title="在独立窗口运行，主窗口可继续做别的">
-                  <a-button type="link" size="small" @click="runInWindow(record)">
-                    <template #icon><DesktopOutlined /></template>
-                    新窗口
-                  </a-button>
-                </a-tooltip>
-                <a-dropdown>
-                  <a-button type="link" size="small">更多</a-button>
-                  <template #overlay>
-                    <a-menu>
-                      <a-menu-item key="detail" @click="openDetail(record)">
-                        <EyeOutlined /> 查看详情
-                      </a-menu-item>
-                      <a-menu-item key="duplicate" @click="duplicatePlan(record)">
-                        <CopyOutlined /> 复制计划
-                      </a-menu-item>
-                      <a-menu-item key="export" @click="exportPlans([record.id])">
-                        <ExportOutlined /> 导出 JSON
-                      </a-menu-item>
-                      <a-menu-divider />
-                      <a-menu-item key="delete" danger @click="deletePlan(record)">
-                        <DeleteOutlined /> 删除
-                      </a-menu-item>
-                    </a-menu>
-                  </template>
-                </a-dropdown>
               </div>
-            </template>
-          </template>
-          <template #emptyText>
-            <div class="empty-plans">
-              <ThunderboltOutlined />
-              <div>还没有压测计划</div>
-              <div class="empty-desc">在压测页配置好参数后保存为计划，即可在这里统一管理</div>
-              <a-button type="primary" size="small" @click="router.push('/stress')">去创建</a-button>
             </div>
-          </template>
-        </a-table>
+            <div class="plan-cell col-mode">
+              <span class="cell-label">压测方式</span>
+              <span class="mode-text">{{ record.stagesSummary || '—' }}</span>
+            </div>
+            <div class="plan-cell col-run">
+              <span class="cell-label">最近运行</span>
+              <span class="run-time">{{ fmtTime(record.lastRunAt) }}</span>
+            </div>
+            <div class="plan-cell col-report">
+              <span class="cell-label">报告</span>
+              <button
+                v-if="record.reportCount"
+                type="button"
+                class="report-link"
+                @click="router.push('/reports')"
+              >
+                {{ record.reportCount }} 份
+              </button>
+              <span v-else class="muted">0</span>
+            </div>
+            <div class="plan-actions">
+              <a-button size="small" type="primary" ghost @click="runPlan(record)">
+                <template #icon><PlayCircleOutlined /></template>
+                运行
+              </a-button>
+              <a-tooltip title="在独立窗口运行，主窗口可继续做别的">
+                <a-button size="small" @click="runInWindow(record)">
+                  <template #icon><DesktopOutlined /></template>
+                  新窗口
+                </a-button>
+              </a-tooltip>
+              <a-dropdown>
+                <a-button size="small" type="text" title="更多操作">更多</a-button>
+                <template #overlay>
+                  <a-menu>
+                    <a-menu-item key="detail" @click="openDetail(record)">
+                      <EyeOutlined /> 查看详情
+                    </a-menu-item>
+                    <a-menu-item key="duplicate" @click="duplicatePlan(record)">
+                      <CopyOutlined /> 复制计划
+                    </a-menu-item>
+                    <a-menu-item key="export" @click="exportPlans([record.id])">
+                      <ExportOutlined /> 导出 JSON
+                    </a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item key="delete" danger @click="deletePlan(record)">
+                      <DeleteOutlined /> 删除
+                    </a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
+            </div>
+          </article>
+        </div>
+        <div class="plans-foot">
+          <span class="foot-info">共 {{ filteredPlans.length }} 个计划 · 已选 {{ selectedIds.length }}</span>
+          <a-pagination
+            v-if="filteredPlans.length > listPageSize"
+            v-model:current="listPage"
+            :page-size="listPageSize"
+            :total="filteredPlans.length"
+            :show-size-changer="false"
+            size="small"
+          />
+        </div>
+      </div>
+
+      <div v-else-if="!loading" class="fm-card empty-plans-card">
+        <div class="empty-icon"><ThunderboltOutlined /></div>
+        <div class="empty-title">
+          {{ keyword.trim() || projectFilter ? '没有匹配的压测计划' : '还没有压测计划' }}
+        </div>
+        <div class="empty-desc">
+          {{
+            keyword.trim() || projectFilter
+              ? '调整搜索关键词或项目筛选后再试。'
+              : '在压测页配置好并发、时长与 SLA 后保存为计划，即可在这里统一运行、对比与导出。'
+          }}
+        </div>
+        <div class="empty-actions">
+          <a-button v-if="keyword.trim() || projectFilter" @click="resetFilters">清空筛选</a-button>
+          <a-button @click="pickImport"><ImportOutlined /> 导入计划</a-button>
+          <a-button type="primary" @click="router.push('/stress')"><PlusOutlined /> 去创建计划</a-button>
+        </div>
       </div>
     </a-spin>
 
@@ -633,70 +694,319 @@ onMounted(loadAll)
   margin: 0;
 }
 
-.toolbar {
+.plan-toolbar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
   padding: 10px 12px;
   margin-bottom: 12px;
+  background: linear-gradient(135deg, var(--fm-surface), var(--fm-surface-alt));
 }
 
-.toolbar .search {
+.toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.project-select {
+  width: 188px;
+}
+
+.plan-toolbar .search {
   width: 280px;
+  max-width: 52vw;
 }
 
 .toolbar-right {
   margin-left: auto;
   display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
-.table-card {
-  padding: 4px 0 0;
+.sens-check {
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 
-.plan-name-btn {
-  padding: 0;
-  font-weight: 500;
-  max-width: 100%;
+.plans-card {
+  overflow: hidden;
+  overflow-x: auto;
+}
+
+.plans-head,
+.plan-row {
+  display: grid;
+  grid-template-columns: 20px minmax(250px, 1.7fr) minmax(130px, 0.9fr) minmax(120px, 0.8fr) 60px 236px;
+  gap: 12px;
+  align-items: center;
+  min-width: 960px;
+}
+
+.plans-head {
+  padding: 8px 14px;
+  background: var(--fm-surface-alt);
+  border-bottom: 1px solid var(--fm-border);
+  font-size: 10px;
+  color: var(--fm-muted);
+}
+
+.head-col {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.request-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.col-report,
+.head-col.col-report {
+  text-align: center;
+}
+
+.head-col.col-actions {
+  text-align: right;
+}
+
+.plans-list {
+  min-width: 960px;
+}
+
+.plan-row {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--fm-border);
+  transition: background var(--fm-dur-fast) var(--fm-ease);
+}
+
+.plan-row:last-child {
+  border-bottom: 0;
+}
+
+.plan-row:hover {
+  background: color-mix(in srgb, var(--fm-surface-alt) 65%, transparent);
+}
+
+.plan-row.selected {
+  background: color-mix(in srgb, var(--fm-primary-soft) 60%, var(--fm-surface));
+}
+
+.plan-main {
   min-width: 0;
 }
 
-.request-name {
+.plan-title-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.plan-name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fm-text);
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.plan-name:hover {
+  color: var(--fm-primary);
+}
+
+.plan-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--fm-muted);
+}
+
+.request-name {
+  color: var(--fm-text-2);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 .missing-tag {
   flex: none;
   padding: 0 5px;
   border: 1px solid var(--fm-warning);
-  border-radius: 2px;
+  border-radius: var(--fm-radius-sm);
   color: var(--fm-warning);
-  font-size: 10px;
+  font-size: 9.5px;
+  line-height: 15px;
+}
+
+.meta-sep {
+  color: var(--fm-border-strong);
+}
+
+.meta-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+
+.plan-url {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--fm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .method-chip {
   display: inline-block;
+  flex: none;
   padding: 0 6px;
-  border-radius: 2px;
-  background: var(--fm-primary-soft);
-  color: var(--fm-primary);
-  font-size: 10.5px;
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-method-other-soft);
+  color: var(--fm-method-other);
+  font-size: 9.5px;
   font-weight: 600;
   font-family: var(--fm-font-mono);
-  line-height: 18px;
+  line-height: 17px;
+}
+
+.method-chip.method-get {
+  background: var(--fm-method-get-soft);
+  color: var(--fm-method-get);
+}
+
+.method-chip.method-post {
+  background: var(--fm-method-post-soft);
+  color: var(--fm-method-post);
+}
+
+.method-chip.method-put {
+  background: var(--fm-method-put-soft);
+  color: var(--fm-method-put);
+}
+
+.method-chip.method-patch {
+  background: var(--fm-method-patch-soft);
+  color: var(--fm-method-patch);
+}
+
+.method-chip.method-delete {
+  background: var(--fm-method-delete-soft);
+  color: var(--fm-method-delete);
+}
+
+.plan-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cell-label {
+  display: none;
+  font-size: 9.5px;
+  color: var(--fm-muted);
+}
+
+.mode-text {
+  font-size: 11.5px;
+  color: var(--fm-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-time {
+  font-size: 11px;
+  color: var(--fm-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--fm-primary);
+  cursor: pointer;
+}
+
+.report-link:hover {
+  text-decoration: underline;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--fm-radius-pill);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.status-pill.ok {
+  color: var(--fm-success);
+  background: var(--fm-success-soft);
+}
+
+.status-pill.bad {
+  color: var(--fm-danger);
+  background: var(--fm-danger-soft);
+}
+
+.status-pill.muted {
+  color: var(--fm-muted);
+  background: var(--fm-surface-alt);
+  border-color: var(--fm-border);
+}
+
+.plan-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.plan-actions :deep(.ant-btn) {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.plans-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 960px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--fm-border);
+  background: var(--fm-surface-alt);
+  font-size: 10.5px;
+  color: var(--fm-muted);
 }
 
 .url-cell {
@@ -709,29 +1019,47 @@ onMounted(loadAll)
   color: var(--fm-text-2);
 }
 
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.empty-plans {
+.empty-plans-card {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 42px 0;
-  color: var(--fm-muted);
+  padding: 56px 24px;
+  text-align: center;
 }
 
-.empty-plans :deep(.anticon) {
-  font-size: 26px;
+.empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 14px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-primary-soft);
   color: var(--fm-primary);
+  font-size: 24px;
+}
+
+.empty-title {
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fm-text);
 }
 
 .empty-desc {
-  font-size: 11.5px;
-  margin-bottom: 6px;
+  max-width: 440px;
+  margin-bottom: 16px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fm-muted);
+}
+
+.empty-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .detail-body {

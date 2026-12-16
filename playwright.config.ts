@@ -47,7 +47,7 @@ export default defineConfig({
     stdout: 'pipe',
   },
   projects: [
-    { name: 'smoke', testMatch: /smoke\.spec\.ts/ },
+    { name: 'smoke', testMatch: /(smoke|state-retention|automation-flow)\.spec\.ts/ },
     { name: 'visual', testMatch: /visual\.spec\.ts/ },
     { name: 'enterprise', testMatch: /enterprise\.spec\.ts/ },
     // v1.1.2 第四批：集群审批 / 分配模式、报告峰值与旧报告降级

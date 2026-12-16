@@ -20,11 +20,14 @@ import ToolWorkbench from '@/components/tools/ToolWorkbench.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { searchTools, TOOL_CATEGORIES, TOOLS, TOOL_MAP } from '@/tools/registry'
 import { useToolPrefsStore } from '@/stores/toolPrefs'
+import { usePageState } from '@/composables/usePageState'
 import type { ToolCategoryId, ToolDef } from '@/tools/types'
 
-const keyword = ref('')
-const activeCategory = ref<ToolCategoryId>('json')
-const activeToolId = ref<string | null>(null)
+defineOptions({ name: 'Tools' })
+
+const keyword = usePageState('tools.keyword', '')
+const activeCategory = usePageState<ToolCategoryId>('tools.category', 'json')
+const activeToolId = usePageState<string | null>('tools.active', null)
 const activeComponent = shallowRef<Component | null>(null)
 const loading = ref(false)
 

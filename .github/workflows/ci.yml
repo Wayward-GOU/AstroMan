@@ -181,6 +181,12 @@ jobs:
           for script in deploy/agent/package/start.sh deploy/agent/install.sh deploy/agent/install-mac.sh deploy/agent/publish-dist.sh deploy/agent/oneclick/start-agent.sh deploy/agent/install-dist-server.sh; do
             bash -n "$script"
           done
+          # Windows 杀软误报回归门禁：隐藏 PowerShell / 编码命令会触发 Defender 启发式
+          if grep -RInE 'EncodedCommand|WindowStyle Hidden|ASTROMAN_WATCH_SCRIPT|ExecutionPolicy Bypass' \
+            deploy/agent/package/start.bat deploy/agent/oneclick/start-agent.bat; then
+            echo "Windows 启动脚本包含隐藏 PowerShell / 编码命令模式，可能触发杀软误报" >&2
+            exit 1
+          fi
           pkg="$(mktemp -d)"
           cp src-tauri/target/debug/astroman-agent "$pkg/astroman-agent"
           cp deploy/agent/package/start.sh deploy/agent/package/README.txt "$pkg/"

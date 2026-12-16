@@ -32,6 +32,7 @@
 - **协议与自动饱和**：`StressConfig.protocol` 支持 auto / http1 / http2，HTTP/2 下剔除连接级头；单机阶梯模式支持自动饱和（2 倍递增，连续两档 QPS 增幅不足 5% 或单档错误率超过 5% 自动停止）；分布式明确拒绝自动饱和。
 - **集群与通用包**：配对阶段支持按每节点并发换算总并发（`cluster_master_set_total`），配置下发后锁定；池分片 v4 起强制加密并按 256 KB 分块下发，单节点上限 16 MB，旧节点不支持加密时明确失败；通用包新增预算参数 / 环境变量及安装脚本写入服务环境；默认自动接受邀请，修复无 Tokio 上下文时派发任务导致的闪退。
 - **航仔与文档**：新增 `cluster_set_total` 工具、协议 / 自动饱和参数校验和提示词；工具数更新为 148（135 业务 + 12 工具箱 + `tool_search`），集群域 23 个；同步 README、路线图、quick-start、部署文档、压测文档与相关 skill。
+- **Windows Defender 误报修复**：移除包内 `start.bat` 与 oneclick 脚本中的隐藏 PowerShell 监视器（编码命令 + 隐藏进程 + 递归删除），避免被启发式误报为 `HEUR:Trojan/Vei.la`；直接运行包内 `start.bat` 保留目录，oneclick 正常退出后再清理，残留用 `--exit`；处理步骤见 `docs/agent-deployment.md`「Windows Defender 误报处理」。
 
 本版完成通用压测包（astroman-agent）的独立拆分与「下载即启动」交付：把 `proto / engine / cluster / agent` 拆为独立 workspace crate，通用包二进制不再依赖 Tauri / GTK / WebKit；Release 在 tag 发布时自动打出三端解压即启动包并可选同步到服务器 `/app/astroman` 统一分发，同时补齐操作手册、版本同步与 CI 门禁。
 

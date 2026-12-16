@@ -151,4 +151,8 @@ Android 默认不信任用户证书、部分 App 只信系统证书，先确认�
 
 登录成功后浏览器只保存短期会话令牌（默认 12 小时，`adminSessionTtlHours` 可调 1..168），到期或 relay 重启都需要重新登录，顶栏会显示会话剩余时间。需要二次因子时执行 `sudo bash deploy/relay-ctl.sh 2fa` 生成密钥与 `otpauth://` 链接，写入 `relay.json` 的 `adminTotpSecret` 后重启；之后登录要再输入认证器 App 的 6 位动态码，且面板 API 只接受会话令牌，长期 `adminToken` 仅保留 `/metrics` 抓取用途。想限制长期令牌寿命可设 `adminTokenExpiresAt`（毫秒时间戳），到期后登录与 `/metrics` 都会拒绝；忘记动态码时删掉 `adminTotpSecret` 重启即可回到单因子。
 
+**28. Windows 上 `start.bat` 被 Defender 报成木马（HEUR:Trojan/Vei.la）怎么办？**
+
+这是旧版包内 `start.bat` 的启发式误报：它包含后台隐藏 PowerShell 监视器（编码命令 + 隐藏进程 + 递归删除目录），容易被判定为木马行为。新版已移除这段脚本，Windows 直接运行包内 `start.bat` 时退出保留目录；一键脚本只在节点正常退出后清理。若旧包或企业 EDR 仍拦截：先用 Release 页 / `manifest.json` 的 sha256 确认文件可信；在 Windows 安全中心「保护历史记录」恢复被隔离的 `start.bat`，只为 `%USERPROFILE%\astroman-agent`（或自定义 `ASTROMAN_AGENT_DIR`）添加目录排除项，不要关闭整机防护；也可以直接执行 `.\astroman-agent.exe up --auto-accept --name win-01` 绕过批处理（需手动预算时追加 `--budget-mode manual --budget-max 8000`，退出后手动删除目录）。长期应提交 Defender 误报样本，并为 Windows 节点程序做 Authenticode 代码签名；批处理文件本身无法签名。
+
 ---

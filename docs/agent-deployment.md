@@ -22,7 +22,7 @@ scp deploy/agent/oneclick/start-agent.sh deploy/agent/oneclick/start-agent.bat r
 
 脚本顶部已经固定好平台包地址；**每次发版只需要改脚本里的地址一行**（如果使用固定最新别名 `astroman-agent-<平台>.*`，通常长期不用改）。脚本会自动下载、解压到 `~/astroman-agent`（Windows 为 `%USERPROFILE%\astroman-agent`）并启动节点。
 
-> **默认退出即清理**：节点退出（Ctrl+C、关闭终端窗口或任务结束）后，脚本会自动停止节点并清理本机节点目录与数据；Windows 由后台隐藏监视器在窗口关闭后自动完成清理，无需再手动执行 `--exit`。若需要保留 `agent.json`、`data/`、`agent.token` 供下次复用，请启动时加 `--keep-data`（Windows 设置环境变量 `ASTROMAN_AGENT_KEEP_DATA=1`）。
+> **默认退出即清理（Unix）/ 正常退出清理（Windows 一键脚本）**：macOS / Linux 一键脚本在节点退出（Ctrl+C、关闭终端窗口或任务结束）后自动清理本机节点目录与数据；Windows 一键脚本在节点正常退出后清理，包内 `start.bat` 直接运行时保留目录。Windows 旧版后台隐藏 PowerShell 监视器已移除，避免被 Defender 误报；窗口被关闭或进程被强制结束后的残留可用 `--exit` 清理。若需要保留 `agent.json`、`data/`、`agent.token` 供下次复用，请启动时加 `--keep-data`（Windows 设置环境变量 `ASTROMAN_AGENT_KEEP_DATA=1`）。
 >
 > **默认自动加入**：一键脚本与通用包默认自动接受主节点邀请；如需改回人工确认，启动时设置 `ASTROMAN_AGENT_MANUAL_ACCEPT=1`，或在 `agent.json` 中将 `policy.autoAccept` 设为 `false`。
 
@@ -67,15 +67,33 @@ $env:ASTROMAN_AGENT_PACKAGE_URL = "D:\dist\astroman-agent-windows-x86_64.zip"
 
 | 场景 | macOS / Linux | Windows |
 | --- | --- | --- |
-| 启动（退出默认清理） | `bash start-agent.sh --name mac-01` | `start-agent.bat --name win-01` |
+| 启动（Unix 退出默认清理） | `bash start-agent.sh --name mac-01` | `start-agent.bat --name win-01` |
 | 退出后保留配置与数据 | `bash start-agent.sh --keep-data` | 先 `set ASTROMAN_AGENT_KEEP_DATA=1` 再运行 |
 | 强制停止节点并清理残留 | `bash start-agent.sh --exit` | `start-agent.bat --exit` |
 | 查看一键脚本帮助 | `bash start-agent.sh --help` | `start-agent.bat --help` |
 
-- 默认清理范围：默认目录（`~/astroman-agent` / `%USERPROFILE%\astroman-agent`）整体删除；若通过 `ASTROMAN_AGENT_DIR` 自定义了目录，只删除脚本管理的文件（`data/`、`agent.json`、`agent.token`、二进制、`start.sh` / `start.bat` 等），目录内其他文件不会被删除。
-- 运行中按 `Ctrl+C`：会先终止节点进程并等待安全退出，再清理目录 / 数据并打印结果。
-- 终端异常关闭（如直接关窗口）：Windows 隐藏监视器会在节点进程退出后自动删除目录；Unix 通过信号捕获自动清理。`--exit` / `--clean` 仅用于 `--keep-data` 后彻底清理或强制停止残留进程。
+- Unix 默认清理范围：默认目录（`~/astroman-agent`）整体删除；若通过 `ASTROMAN_AGENT_DIR` 自定义了目录，只删除脚本管理的文件（`data/`、`agent.json`、`agent.token`、二进制、`start.sh` 等），目录内其他文件不会被删除。Windows 一键脚本正常退出时按同样规则清理布局；包内 `start.bat` 直接运行不自动清理。
+- 运行中按 `Ctrl+C`：Unix 会先终止节点进程并等待安全退出，再清理目录 / 数据并打印结果；Windows 建议正常停止节点后用 `start-agent.bat --exit` 清理。
+- 终端异常关闭（如直接关窗口）：Unix 通过信号捕获自动清理；Windows 不再启动后台监视器，需要手动删除目录或用 `start-agent.bat --exit` 清理。
 - macOS / Linux 启动初期会校验下载地址：若脚本顶部仍是示例占位符 `YOUR_SERVER_IP`，会直接提示修改而不是静默下载失败。
+
+### Windows Defender 误报处理
+
+旧版 Windows 包内 `start.bat` 使用后台隐藏 PowerShell 监视器，在节点退出后自动删除目录；其中的编码命令、隐藏进程与递归删除组合可能被 Defender 启发式判定为木马（本次截图中的 `HEUR:Trojan/Vei.la`）。新版已移除该监视器：`start.bat` 不再包含隐藏 PowerShell，一键脚本只保留安装器/清理用的普通命令。
+
+如果仍被拦截，建议按以下顺序处理：
+
+1. 先核对 Release 页面或分发目录 `manifest.json` 里的 sha256，确认文件来自可信发布包，不要直接关闭整机防护。
+2. 在 Windows 安全中心“病毒和威胁防护 → 保护历史记录”里恢复被隔离的 `start.bat`；若确认是内部可信包，只为 `%USERPROFILE%\astroman-agent`（或自定义的 `ASTROMAN_AGENT_DIR`）添加排除项，不要排除整个 C 盘或整个下载目录。
+3. 也可以绕过批处理，直接运行解压目录中的程序：
+
+   ```powershell
+   .\astroman-agent.exe up --auto-accept --name win-01
+   ```
+
+   需要手动预算时追加 `--budget-mode manual --budget-max 8000`。这种方式不会自动清理目录，退出后需要手动删除目录或用一键脚本的 `--exit` 清理。
+
+4. 若企业 EDR 仍对未签名 `astroman-agent.exe` 报毒，需对节点程序做 Authenticode 代码签名并把样本提交为 Microsoft Defender 误报；批处理脚本本身无法做 Authenticode 签名，不能只靠改名解决。
 
 ---
 
@@ -119,7 +137,7 @@ mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器I
 
 带节点名 / 自动接受邀请：把末尾 `./start.sh` 换成 `./start.sh --name linux-01 --auto-accept`（下同）。
 
-> 直接解压启动同样默认退出自动清理（包内 `start.sh` / `start.bat` 负责，关闭窗口、Ctrl+C 或退出节点均生效），并默认自动接受邀请。需要保留配置/令牌请设置 `ASTROMAN_AGENT_KEEP_DATA=1`；需要人工确认邀请请设置 `ASTROMAN_AGENT_MANUAL_ACCEPT=1`。关闭终端即停止前台进程，长期后台运行见第 3 节。
+> Unix 直接解压启动时，包内 `start.sh` 默认在节点退出后清理（关闭窗口、Ctrl+C 或正常退出时信号捕获会处理）；Windows 包内 `start.bat` 调整为退出后保留目录，不再启动隐藏 PowerShell 监视器，需要清理请用一键脚本 `start-agent.bat --exit` 或手动删除。两种平台都默认自动接受邀请；需要保留配置/令牌请设置 `ASTROMAN_AGENT_KEEP_DATA=1`，需要人工确认邀请请设置 `ASTROMAN_AGENT_MANUAL_ACCEPT=1`。关闭终端即停止前台进程，长期后台运行见第 3 节。
 
 ### 启动后会发生什么
 

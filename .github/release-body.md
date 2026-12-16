@@ -1,6 +1,12 @@
-AstroMan v2.0.2（2026-12-16 重发）— 施压机利用率、协议偏好、自动饱和、集群并发与稳定性改进。
+AstroMan v2.0.2（2026-12-16 再次重发）— 修复 Windows 启动脚本杀软误报，包含本轮压测利用率、协议偏好、自动饱和、集群并发与稳定性改进。
 
-> 版本号仍为 v2.0.2。本次为同版本覆盖重发，会替换同版本安装包与通用包资产；应用内更新按版本号比较，不会提示同版本更新，请重新下载安装包覆盖安装。初版（2026-12-15）的完整说明见 [docs/release/release-v2.0.2.md](docs/release/release-v2.0.2.md)。
+> 版本号仍为 v2.0.2。本次为同版本再次覆盖重发，会替换同版本安装包与通用包资产；应用内更新按版本号比较，不会提示同版本更新，请重新下载安装包覆盖安装。初版（2026-12-15）的完整说明见 [docs/release/release-v2.0.2.md](docs/release/release-v2.0.2.md)。
+
+### Windows Defender 误报修复（本次重发）
+
+- 移除 Windows 包内 `start.bat` 与 oneclick 脚本中的后台隐藏 PowerShell 监视器（编码命令 + 隐藏进程 + 递归删除），消除被 Windows Defender 启发式判定为 `HEUR:Trojan/Vei.la` 的主要触发点。
+- Windows 直接运行包内 `start.bat` 现在退出后保留节点目录；oneclick 脚本仍在节点正常退出后清理，关闭窗口或强制结束后的残留用 `--exit` 清理。
+- 如果企业 EDR 仍拦截，先核对 Release / `manifest.json` 的 sha256，再按 `docs/agent-deployment.md` 的「Windows Defender 误报处理」恢复或仅排除节点目录，也可以直接运行 `astroman-agent.exe up --auto-accept --name win-01` 绕过批处理。
 
 ### 下载
 - macOS 10.15+（Apple Silicon / Intel 通用）：`AstroMan_*_universal.dmg` + 一键安装脚本 `install-macos.sh`

@@ -1,7 +1,7 @@
 # AstroMan v2.0.2 发布说明
 
 - 发布日期：2026-12-15
-- 重发日期：2026-12-16（版本号仍为 v2.0.2）
+- 重发日期：2026-12-16（版本号仍为 v2.0.2，含 Windows Defender 误报修复）
 - 主题：通用压测包（astroman-agent）独立拆分、下载即启动、发布即打包并自动分发到服务器 `/app/astroman`
 - 配套文档：[通用压测包使用与部署](../agent-deployment.md)、[通用包技术方案](../agent-universal-package-tech-plan.md)
 
@@ -30,6 +30,11 @@
 - 航仔新增 `cluster_set_total` 工具；`plan_save` / `stress_start` 增加 `protocol` 与 `autoSaturation` 校验（单机、至少 4 个递增阶段）；工具描述、提示词、确认卡标签与 `tool_search` 关键词同步。
 - 航仔工具数更新为 148（135 业务 + 12 工具箱 + `tool_search`），集群域 23 个；README、CHANGELOG、路线图、`docs/quick-start.md`、`docs/load-testing.md`、`docs/agent-deployment.md`、`docs/ai-agent.md` 与相关 skill 同步。
 - 重发验证：前端 `vue-tsc` 与 vitest 486 项通过；Rust `cargo check` 通过，引擎 / 集群 / agent 测试分别为 38 / 115 / 6 通过；重发前在本地运行安装脚本语法与参数校验。
+
+### 0.4 再次重发补丁：Windows Defender 误报修复
+
+- 移除 Windows 包内 `start.bat` 与 oneclick 脚本中的后台隐藏 PowerShell 监视器（`-EncodedCommand` + `WindowStyle Hidden` + 递归 `Remove-Item`），避免被 Windows Defender 启发式判定为 `HEUR:Trojan/Vei.la`。
+- 直接运行包内 `start.bat` 退出后保留节点目录；oneclick 脚本仍在节点正常退出后清理，异常关闭后的残留用 `--exit` 清理；同步更新包内 README、`docs/agent-deployment.md` 与 `docs/faq.md` 的误报处理说明。
 
 ## 1. 通用压测包与核心 crate 拆分
 

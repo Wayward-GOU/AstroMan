@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
+import { flyDroplet } from '@/design/droplet'
 import { open, save as saveFile } from '@tauri-apps/plugin-dialog'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -1734,6 +1735,18 @@ async function onRevisionRestored(detail: HttpRequestDetail) {
   autoState.value = 'saved'
 }
 
+/** 点发送：水滴从发送按钮飞到右侧响应面板，给跨区域动作一个落点 */
+function onSendClick(event: MouseEvent) {
+  if (isRealtime.value) {
+    void connectRealtime()
+    return
+  }
+  const source = event.currentTarget instanceof Element ? event.currentTarget : null
+  const target = document.querySelector('.res-pane') ?? document.querySelector('.panes')
+  if (source && target) flyDroplet(source, target)
+  void send()
+}
+
 async function send() {
   if (!form.value.url.trim()) {
     message.warning('请填写 URL')
@@ -3322,7 +3335,7 @@ function copyResponseHeaders() {
             type="primary"
             class="send-btn"
             :loading="isRealtime ? rtBusy : sending"
-            @click="isRealtime ? connectRealtime() : send()"
+            @click="onSendClick"
           >
             <template #icon><SendOutlined /></template>
             {{ isRealtime ? (rtConnected ? '重连' : '连接') : '发送' }}

@@ -7,18 +7,22 @@ import {
   ArrowDownOutlined,
   ArrowUpOutlined,
   CaretRightOutlined,
+  CheckOutlined,
   CodeOutlined,
   DeleteOutlined,
   DownloadOutlined,
   FolderOpenOutlined,
   HistoryOutlined,
+  PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  SlidersOutlined,
   StopOutlined,
   WarningOutlined,
 } from '@ant-design/icons-vue'
 import AiSparkIcon from '@/components/AiSparkIcon.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import { flyDropletFromEvent } from '@/design/droplet'
 import ScriptOutputPanel from '@/components/ScriptOutputPanel.vue'
 import { useAiAssistStore } from '@/stores/aiAssist'
 import { runnerAnalyzePrompt } from '@/utils/aiScenarios'
@@ -901,12 +905,23 @@ function openRequest(id: number) {
   if (!id) return
   void router.push(`/request/${id}`)
 }
+
+/* ---------- 运行控制台：进度环 / 结果环 / 启动水滴 ---------- */
+const RUN_RING_LEN = 239
+const PASS_RING_LEN = 264
+const ringOffset = computed(() => RUN_RING_LEN * (1 - progressPercent.value / 100))
+const passRingOffset = computed(() => PASS_RING_LEN * (1 - passRate.value / 100))
+const dataFileName = computed(() => dataPath.value.split(/[\\/]/).pop() || dataPath.value)
+
+function onStartClick(event: MouseEvent) {
+  flyDropletFromEvent(event, '.result-card')
+  void start()
+}
 </script>
 
 <template>
-  <div class="runner-page">
+  <div class="page runner-page">
     <PageHeader
-      eyebrow="Runner"
       title="批量运行"
       subtitle="按顺序批量执行接口，支持 CSV / JSON 数据驱动与脚本断言汇总；环境、前置、后置脚本输出均可在执行详情中查看"
     >
@@ -920,31 +935,69 @@ function openRequest(id: number) {
       </a-button>
     </PageHeader>
 
-    <div class="fm-card run-bar" :class="{ running, done: !running && results.length > 0 }">
-      <div class="run-bar-main">
-        <div class="run-orb">
-          <StopOutlined v-if="running" />
+    <!-- 运行控制台 -->
+    <div
+      class="fm-card glass-focal run-bar"
+      :class="{
+        running,
+        done: !running && results.length > 0,
+        failed: !running && results.length > 0 && summary.failed > 0,
+      }"
+    >
+      <div class="run-orb">
+        <svg class="run-ring" viewBox="0 0 88 88" aria-hidden="true">
+          <circle class="ring-track" cx="44" cy="44" r="38" />
+          <circle
+            class="ring-value"
+            cx="44"
+            cy="44"
+            r="38"
+            :stroke-dasharray="RUN_RING_LEN"
+            :stroke-dashoffset="ringOffset"
+          />
+        </svg>
+        <span class="run-orb-core">
+          <template v-if="running">
+            <span class="orb-pct mono">{{ progressPercent }}<i>%</i></span>
+          </template>
+          <template v-else-if="results.length">
+            <CheckOutlined />
+          </template>
           <CaretRightOutlined v-else />
+        </span>
+      </div>
+
+      <div class="run-copy">
+        <div class="run-state">
+          <span class="pulse-dot" />
+          <span>{{
+            running
+              ? '批量执行中'
+              : results.length
+                ? summary.failed
+                  ? '执行完成 · 存在失败'
+                  : '执行完成 · 全部通过'
+                : '准备就绪'
+          }}</span>
+          <span class="run-plan">计划执行 {{ plannedTasks }} 次</span>
         </div>
-        <div class="run-copy">
-          <div class="run-title">
-            {{ running ? '正在批量执行' : results.length ? '执行完成' : '准备开始批量执行' }}
-            <span class="run-plan-pill mono">{{ plannedTasks }} 次</span>
-          </div>
-          <div class="run-sub">
-            <span>{{ selected.length }} 个接口</span>
-            <i class="sep" />
-            <span>{{ dataRows.length ? `数据文件 ${dataRows.length} 轮` : `迭代 ${iterations} 轮` }}</span>
-            <i class="sep" />
-            <span>{{ store.environments.find((e) => e.id === envId)?.name || '未选择环境' }}</span>
-            <i class="sep" />
-            <span>间隔 {{ delayMs }} ms</span>
-          </div>
+        <div class="run-title">
+          {{ running ? '正在批量执行' : results.length ? '执行完成' : '准备开始批量执行' }}
+        </div>
+        <div class="run-meta">
+          <span><b>{{ selected.length }}</b> 个接口</span>
+          <i class="sep" />
+          <span>{{ dataRows.length ? `数据文件驱动 ${dataRows.length} 轮` : `迭代 ${iterations} 轮` }}</span>
+          <i class="sep" />
+          <span>{{ store.environments.find((e) => e.id === envId)?.name || '未选择环境' }}</span>
+          <i class="sep" />
+          <span>请求间隔 {{ delayMs }} ms</span>
         </div>
       </div>
+
       <div class="run-bar-actions">
         <a-button :disabled="running || !selected.length" @click="openSuiteSave">另存为测试套件</a-button>
-        <a-button v-if="!running" type="primary" class="run-start" :disabled="!selected.length" @click="start">
+        <a-button v-if="!running" type="primary" class="run-start" :disabled="!selected.length" @click="onStartClick">
           <template #icon><CaretRightOutlined /></template>
           开始执行
         </a-button>
@@ -953,13 +1006,11 @@ function openRequest(id: number) {
           停止执行
         </a-button>
       </div>
+
       <div v-if="running || results.length" class="run-progress">
-        <a-progress
-          :percent="progressPercent"
-          size="small"
-          :show-info="false"
-          :status="running ? 'active' : summary.failed ? 'exception' : 'success'"
-        />
+        <div class="progress-track">
+          <span class="progress-fill" :style="{ width: `${progressPercent}%` }" />
+        </div>
         <span class="run-progress-meta mono">
           {{ results.length }} / {{ totalTasks || plannedTasks }} · {{ progressPercent }}%
           <template v-if="running"> · 执行中 {{ currentIndex }} / {{ totalTasks }} · 已用时 {{ (elapsedMs / 1000).toFixed(1) }}s</template>
@@ -970,18 +1021,18 @@ function openRequest(id: number) {
 
     <div class="workspace">
       <aside class="fm-card config-panel">
-        <div class="panel-head">
-          <div class="panel-heading">
-            <span class="step-no">01</span>
+        <div class="side-head">
+          <div class="side-title">
+            <span class="side-icon"><SlidersOutlined /></span>
             <h2>执行配置</h2>
           </div>
-          <span class="panel-note">离开页面后再回来保留当前配置</span>
+          <p class="side-note">离开页面后再回来保留当前配置</p>
         </div>
 
-        <div class="form-section">
-          <div class="section-label">运行环境</div>
-          <div class="field">
-            <span class="field-label">项目</span>
+        <div class="cfg-section">
+          <div class="cfg-label">运行环境</div>
+          <div class="cfg-row">
+            <span class="cfg-key">项目</span>
             <a-select
               v-model:value="projectId"
               :disabled="running"
@@ -989,8 +1040,8 @@ function openRequest(id: number) {
               placeholder="选择项目"
             />
           </div>
-          <div class="field">
-            <span class="field-label">环境</span>
+          <div class="cfg-row">
+            <span class="cfg-key">环境</span>
             <a-select
               v-model:value="envId"
               allow-clear
@@ -1001,28 +1052,31 @@ function openRequest(id: number) {
           </div>
         </div>
 
-        <div class="form-section">
-          <div class="section-label">数据与节奏</div>
-          <div class="field">
-            <span class="field-label">数据文件</span>
-            <div class="data-actions">
-              <a-button size="small" :disabled="running" @click="pickDataFile">
-                <template #icon><FolderOpenOutlined /></template>
-                选择 CSV / JSON
-              </a-button>
-              <a-button v-if="dataRows.length" size="small" type="text" danger @click="clearDataFile">清除</a-button>
-            </div>
+        <div class="cfg-section">
+          <div class="cfg-label">
+            <span>数据驱动</span>
+            <a-button v-if="dataRows.length" size="small" type="text" danger class="cfg-clear" @click="clearDataFile">
+              清除
+            </a-button>
           </div>
-          <div v-if="dataPath" class="data-file-card">
-            <div class="data-file-name mono">{{ dataPath }}</div>
-            <div v-if="dataRows.length" class="data-file-meta">
-              <span class="data-ok">已加载 {{ dataRows.length }} 行</span>
-              <span>字段：{{ Object.keys(dataRows[0]).join('、') }}</span>
-            </div>
-          </div>
+          <button type="button" class="data-drop" :class="{ loaded: dataRows.length > 0 }" :disabled="running" @click="pickDataFile">
+            <span class="data-drop-icon"><FolderOpenOutlined /></span>
+            <span class="data-drop-copy">
+              <b :title="dataPath">{{ dataPath ? dataFileName : '选择 CSV / JSON 数据文件' }}</b>
+              <em>
+                {{
+                  dataRows.length
+                    ? `${dataRows.length} 行 · ${Object.keys(dataRows[0]).join(' / ')}`
+                    : dataPath
+                      ? '未解析到数据行'
+                      : '可选：按数据行驱动每一轮参数'
+                }}
+              </em>
+            </span>
+          </button>
           <div v-if="dataError" class="data-error">{{ dataError }}</div>
-          <div class="field-grid">
-            <div class="field stacked">
+          <div class="cfg-pair">
+            <div class="cfg-cell">
               <span class="field-label">迭代次数</span>
               <a-input-number
                 v-model:value="iterations"
@@ -1031,9 +1085,8 @@ function openRequest(id: number) {
                 class="num wide"
                 :disabled="running || dataRows.length > 0"
               />
-              <span v-if="dataRows.length" class="hint">数据文件驱动，共 {{ dataRows.length }} 轮</span>
             </div>
-            <div class="field stacked">
+            <div class="cfg-cell">
               <span class="field-label">请求间隔</span>
               <div class="input-unit">
                 <a-input-number
@@ -1048,20 +1101,21 @@ function openRequest(id: number) {
               </div>
             </div>
           </div>
+          <span v-if="dataRows.length" class="hint">数据文件驱动，共 {{ dataRows.length }} 轮</span>
         </div>
 
-        <div class="form-section">
-          <div class="section-label">参数池（可选）</div>
-          <div class="field">
-            <span class="field-label">参数池</span>
-            <a-select
-              v-model:value="poolId"
-              allow-clear
-              :disabled="running"
-              placeholder="可选，不使用池"
-              :options="pools.map((p) => ({ label: p.name, value: p.id }))"
-            />
+        <div class="cfg-section">
+          <div class="cfg-label">
+            <span>参数池</span>
+            <span class="cfg-optional">可选</span>
           </div>
+          <a-select
+            v-model:value="poolId"
+            allow-clear
+            :disabled="running"
+            placeholder="不使用参数池"
+            :options="pools.map((p) => ({ label: p.name, value: p.id }))"
+          />
           <div v-if="poolId" class="pool-body">
             <div class="pool-row">
               <a-select
@@ -1094,281 +1148,301 @@ function openRequest(id: number) {
           </div>
         </div>
 
-        <div class="form-section">
-          <div class="section-label">执行选项</div>
-          <div class="option-row">
-            <a-checkbox v-model:checked="insecure" :disabled="running">忽略证书校验</a-checkbox>
-            <span class="option-hint">跳过 TLS 校验，适合自签证书环境</span>
-          </div>
-          <div class="option-row">
-            <a-checkbox v-model:checked="stopOnFailure" :disabled="running">遇到失败立即停止</a-checkbox>
-            <span class="option-hint">首次失败或断言不通过后不再执行后续任务</span>
+        <div class="cfg-section">
+          <div class="cfg-label">执行选项</div>
+          <div class="opt-list">
+            <a-checkbox v-model:checked="insecure" :disabled="running" class="opt-tile">
+              <span class="opt-copy">
+                <span class="opt-title">忽略证书校验</span>
+                <span class="opt-hint">跳过 TLS 校验，适合自签证书环境</span>
+              </span>
+            </a-checkbox>
+            <a-checkbox v-model:checked="stopOnFailure" :disabled="running" class="opt-tile">
+              <span class="opt-copy">
+                <span class="opt-title">遇到失败立即停止</span>
+                <span class="opt-hint">首次失败或断言不通过后不再执行后续任务</span>
+              </span>
+            </a-checkbox>
           </div>
         </div>
       </aside>
 
-      <section class="fm-card composer-panel">
-        <div class="composer-head">
-          <div class="panel-heading">
-            <span class="step-no">02</span>
-            <h2>接口与执行队列</h2>
-          </div>
-          <div class="composer-summary">
-            <span class="summary-pill">已选 <b>{{ selected.length }}</b></span>
-            <span class="summary-pill muted">接口库 {{ candidates.length }}</span>
-          </div>
-        </div>
-
-        <div class="composer-grid">
-          <div class="picker-col">
-            <div class="col-head">
-              <div class="col-title">接口库</div>
-              <div class="col-actions">
-                <a-button size="small" type="link" @click="selectAll">全选</a-button>
-                <a-button size="small" type="link" @click="clearAll">清空</a-button>
-              </div>
+      <div class="work-col">
+        <section class="fm-card composer-panel">
+          <div class="card-head">
+            <div class="card-title">
+              <h2>接口与执行队列</h2>
+              <span class="card-sub">从左侧接口库勾选接口，右侧按顺序编排执行</span>
             </div>
-            <a-input
-              v-model:value="keyword"
-              allow-clear
-              placeholder="搜索接口名称 / URL / 集合"
-              size="small"
-              class="search-box"
-            >
-              <template #prefix><SearchOutlined /></template>
-            </a-input>
-            <a-spin :spinning="loading">
-              <div class="list">
-                <div
-                  v-for="item in filtered"
-                  :key="item.id"
-                  class="list-item"
-                  :class="{ active: selected.includes(item.id) }"
-                  @click="toggle(item.id)"
-                >
-                  <a-checkbox :checked="selected.includes(item.id)" @click.stop="toggle(item.id)" />
-                  <span class="method mono" :class="`m-${item.method.toLowerCase()}`">{{ item.method }}</span>
-                  <div class="item-copy">
-                    <span class="name">{{ item.name }}</span>
-                    <span class="path mono">{{ item.collectionName }}</span>
-                  </div>
-                  <span v-if="selected.includes(item.id)" class="picked-dot" />
-                </div>
-                <div v-if="!filtered.length" class="empty-hint">没有匹配的接口</div>
-              </div>
-            </a-spin>
+            <div class="composer-stats">
+              <span class="stat-inline">已选 <b class="mono">{{ selected.length }}</b></span>
+              <span class="stat-inline muted">接口库 {{ candidates.length }}</span>
+            </div>
           </div>
 
-          <div class="order-col">
-            <div class="col-head">
-              <div class="col-title">
-                执行队列
-                <span class="count-badge mono">{{ selectedRequests.length }}</span>
-              </div>
-              <span class="hint">按顺序执行</span>
-            </div>
-            <div class="order-list">
-              <div v-for="(item, index) in selectedRequests" :key="item.id" class="order-item">
-                <span class="index mono">{{ String(index + 1).padStart(2, '0') }}</span>
-                <span class="method mono" :class="`m-${item.method.toLowerCase()}`">{{ item.method }}</span>
-                <span class="name">{{ item.name }}</span>
-                <div class="order-actions">
-                  <a-button
-                    size="small"
-                    type="text"
-                    class="icon-btn"
-                    title="上移"
-                    :disabled="index === 0"
-                    @click="move(index, -1)"
-                  >
-                    <template #icon><ArrowUpOutlined /></template>
-                  </a-button>
-                  <a-button
-                    size="small"
-                    type="text"
-                    class="icon-btn"
-                    title="下移"
-                    :disabled="index === selectedRequests.length - 1"
-                    @click="move(index, 1)"
-                  >
-                    <template #icon><ArrowDownOutlined /></template>
-                  </a-button>
-                  <a-button size="small" type="text" class="icon-btn" danger title="移出队列" @click="toggle(item.id)">
-                    <template #icon><DeleteOutlined /></template>
-                  </a-button>
+          <div class="composer-grid">
+            <div class="picker-col">
+              <div class="col-head">
+                <span class="col-title">接口库</span>
+                <div class="col-actions">
+                  <button type="button" class="text-act" @click="selectAll">全选</button>
+                  <button type="button" class="text-act" @click="clearAll">清空</button>
                 </div>
               </div>
-              <div v-if="!selectedRequests.length" class="queue-empty">
-                <div class="queue-empty-mark">02</div>
-                <div class="queue-empty-title">执行队列为空</div>
-                <div class="queue-empty-desc">从左侧接口库勾选接口，在这里调整执行顺序</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-    </div>
-
-    <section ref="resultCard" class="fm-card result-card">
-      <div class="result-head">
-        <div class="panel-heading">
-          <span class="step-no">03</span>
-          <h2>执行结果</h2>
-          <span v-if="results.length" class="result-count mono">{{ summary.total }} 条</span>
-        </div>
-        <div class="result-tools">
-          <div class="filter-seg" role="group" aria-label="结果筛选">
-            <button
-              type="button"
-              class="seg-btn"
-              :class="{ active: !failedOnly }"
-              :disabled="!results.length"
-              @click="failedOnly = false"
-            >
-              全部
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              :class="{ active: failedOnly, bad: summary.failed > 0 }"
-              :disabled="!results.length"
-              @click="failedOnly = true"
-            >
-              仅失败 <span class="mono">{{ summary.failed }}</span>
-            </button>
-          </div>
-          <a-button size="small" :disabled="!results.length" @click="exportResult">
-            <template #icon><DownloadOutlined /></template>
-            导出 JSON
-          </a-button>
-          <a-button size="small" :disabled="running || !results.length" @click="results = []">
-            <template #icon><ReloadOutlined /></template>
-            清空
-          </a-button>
-        </div>
-      </div>
-
-      <div class="metric-grid">
-        <div class="metric-card">
-          <span class="metric-label">总次数</span>
-          <span class="metric-value mono">{{ summary.total }}</span>
-        </div>
-        <div class="metric-card ok">
-          <span class="metric-label">通过</span>
-          <span class="metric-value mono">{{ summary.passed }}</span>
-        </div>
-        <div class="metric-card bad">
-          <span class="metric-label">失败</span>
-          <span class="metric-value mono">{{ summary.failed }}</span>
-        </div>
-        <div class="metric-card" :class="summary.failed ? 'bad' : 'ok'">
-          <span class="metric-label">通过率</span>
-          <span class="metric-value mono">{{ passRate }}%</span>
-        </div>
-        <div class="metric-card">
-          <span class="metric-label">断言通过 / 失败</span>
-          <span class="metric-value mono">
-            {{ summary.assertions - summary.assertionFailed }}
-            <small>/ {{ summary.assertionFailed }}</small>
-          </span>
-        </div>
-        <div class="metric-card">
-          <span class="metric-label">平均耗时</span>
-          <span class="metric-value mono">{{ summary.avg.toFixed(0) }} <small>ms</small></span>
-        </div>
-      </div>
-
-      <div v-if="summary.logs" class="script-note">
-        <CodeOutlined />
-        <span>
-          脚本共输出 <b>{{ summary.logs }}</b> 条日志（{{ summary.itemsWithLogs }} 次执行）
-          <template v-if="summary.logErrors">，其中 <b class="bad">{{ summary.logErrors }}</b> 条 error</template>；点击结果行「详情」可查看环境 / 前置 / 后置脚本输出与断言
-        </span>
-      </div>
-
-      <div v-if="requestStats.length" class="request-stats">
-        <div class="stats-title">按接口汇总</div>
-        <div class="stats-list">
-          <div
-            v-for="stat in requestStats"
-            :key="stat.key"
-            class="stat-chip"
-            :class="{ bad: stat.failed > 0 }"
-          >
-            <span class="stat-name" :title="stat.name">{{ stat.name }}</span>
-            <span class="stat-bar">
-              <i :style="{ width: stat.total ? `${Math.round((stat.passed / stat.total) * 100)}%` : '0%' }" />
-            </span>
-            <span class="stat-num mono">{{ stat.passed }}/{{ stat.total }}</span>
-            <span class="stat-avg mono">{{ stat.avgMs }} ms</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="result-table">
-        <a-table
-          :data-source="visibleResults"
-          :pagination="{ pageSize: 20, size: 'small', hideOnSinglePage: true }"
-          size="small"
-          row-key="index"
-          :scroll="{ x: 980, y: 320 }"
-          :locale="{ emptyText: resultEmptyText }"
-        >
-          <a-table-column title="#" data-index="index" key="index" width="56" />
-          <a-table-column title="轮次" data-index="iteration" key="iteration" width="64" />
-          <a-table-column title="接口" key="name" ellipsis>
-            <template #default="{ record }">
-              <a class="link" @click="openRequest(record.requestId)">{{ record.name }}</a>
-            </template>
-          </a-table-column>
-          <a-table-column title="方法" key="method" width="80">
-            <template #default="{ record }">
-              <span class="mono">{{ record.method }}</span>
-            </template>
-          </a-table-column>
-          <a-table-column title="状态" key="status" width="88">
-            <template #default="{ record }">
-              <span class="status-pill mono" :class="statusClass(record)">{{ record.status || 'ERR' }}</span>
-            </template>
-          </a-table-column>
-          <a-table-column title="耗时" key="durationMs" width="96">
-            <template #default="{ record }">
-              <span class="mono">{{ record.durationMs }} ms</span>
-            </template>
-          </a-table-column>
-          <a-table-column title="断言" key="assertions" width="76">
-            <template #default="{ record }">
-              <span class="mono">{{ record.passed }} / {{ record.passed + record.failed }}</span>
-            </template>
-          </a-table-column>
-          <a-table-column title="脚本" key="logs" width="76">
-            <template #default="{ record }">
-              <span
-                v-if="record.logs?.length"
-                class="log-badge mono"
-                :class="{ bad: hasErrorLogs(record) }"
-                title="查看脚本输出"
+              <a-input
+                v-model:value="keyword"
+                allow-clear
+                placeholder="搜索接口名称 / URL / 集合"
+                class="search-box"
               >
-                <CodeOutlined /> {{ record.logs.length }}
-              </span>
-              <span v-else class="muted-dash">—</span>
-            </template>
-          </a-table-column>
-          <a-table-column title="说明" key="error" ellipsis>
-            <template #default="{ record }">
-              <span :class="{ err: record.error || failureText(record) !== '-' }">
-                {{ record.error || failureText(record) }}
-              </span>
-            </template>
-          </a-table-column>
-          <a-table-column title="操作" key="detail" width="68">
-            <template #default="{ record }">
-              <a class="link" @click="resultDetail = record">详情</a>
-            </template>
-          </a-table-column>
-        </a-table>
+                <template #prefix><SearchOutlined /></template>
+              </a-input>
+              <a-spin :spinning="loading">
+                <div class="list">
+                  <div
+                    v-for="item in filtered"
+                    :key="item.id"
+                    class="list-item"
+                    :class="{ active: selected.includes(item.id) }"
+                    @click="toggle(item.id)"
+                  >
+                    <span class="method mono" :class="`m-${item.method.toLowerCase()}`">{{ item.method }}</span>
+                    <div class="item-copy">
+                      <span class="name">{{ item.name }}</span>
+                      <span class="path">{{ item.collectionName }}</span>
+                    </div>
+                    <span class="pick-mark" :class="{ on: selected.includes(item.id) }">
+                      <CheckOutlined />
+                    </span>
+                  </div>
+                  <div v-if="!filtered.length" class="empty-hint">没有匹配的接口</div>
+                </div>
+              </a-spin>
+            </div>
+
+            <div class="order-col">
+              <div class="col-head">
+                <span class="col-title">
+                  执行队列
+                  <span class="count-badge mono">{{ selectedRequests.length }}</span>
+                </span>
+                <span class="col-hint">按顺序执行</span>
+              </div>
+              <div class="order-list">
+                <div v-for="(item, index) in selectedRequests" :key="item.id" class="order-item">
+                  <span class="index mono">{{ String(index + 1).padStart(2, '0') }}</span>
+                  <span class="method mono" :class="`m-${item.method.toLowerCase()}`">{{ item.method }}</span>
+                  <span class="name">{{ item.name }}</span>
+                  <div class="order-actions">
+                    <a-button
+                      size="small"
+                      type="text"
+                      class="icon-btn"
+                      title="上移"
+                      :disabled="index === 0"
+                      @click="move(index, -1)"
+                    >
+                      <template #icon><ArrowUpOutlined /></template>
+                    </a-button>
+                    <a-button
+                      size="small"
+                      type="text"
+                      class="icon-btn"
+                      title="下移"
+                      :disabled="index === selectedRequests.length - 1"
+                      @click="move(index, 1)"
+                    >
+                      <template #icon><ArrowDownOutlined /></template>
+                    </a-button>
+                    <a-button size="small" type="text" class="icon-btn" danger title="移出队列" @click="toggle(item.id)">
+                      <template #icon><DeleteOutlined /></template>
+                    </a-button>
+                  </div>
+                </div>
+                <div v-if="!selectedRequests.length" class="queue-empty">
+                  <div class="queue-empty-icon"><PlusOutlined /></div>
+                  <div class="queue-empty-title">执行队列为空</div>
+                  <div class="queue-empty-desc">从左侧接口库勾选接口，在这里调整执行顺序</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section ref="resultCard" class="fm-card result-card" :class="{ 'has-results': results.length > 0 }">
+          <div class="card-head">
+            <div class="card-title">
+              <h2>执行结果</h2>
+              <span v-if="results.length" class="card-sub">共 {{ summary.total }} 条记录</span>
+              <span v-else class="card-sub">运行后在这里查看汇总与逐条明细</span>
+            </div>
+            <div class="result-tools">
+              <div class="filter-seg" role="group" aria-label="结果筛选">
+                <button
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: !failedOnly }"
+                  :disabled="!results.length"
+                  @click="failedOnly = false"
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: failedOnly, bad: summary.failed > 0 }"
+                  :disabled="!results.length"
+                  @click="failedOnly = true"
+                >
+                  仅失败 <span class="mono">{{ summary.failed }}</span>
+                </button>
+              </div>
+              <a-button size="small" :disabled="!results.length" @click="exportResult">
+                <template #icon><DownloadOutlined /></template>
+                导出 JSON
+              </a-button>
+              <a-button size="small" :disabled="running || !results.length" @click="results = []">
+                <template #icon><ReloadOutlined /></template>
+                清空
+              </a-button>
+            </div>
+          </div>
+
+          <div class="result-overview" :class="{ empty: !results.length, 'tone-bad': results.length > 0 && summary.failed > 0 }">
+            <div class="pass-ring">
+              <svg viewBox="0 0 100 100" aria-hidden="true">
+                <circle class="ring-track" cx="50" cy="50" r="42" />
+                <circle
+                  class="ring-value"
+                  cx="50"
+                  cy="50"
+                  r="42"
+                  :stroke-dasharray="PASS_RING_LEN"
+                  :stroke-dashoffset="passRingOffset"
+                />
+              </svg>
+              <div class="pass-ring-core">
+                <span class="pass-ring-num mono">{{ passRate }}<small>%</small></span>
+                <span class="pass-ring-label">通过率</span>
+              </div>
+            </div>
+            <div :key="summary.total" class="stat-grid">
+              <div class="stat-item">
+                <span class="stat-label">总次数</span>
+                <span class="stat-value mono">{{ summary.total }}</span>
+              </div>
+              <div class="stat-item ok">
+                <span class="stat-label">通过</span>
+                <span class="stat-value mono">{{ summary.passed }}</span>
+              </div>
+              <div class="stat-item bad">
+                <span class="stat-label">失败</span>
+                <span class="stat-value mono">{{ summary.failed }}</span>
+              </div>
+              <div class="stat-item">
+                <span class="stat-label">断言通过 / 失败</span>
+                <span class="stat-value mono">
+                  {{ summary.assertions - summary.assertionFailed }}<small>/ {{ summary.assertionFailed }}</small>
+                </span>
+              </div>
+              <div class="stat-item">
+                <span class="stat-label">平均耗时</span>
+                <span class="stat-value mono">{{ summary.avg.toFixed(0) }}<small>ms</small></span>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="summary.logs" class="script-note">
+            <CodeOutlined />
+            <span>
+              脚本共输出 <b>{{ summary.logs }}</b> 条日志（{{ summary.itemsWithLogs }} 次执行）
+              <template v-if="summary.logErrors">，其中 <b class="bad">{{ summary.logErrors }}</b> 条 error</template>；点击结果行「详情」可查看环境 / 前置 / 后置脚本输出与断言
+            </span>
+          </div>
+
+          <div v-if="requestStats.length" class="request-stats">
+            <div class="stats-head">按接口汇总</div>
+            <div class="stats-list">
+              <div
+                v-for="stat in requestStats"
+                :key="stat.key"
+                class="stat-row"
+                :class="{ bad: stat.failed > 0 }"
+              >
+                <span class="stat-name" :title="stat.name">{{ stat.name }}</span>
+                <span class="stat-bar">
+                  <i :style="{ width: stat.total ? `${Math.round((stat.passed / stat.total) * 100)}%` : '0%' }" />
+                </span>
+                <span class="stat-num mono">{{ stat.passed }}/{{ stat.total }}</span>
+                <span class="stat-avg mono">{{ stat.avgMs }} ms</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="result-table">
+            <a-table
+              :data-source="visibleResults"
+              :pagination="{ pageSize: 20, size: 'small', hideOnSinglePage: true }"
+              size="small"
+              row-key="index"
+              :scroll="{ x: 640, y: 320 }"
+              :locale="{ emptyText: resultEmptyText }"
+            >
+              <a-table-column title="#" data-index="index" key="index" :width="40" />
+              <a-table-column title="轮次" data-index="iteration" key="iteration" :width="48" />
+              <a-table-column title="接口" key="name" ellipsis>
+                <template #default="{ record }">
+                  <span class="name-cell">
+                    <span class="method tbl-method mono" :class="`m-${record.method.toLowerCase()}`">{{ record.method }}</span>
+                    <a class="link" :title="record.name" @click="openRequest(record.requestId)">{{ record.name }}</a>
+                  </span>
+                </template>
+              </a-table-column>
+              <a-table-column title="状态" key="status" :width="68">
+                <template #default="{ record }">
+                  <span class="status-pill mono" :class="statusClass(record)">{{ record.status || 'ERR' }}</span>
+                </template>
+              </a-table-column>
+              <a-table-column title="耗时" key="durationMs" :width="74">
+                <template #default="{ record }">
+                  <span class="mono">{{ record.durationMs }} ms</span>
+                </template>
+              </a-table-column>
+              <a-table-column title="断言" key="assertions" :width="58">
+                <template #default="{ record }">
+                  <span class="mono">{{ record.passed }} / {{ record.passed + record.failed }}</span>
+                </template>
+              </a-table-column>
+              <a-table-column title="脚本" key="logs" :width="54">
+                <template #default="{ record }">
+                  <span
+                    v-if="record.logs?.length"
+                    class="log-badge mono"
+                    :class="{ bad: hasErrorLogs(record) }"
+                    title="查看脚本输出"
+                  >
+                    <CodeOutlined /> {{ record.logs.length }}
+                  </span>
+                  <span v-else class="muted-dash">—</span>
+                </template>
+              </a-table-column>
+              <a-table-column title="说明" key="error" class-name="desc-cell" :width="170" ellipsis>
+                <template #default="{ record }">
+                  <span :class="{ err: record.error || failureText(record) !== '-' }" :title="record.error || failureText(record)">
+                    {{ record.error || failureText(record) }}
+                  </span>
+                </template>
+              </a-table-column>
+              <a-table-column title="操作" key="detail" :width="48">
+                <template #default="{ record }">
+                  <a class="link" @click="resultDetail = record">详情</a>
+                </template>
+              </a-table-column>
+            </a-table>
+          </div>
+        </section>
       </div>
-    </section>
+    </div>
 
     <a-modal
       :open="Boolean(resultDetail)"
@@ -1436,12 +1510,1420 @@ function openRequest(id: number) {
     </a-modal>
   </div>
 </template>
-
 <style scoped>
 .runner-page {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* ============================================================
+   顶部运行控制台
+   ============================================================ */
+.run-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px 20px;
+  padding: 18px 22px;
+  background: linear-gradient(135deg, var(--fm-surface), var(--fm-surface-alt));
+}
+
+.run-orb {
+  position: relative;
+  width: 86px;
+  height: 86px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.run-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.ring-track {
+  fill: none;
+  stroke: var(--glass-rail, var(--fm-border));
+  stroke-width: 5;
+}
+
+.ring-value {
+  fill: none;
+  stroke: var(--fm-primary);
+  stroke-width: 5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.5s cubic-bezier(0.2, 0.8, 0.2, 1), stroke 0.3s ease;
+}
+
+.run-orb-core {
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--fm-radius-pill);
+  background: var(--glass-orb, var(--fm-primary-soft));
+  color: var(--fm-primary);
+  font-size: 19px;
+  box-shadow: var(--glass-orb-shadow, var(--fm-shadow-sm));
+  transition: background 0.3s ease, color 0.3s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.orb-pct {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.orb-pct i {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  margin-left: 1px;
+  opacity: 0.7;
+}
+
+.run-bar.running .ring-value {
+  stroke: var(--fm-warning);
+}
+
+.run-bar.running .run-orb-core {
+  color: var(--fm-warning);
+}
+
+.run-bar.running .run-orb-core .orb-pct {
+  animation: run-pulse 1.3s ease-in-out infinite;
+}
+
+.run-bar.done .ring-value {
+  stroke: var(--fm-success);
+}
+
+.run-bar.done .run-orb-core {
+  color: var(--fm-success);
+  transform: scale(1.04);
+}
+
+.run-bar.failed .ring-value {
+  stroke: var(--fm-danger);
+}
+
+.run-bar.failed .run-orb-core {
+  color: var(--fm-danger);
+}
+
+.run-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.run-state {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fm-text-2);
+}
+
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-primary);
+  box-shadow: 0 0 0 3px var(--fm-primary-soft);
+  flex-shrink: 0;
+}
+
+.run-bar.running .pulse-dot {
+  background: var(--fm-warning);
+  box-shadow: 0 0 0 3px var(--fm-warning-soft);
+  animation: run-pulse-dot 1.4s ease-in-out infinite;
+}
+
+.run-bar.done .pulse-dot {
+  background: var(--fm-success);
+  box-shadow: 0 0 0 3px var(--fm-success-soft);
+}
+
+.run-bar.failed .pulse-dot {
+  background: var(--fm-danger);
+  box-shadow: 0 0 0 3px var(--fm-danger-soft);
+}
+
+.run-plan {
+  font-weight: 500;
+  color: var(--fm-muted);
+}
+
+.run-title {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.012em;
+  line-height: 1.25;
+  color: var(--fm-text);
+}
+
+.run-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--fm-muted);
+}
+
+.run-meta b {
+  color: var(--fm-text-2);
+  font-weight: 600;
+}
+
+.run-meta .sep {
+  width: 3px;
+  height: 3px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-border-strong);
+  opacity: 0.8;
+}
+
+.run-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.run-start {
+  height: 38px;
+  padding: 0 18px;
+  font-weight: 600;
+}
+
+.run-progress {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.progress-track {
+  flex: 1;
+  height: 6px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--glass-rail, var(--fm-border));
+  overflow: hidden;
+}
+
+.progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--fm-radius-pill);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fm-primary) 50%, transparent), var(--fm-primary));
+  transition: width 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.run-bar.running .progress-fill {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fm-warning) 45%, transparent), var(--fm-warning));
+}
+
+.run-bar.failed .progress-fill {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fm-danger) 45%, transparent), var(--fm-danger));
+}
+
+.run-progress-meta {
+  font-size: 11px;
+  color: var(--fm-muted);
+  white-space: nowrap;
+}
+
+@keyframes run-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@keyframes run-pulse-dot {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.8); opacity: 0.6; }
+}
+
+/* ============================================================
+   主体工作区
+   ============================================================ */
+.workspace {
+  display: grid;
+  grid-template-columns: 296px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.work-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* ---------- 左侧配置栏 ---------- */
+.config-panel {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.side-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--glass-hairline, var(--fm-border-soft));
+}
+
+.side-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.side-icon {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--fm-radius-sm);
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+  color: var(--fm-primary);
+  font-size: 12px;
+}
+
+.side-title h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--fm-text);
+}
+
+.side-note {
+  margin: 0;
+  padding-left: 35px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fm-muted);
+}
+
+.cfg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0 4px;
+}
+
+.cfg-section + .cfg-section {
+  border-top: 1px solid var(--glass-hairline, var(--fm-border-soft));
+}
+
+.cfg-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--fm-text-2);
+}
+
+.cfg-optional {
+  font-weight: 400;
+  color: var(--fm-muted);
+}
+
+.cfg-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.cfg-key {
+  font-size: 12px;
+  color: var(--fm-muted);
+}
+
+.cfg-row :deep(.ant-select),
+.cfg-section > :deep(.ant-select) {
+  width: 100%;
+}
+
+.cfg-clear {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.data-drop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+  border: 1px dashed var(--glass-border-strong, var(--fm-border-strong));
+  border-radius: var(--fm-radius);
+  background: var(--glass-input-bg, var(--fm-surface-alt));
+  color: inherit;
+  font: inherit;
+  transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.data-drop:hover:not(:disabled) {
+  border-color: var(--fm-primary);
+  transform: translateY(-1px);
+}
+
+.data-drop:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.data-drop.loaded {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--fm-primary) 42%, transparent);
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+}
+
+.data-drop-icon {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--fm-radius-sm);
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+  color: var(--fm-primary);
+  font-size: 13px;
+}
+
+.data-drop-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.data-drop-copy b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.data-drop-copy em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--fm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.data-error {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fm-danger);
+}
+
+.cfg-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.cfg-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.field-label {
+  font-size: 11.5px;
+  color: var(--fm-muted);
+}
+
+.input-unit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.input-unit .unit {
+  font-size: 11px;
+  color: var(--fm-muted);
+}
+
+.num {
+  width: 100%;
+}
+
+.hint {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--fm-muted);
+}
+
+.pool-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pool-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.pool-row :deep(.ant-select) {
+  width: 100%;
+}
+
+.opt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.opt-tile {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  border-radius: var(--fm-radius);
+  background: var(--glass-input-bg, var(--fm-surface-alt));
+  white-space: normal;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.opt-tile:hover {
+  border-color: var(--glass-hover-border, var(--fm-border-strong));
+}
+
+.opt-tile :deep(.ant-checkbox) {
+  margin-top: 2px;
+}
+
+.opt-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.opt-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--fm-text);
+}
+
+.opt-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fm-muted);
+}
+
+/* ---------- 卡片通用头 ---------- */
+.composer-panel,
+.result-card {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.card-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.card-title h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--fm-text);
+}
+
+.card-sub {
+  font-size: 11.5px;
+  color: var(--fm-muted);
+}
+
+/* ============================================================
+   接口库与执行队列
+   ============================================================ */
+.composer-stats {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.stat-inline {
+  font-size: 11.5px;
+  color: var(--fm-text-2);
+  white-space: nowrap;
+}
+
+.stat-inline b {
+  font-weight: 700;
+  color: var(--fm-primary);
+}
+
+.stat-inline.muted {
+  color: var(--fm-muted);
+}
+
+.composer-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0;
+}
+
+.picker-col {
+  padding-right: 16px;
+  border-right: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  min-width: 0;
+}
+
+.order-col {
+  padding-left: 16px;
+  min-width: 0;
+}
+
+.col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+  min-height: 22px;
+}
+
+.col-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fm-text);
+}
+
+.col-hint {
+  font-size: 11px;
+  color: var(--fm-muted);
+}
+
+.col-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.text-act {
+  border: 0;
+  background: transparent;
+  padding: 2px 7px;
+  border-radius: var(--fm-radius-sm);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fm-primary);
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+
+.text-act:hover {
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+}
+
+.search-box {
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 286px;
+  min-height: 236px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.list-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--fm-radius);
+  background: var(--glass-input-bg, var(--fm-surface-alt));
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.18s ease;
+}
+
+.list-item:hover {
+  border-color: var(--glass-hover-border, var(--fm-border-strong));
+  transform: translateX(2px);
+}
+
+.list-item.active {
+  border-color: color-mix(in srgb, var(--fm-primary) 50%, transparent);
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+  box-shadow: 0 8px 18px -12px var(--glass-focus-ring, transparent);
+}
+
+.method {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  padding: 2px 7px;
+  border-radius: var(--fm-radius-sm);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.6;
+}
+
+.m-get { color: var(--fm-method-get); background: var(--fm-method-get-soft); }
+.m-post { color: var(--fm-method-post); background: var(--fm-method-post-soft); }
+.m-put { color: var(--fm-method-put); background: var(--fm-method-put-soft); }
+.m-patch { color: var(--fm-method-patch); background: var(--fm-method-patch-soft); }
+.m-delete { color: var(--fm-method-delete); background: var(--fm-method-delete-soft); }
+.m-head,
+.m-options { color: var(--fm-method-other); background: var(--fm-method-other-soft); }
+
+.tbl-method {
+  font-size: 11px;
+  font-weight: 700;
+  background: transparent;
+}
+
+.item-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.item-copy .name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fm-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.item-copy .path {
+  font-size: 11px;
+  color: var(--fm-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pick-mark {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--fm-radius-pill);
+  border: 1.5px solid var(--glass-rail, var(--fm-border-strong));
+  font-size: 9px;
+  color: transparent;
+  background: transparent;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.pick-mark.on {
+  color: var(--fm-on-accent);
+  border-color: transparent;
+  background: var(--glass-btn-primary, var(--fm-primary));
+  box-shadow: 0 4px 10px -4px var(--glass-focus-ring, transparent);
+  transform: scale(1.06);
+}
+
+.empty-hint {
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--fm-muted);
+}
+
+.count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+  color: var(--fm-primary);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 236px;
+  max-height: 286px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.order-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px 7px 10px;
+  border: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  border-radius: var(--fm-radius);
+  background: var(--glass-input-bg, var(--fm-surface-alt));
+  transition: border-color 0.18s ease, transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.18s ease;
+}
+
+.order-item:hover {
+  border-color: var(--glass-hover-border, var(--fm-border-strong));
+  transform: translateY(-1px);
+  box-shadow: 0 8px 18px -14px var(--glass-focus-ring, transparent);
+}
+
+.order-item .index {
+  width: 18px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--fm-muted);
+}
+
+.order-item .method {
+  min-width: 38px;
+  padding: 1px 5px;
+  font-size: 9.5px;
+}
+
+.order-item .name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fm-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.order-actions {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-shrink: 0;
+  opacity: 0.5;
+  transition: opacity 0.18s ease;
+}
+
+.order-item:hover .order-actions {
+  opacity: 1;
+}
+
+.icon-btn {
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  padding: 0 !important;
+  display: inline-grid !important;
+  place-items: center;
+  font-size: 11px;
+  color: var(--fm-muted);
+}
+
+.queue-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 26px 16px;
+  text-align: center;
+  border: 1px dashed var(--glass-border-strong, var(--fm-border-strong));
+  border-radius: var(--fm-radius);
+}
+
+.queue-empty-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 3px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+  color: var(--fm-primary);
+  font-size: 13px;
+}
+
+.queue-empty-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fm-text);
+}
+
+.queue-empty-desc {
+  max-width: 190px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fm-muted);
+}
+
+/* ============================================================
+   执行结果
+   ============================================================ */
+.result-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.filter-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  border-radius: var(--fm-radius-pill);
+  background: var(--glass-surface-alt, var(--fm-surface-alt));
+}
+
+.seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 3px 12px;
+  border-radius: var(--fm-radius-pill);
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fm-muted);
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.seg-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.seg-btn.active {
+  background: var(--glass-surface, var(--fm-surface));
+  color: var(--fm-text);
+  box-shadow: var(--glass-rim, 0 1px 2px transparent), 0 4px 12px -8px var(--glass-focus-ring, transparent);
+}
+
+.seg-btn.active.bad {
+  color: var(--fm-danger);
+}
+
+.result-overview {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 16px 20px;
+  border: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  border-radius: var(--fm-radius);
+  background: linear-gradient(120deg, var(--glass-surface, var(--fm-surface)), var(--glass-surface-alt, var(--fm-surface-alt)));
+  transition: opacity 0.3s ease;
+}
+
+.result-overview.empty {
+  background: var(--glass-surface, var(--fm-surface));
+}
+
+.pass-ring {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  flex-shrink: 0;
+}
+
+.pass-ring svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.pass-ring .ring-value {
+  stroke: var(--fm-success);
+  stroke-width: 7;
+}
+
+.result-overview.tone-bad .pass-ring .ring-value {
+  stroke: var(--fm-danger);
+}
+
+.result-overview.empty .pass-ring .ring-value {
+  stroke: var(--glass-rail, var(--fm-border-strong));
+}
+
+.pass-ring-core {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.pass-ring-num {
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--fm-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pass-ring-num small {
+  margin-left: 1px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fm-muted);
+}
+
+.pass-ring-label {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--fm-muted);
+}
+
+.stat-grid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  animation: stat-pop 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px 14px;
+  border-left: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  min-width: 0;
+}
+
+.stat-item:first-child {
+  border-left: 0;
+  padding-left: 0;
+}
+
+.stat-label {
+  font-size: 11px;
+  color: var(--fm-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stat-value {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--fm-text);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.stat-value small {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fm-muted);
+  letter-spacing: 0;
+}
+
+.stat-item.ok .stat-value {
+  color: var(--fm-success);
+}
+
+.stat-item.bad .stat-value {
+  color: var(--fm-danger);
+}
+
+@keyframes stat-pop {
+  0% { transform: scale(0.97); opacity: 0.55; }
+  60% { transform: scale(1.012); }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.script-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--fm-radius);
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fm-text-2);
+}
+
+.script-note .anticon {
+  margin-top: 2px;
+  color: var(--fm-primary);
+}
+
+.script-note b {
+  color: var(--fm-text);
+  font-weight: 700;
+}
+
+.script-note b.bad {
+  color: var(--fm-danger);
+}
+
+.request-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.stats-head {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--fm-text-2);
+}
+
+.stats-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px 22px;
+}
+
+.stat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.stat-name {
+  width: 92px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fm-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stat-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--glass-rail, var(--fm-border));
+  overflow: hidden;
+}
+
+.stat-bar i {
+  display: block;
+  height: 100%;
+  border-radius: var(--fm-radius-pill);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fm-success) 55%, transparent), var(--fm-success));
+  transition: width 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.stat-row.bad .stat-bar i {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fm-danger) 55%, transparent), var(--fm-danger));
+}
+
+.stat-num {
+  width: 34px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fm-text-2);
+}
+
+.stat-avg {
+  width: 52px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 11px;
+  color: var(--fm-muted);
+}
+
+/* ---------- 结果表格 ---------- */
+.result-table :deep(.ant-table),
+.result-table :deep(.ant-table-container),
+.result-table :deep(.ant-table-tbody > tr > td) {
+  background: transparent;
+}
+
+.result-table :deep(.ant-table-thead > tr > th:first-child) {
+  border-start-start-radius: var(--fm-radius-sm);
+  border-end-start-radius: 0;
+}
+
+.result-table :deep(.ant-table-thead > tr > th:last-child) {
+  border-start-end-radius: var(--fm-radius-sm);
+}
+
+.result-table :deep(.desc-cell) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-table :deep(.ant-table-placeholder > td) {
+  background: transparent !important;
+}
+
+.result-table :deep(.ant-empty-description) {
+  font-size: 12px;
+  color: var(--fm-muted);
+}
+
+.name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.name-cell .method {
+  min-width: 36px;
+  padding: 1px 5px;
+  font-size: 9.5px;
+}
+
+.name-cell .link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-table :deep(.name-cell) {
+  display: flex;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.link {
+  color: var(--fm-primary);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  padding: 1px 8px;
+  border-radius: var(--fm-radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-pill.ok {
+  color: var(--fm-success);
+  background: var(--fm-success-soft);
+}
+
+.status-pill.bad {
+  color: var(--fm-danger);
+  background: var(--fm-danger-soft);
+}
+
+.log-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--fm-radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fm-primary);
+  background: var(--glass-primary-soft, var(--fm-primary-soft));
+}
+
+.log-badge.bad {
+  color: var(--fm-danger);
+  background: var(--fm-danger-soft);
+}
+
+.muted-dash {
+  color: var(--fm-muted);
+}
+
+.err {
+  color: var(--fm-danger);
+}
+
+/* ============================================================
+   执行详情 / 另存为套件 弹窗
+   ============================================================ */
+.result-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.detail-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  border-radius: var(--fm-radius);
+  background: var(--glass-surface, var(--fm-surface-alt));
+}
+
+.detail-hero-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detail-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--fm-text);
+}
+
+.detail-url {
+  padding: 6px 9px;
+  border-radius: var(--fm-radius-sm);
+  background: var(--glass-code-bg, var(--fm-code-bg));
+  font-size: 11.5px;
+  color: var(--fm-text-2);
+  word-break: break-all;
+}
+
+.detail-meta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.meta-chip {
+  padding: 2px 9px;
+  border: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  border-radius: var(--fm-radius-pill);
+  background: var(--glass-chip-bg, var(--fm-surface));
+  font-size: 11px;
+  color: var(--fm-text-2);
+}
+
+.meta-chip.ok {
+  color: var(--fm-success);
+}
+
+.meta-chip.bad {
+  color: var(--fm-danger);
+}
+
+.detail-error {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--fm-danger) 28%, transparent);
+  border-radius: var(--fm-radius);
+  background: var(--fm-danger-soft);
+}
+
+.detail-error-icon {
+  margin-top: 2px;
+  font-size: 15px;
+  color: var(--fm-danger);
+}
+
+.detail-error-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.detail-error-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--fm-danger);
+}
+
+.detail-error-text {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fm-text);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .suite-save-form {
@@ -1455,1075 +2937,50 @@ function openRequest(id: number) {
   color: var(--fm-muted);
 }
 
-.suite-save-form .hint {
-  font-size: 11px;
-  line-height: 1.7;
-  color: var(--fm-muted);
-}
-
-/* ---------- 顶部运行条 ---------- */
-.run-bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px 20px;
-  padding: 16px 18px;
-  background: linear-gradient(135deg, var(--fm-surface), var(--fm-surface-alt));
-}
-
-.run-bar-main {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.run-orb {
-  width: 40px;
-  height: 40px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-primary-soft);
-  color: var(--fm-primary);
-  font-size: 16px;
-}
-
-.run-bar.running .run-orb {
-  background: var(--fm-warning-soft);
-  color: var(--fm-warning);
-}
-
-.run-bar.done .run-orb {
-  background: var(--fm-success-soft);
-  color: var(--fm-success);
-}
-
-.run-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.run-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--fm-text);
-}
-
-.run-plan-pill {
-  padding: 1px 7px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-surface);
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--fm-text-2);
-}
-
-.run-sub {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--fm-muted);
-}
-
-.run-sub .sep {
-  width: 3px;
-  height: 3px;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-border-strong);
-}
-
-.run-bar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.run-start {
-  height: 36px;
-  padding: 0 18px;
-  font-weight: 600;
-}
-
-.run-progress {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--fm-border);
-}
-
-.run-progress :deep(.ant-progress) {
-  flex: 1;
-  margin: 0;
-}
-
-.run-progress-meta {
-  flex-shrink: 0;
-  font-size: 10.5px;
-  color: var(--fm-muted);
-}
-
-/* ---------- 主体布局 ---------- */
-.workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 326px) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
 @media (max-width: 1180px) {
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
-.config-panel {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-}
+@media (max-width: 760px) {
+  .run-bar {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
 
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
+  .run-bar-actions {
+    grid-column: 1 / -1;
+  }
 
-.panel-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.panel-heading h2 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fm-text);
-  letter-spacing: 0.01em;
-}
-
-.step-no {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 20px;
-  padding: 0 5px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-sm);
-  background: var(--fm-surface-alt);
-  font-family: var(--fm-font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--fm-brass-text);
-}
-
-.panel-note {
-  font-size: 10px;
-  color: var(--fm-muted);
-  white-space: nowrap;
-}
-
-.form-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.form-section + .form-section {
-  padding-top: 14px;
-  border-top: 1px dashed var(--fm-border);
-}
-
-.section-label {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: var(--fm-muted);
-}
-
-.field {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  min-width: 0;
-}
-
-.field .field-label {
-  width: 64px;
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--fm-text-2);
-}
-
-.field > .ant-select,
-.field > .ant-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.field.stacked {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 5px;
-}
-
-.field.stacked .field-label {
-  width: auto;
-}
-
-.field-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
-}
-
-.num {
-  width: 118px;
-}
-
-.num.wide {
-  width: 100%;
-}
-
-.input-unit {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.input-unit .unit {
-  flex-shrink: 0;
-  font-size: 10.5px;
-  color: var(--fm-muted);
-}
-
-.data-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.data-file-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius);
-  background: var(--fm-surface-alt);
-}
-
-.data-file-name {
-  font-size: 10.5px;
-  color: var(--fm-text-2);
-  word-break: break-all;
-  line-height: 1.5;
-}
-
-.data-file-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  font-size: 10px;
-  color: var(--fm-muted);
-  line-height: 1.5;
-}
-
-.data-ok {
-  color: var(--fm-success);
-  font-weight: 600;
-}
-
-.data-error {
-  font-size: 11px;
-  color: var(--fm-danger);
-  line-height: 1.5;
-}
-
-.pool-body {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius);
-  background: var(--fm-surface-alt);
-}
-
-.pool-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.pool-row > * {
-  flex: 1 1 96px;
-  min-width: 0;
-}
-
-.pool-row > .hint {
-  flex: 1 1 auto;
-  white-space: nowrap;
-}
-
-.hint {
-  font-size: 10.5px;
-  line-height: 1.6;
-  color: var(--fm-muted);
-}
-
-.option-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 2px 0;
-}
-
-.option-hint {
-  padding-left: 24px;
-  font-size: 10px;
-  line-height: 1.5;
-  color: var(--fm-muted);
-}
-
-/* ---------- 接口与队列 ---------- */
-.composer-panel {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-}
-
-.composer-summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.summary-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-surface-alt);
-  font-size: 10.5px;
-  color: var(--fm-text-2);
-}
-
-.summary-pill b {
-  color: var(--fm-primary);
-  font-weight: 600;
-}
-
-.summary-pill.muted {
-  color: var(--fm-muted);
-}
-
-.composer-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-lg);
-  overflow: hidden;
-  min-height: 300px;
-}
-
-@media (max-width: 980px) {
   .composer-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
-}
 
-.picker-col {
-  padding: 12px 14px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+  .picker-col {
+    padding-right: 0;
+    padding-bottom: 14px;
+    border-right: 0;
+    border-bottom: 1px solid var(--glass-hairline, var(--fm-border-soft));
+  }
 
-.order-col {
-  padding: 12px 14px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-left: 1px solid var(--fm-border);
-  background: var(--fm-surface-alt);
-}
-
-@media (max-width: 980px) {
   .order-col {
-    border-left: none;
-    border-top: 1px solid var(--fm-border);
+    padding-left: 0;
+    padding-top: 14px;
   }
-}
 
-.col-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 24px;
-}
-
-.col-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--fm-text-2);
-}
-
-.col-actions {
-  display: flex;
-  align-items: center;
-  gap: 0;
-}
-
-.col-actions :deep(.ant-btn) {
-  padding: 0 4px;
-  font-size: 11px;
-  height: 22px;
-}
-
-.count-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-primary-soft);
-  color: var(--fm-primary);
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.search-box {
-  width: 100%;
-}
-
-.list {
-  max-height: 360px;
-  min-height: 150px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-right: 2px;
-}
-
-.list-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--fm-radius-sm);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background var(--fm-dur-fast) var(--fm-ease), border-color var(--fm-dur-fast) var(--fm-ease);
-}
-
-.list-item:hover {
-  background: var(--fm-surface-alt);
-}
-
-.list-item.active {
-  background: var(--fm-primary-soft);
-  border-color: color-mix(in srgb, var(--fm-primary) 32%, transparent);
-}
-
-.item-copy {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fm-text);
-}
-
-.item-copy .name {
-  flex: none;
-}
-
-.path {
-  font-size: 10px;
-  color: var(--fm-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.picked-dot {
-  width: 6px;
-  height: 6px;
-  flex-shrink: 0;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-primary);
-}
-
-.method {
-  flex-shrink: 0;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  padding: 2px 6px;
-  border-radius: var(--fm-radius-sm);
-  background: var(--fm-surface-alt);
-}
-
-.list-item.active .method {
-  background: var(--fm-surface);
-}
-
-.m-get { color: var(--fm-success); }
-.m-post { color: var(--fm-warning); }
-.m-put { color: var(--fm-primary); }
-.m-delete { color: var(--fm-danger); }
-
-.order-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  max-height: 392px;
-  min-height: 190px;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-
-.order-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 4px 6px 4px 10px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius);
-  background: var(--fm-surface);
-  font-size: 12px;
-  transition: border-color var(--fm-dur-fast) var(--fm-ease);
-}
-
-.order-item:hover {
-  border-color: var(--fm-border-strong);
-}
-
-.index {
-  width: 20px;
-  flex-shrink: 0;
-  font-size: 10px;
-  color: var(--fm-muted);
-}
-
-.order-actions {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  flex-shrink: 0;
-}
-
-.icon-btn {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  font-size: 11px;
-}
-
-.queue-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 38px 14px;
-  text-align: center;
-}
-
-.queue-empty-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  margin-bottom: 2px;
-  border: 1px dashed var(--fm-border-strong);
-  border-radius: var(--fm-radius);
-  background: var(--fm-surface);
-  font-family: var(--fm-font-mono);
-  font-size: 11px;
-  color: var(--fm-muted);
-}
-
-.queue-empty-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fm-text-2);
-}
-
-.queue-empty-desc {
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--fm-muted);
-  max-width: 200px;
-}
-
-/* ---------- 结果区 ---------- */
-.result-card {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.result-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
-.result-count {
-  padding: 1px 7px;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-surface-alt);
-  font-size: 10px;
-  color: var(--fm-muted);
-}
-
-.result-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.filter-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius);
-  background: var(--fm-surface-alt);
-}
-
-.seg-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--fm-radius-sm);
-  background: transparent;
-  font-size: 11px;
-  color: var(--fm-text-2);
-  cursor: pointer;
-  transition: background var(--fm-dur-fast) var(--fm-ease), color var(--fm-dur-fast) var(--fm-ease);
-}
-
-.seg-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.seg-btn.active {
-  background: var(--fm-surface);
-  color: var(--fm-primary);
-  font-weight: 600;
-}
-
-.seg-btn.bad {
-  color: var(--fm-danger);
-}
-
-.seg-btn.active.bad {
-  background: var(--fm-danger-soft);
-  color: var(--fm-danger);
-}
-
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
-}
-
-@media (max-width: 1120px) {
-  .metric-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .result-overview {
+    flex-direction: column;
+    align-items: stretch;
   }
-}
 
-.metric-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 13px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-lg);
-  background: var(--fm-surface-alt);
-  min-width: 0;
-}
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 0;
+  }
 
-.metric-label {
-  font-size: 10.5px;
-  color: var(--fm-muted);
-  white-space: nowrap;
-}
-
-.metric-value {
-  font-size: 20px;
-  line-height: 1.1;
-  font-weight: 600;
-  color: var(--fm-text);
-}
-
-.metric-value small {
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--fm-muted);
-}
-
-.metric-card.ok .metric-value {
-  color: var(--fm-success);
-}
-
-.metric-card.bad .metric-value {
-  color: var(--fm-danger);
-}
-
-.script-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: var(--fm-radius);
-  background: var(--fm-primary-soft);
-  font-size: 11.5px;
-  line-height: 1.65;
-  color: var(--fm-text-2);
-}
-
-.script-note > .anticon {
-  margin-top: 2px;
-  color: var(--fm-primary);
-}
-
-.script-note b {
-  color: var(--fm-text);
-  font-weight: 600;
-}
-
-.script-note b.bad {
-  color: var(--fm-danger);
-}
-
-.request-stats {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.stats-title {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--fm-muted);
-}
-
-.stats-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.stat-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius);
-  background: var(--fm-surface);
-  font-size: 11px;
-  min-width: 0;
-}
-
-.stat-chip.bad {
-  border-color: color-mix(in srgb, var(--fm-danger) 35%, var(--fm-border));
-  background: var(--fm-danger-soft);
-}
-
-.stat-name {
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fm-text-2);
-}
-
-.stat-bar {
-  width: 42px;
-  height: 4px;
-  flex-shrink: 0;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-surface-alt);
-  overflow: hidden;
-}
-
-.stat-bar i {
-  display: block;
-  height: 100%;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-success);
-}
-
-.stat-chip.bad .stat-bar i {
-  background: var(--fm-danger);
-}
-
-.stat-num {
-  font-size: 10.5px;
-  color: var(--fm-text-2);
-}
-
-.stat-avg {
-  font-size: 10px;
-  color: var(--fm-muted);
-}
-
-.result-table {
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-lg);
-  overflow: hidden;
-}
-
-.result-table :deep(.ant-table) {
-  background: transparent;
-  font-size: 11.5px;
-}
-
-.result-table :deep(.ant-table-thead > tr > th) {
-  background: var(--fm-surface-alt);
-  color: var(--fm-muted);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.result-table :deep(.ant-table-tbody > tr > td) {
-  font-size: 11.5px;
-}
-
-.result-table :deep(.ant-empty-description) {
-  font-size: 11.5px;
-  color: var(--fm-muted);
-}
-
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 42px;
-  padding: 2px 8px;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-success-soft);
-  color: var(--fm-success);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.status-pill.bad {
-  background: var(--fm-danger-soft);
-  color: var(--fm-danger);
-}
-
-.log-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 7px;
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-primary-soft);
-  color: var(--fm-primary);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.log-badge.bad {
-  background: var(--fm-danger-soft);
-  color: var(--fm-danger);
-}
-
-.muted-dash {
-  color: var(--fm-muted);
-}
-
-.link {
-  color: var(--fm-primary);
-  cursor: pointer;
-  font-size: 11.5px;
-}
-
-.link:hover {
-  text-decoration: underline;
-}
-
-.err {
-  color: var(--fm-danger);
-}
-
-.empty-hint {
-  font-size: 11.5px;
-  color: var(--fm-muted);
-  padding: 20px 8px;
-  text-align: center;
-}
-
-/* ---------- 详情弹窗 ---------- */
-.result-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.detail-hero {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-lg);
-  background: var(--fm-surface-alt);
-}
-
-.detail-hero-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.detail-name {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fm-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail-url {
-  font-size: 11px;
-  color: var(--fm-text-2);
-  word-break: break-all;
-  line-height: 1.5;
-}
-
-.detail-meta-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.meta-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-surface);
-  font-size: 10.5px;
-  color: var(--fm-text-2);
-}
-
-.meta-chip.ok {
-  border-color: transparent;
-  background: var(--fm-success-soft);
-  color: var(--fm-success);
-}
-
-.meta-chip.bad {
-  border-color: transparent;
-  background: var(--fm-danger-soft);
-  color: var(--fm-danger);
-}
-
-.detail-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--fm-danger) 28%, transparent);
-  border-left: 2px solid var(--fm-danger);
-  border-radius: var(--fm-radius);
-  background: var(--fm-danger-soft);
-}
-
-.detail-error-icon {
-  margin-top: 2px;
-  color: var(--fm-danger);
-  flex-shrink: 0;
-}
-
-.detail-error-body {
-  flex: 1;
-  min-width: 0;
-}
-
-.detail-error-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fm-danger);
-}
-
-.detail-error-text {
-  margin: 5px 0 0;
-  font-size: 11px;
-  line-height: 1.65;
-  color: var(--fm-text);
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 180px;
-  overflow: auto;
+  .stat-item:nth-child(odd) {
+    border-left: 0;
+    padding-left: 0;
+  }
 }
 </style>

@@ -402,7 +402,7 @@ onMounted(() => {
 
 <template>
   <div class="page usage-page">
-    <PageHeader eyebrow="AI Usage" title="用量统计" subtitle="每次模型调用各记一条，含 token 与估算费用，保留近 1 年">
+    <PageHeader title="用量统计" subtitle="每次模型调用各记一条，含 token 与估算费用，保留近 1 年">
       <a-button size="small" @click="backToAi">
         <template #icon><ArrowLeftOutlined /></template>
         返回航仔

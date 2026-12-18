@@ -708,7 +708,6 @@ onBeforeUnmount(() => {
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="Data Pools"
       title="数据池"
       subtitle="参数与 Token 池统一管理：分页、状态筛选、启停与健康度；明文需二次确认且 30 秒后自动隐藏"
     >

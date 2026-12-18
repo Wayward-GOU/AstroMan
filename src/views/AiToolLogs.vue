@@ -257,7 +257,7 @@ onMounted(() => {
 
 <template>
   <div class="page logs-page">
-    <PageHeader eyebrow="AI Logs" title="工具调用记录" subtitle="航仔 每次调用系统功能都会留下一条流水，保留近 1 年">
+    <PageHeader title="工具调用记录" subtitle="航仔 每次调用系统功能都会留下一条流水，保留近 1 年">
       <a-button size="small" @click="backToAi">
         <template #icon><ArrowLeftOutlined /></template>
         返回航仔

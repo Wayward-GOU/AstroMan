@@ -1354,7 +1354,7 @@ watch(settingsOpen, (open) => {
   <div class="page capture-page">
     <header class="capture-head">
       <div class="head-copy">
-        <div class="head-eyebrow">CAPTURE</div>
+        <div class="head-eyebrow">本地代理抓包</div>
         <div class="head-title-row">
           <h1 class="page-title">抓包</h1>
           <span class="state-pill" :class="status.state">
@@ -1587,7 +1587,7 @@ watch(settingsOpen, (open) => {
               <ApiOutlined />
             </div>
             <div class="guide-copy">
-              <div class="guide-eyebrow">LOCAL PROXY · {{ localProxy }}</div>
+              <div class="guide-eyebrow">本地代理 · {{ localProxy }}</div>
               <h2>{{ running ? '代理已就绪，等待流量' : '开始抓包' }}</h2>
               <p>
                 {{

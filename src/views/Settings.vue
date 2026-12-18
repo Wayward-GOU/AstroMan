@@ -925,7 +925,6 @@ async function openReleasePage() {
 <template>
   <div class="page settings-page">
     <PageHeader
-      eyebrow="Settings"
       title="设置"
       subtitle="本地版不收集任何数据，所有内容只保存在这台电脑上"
     />
@@ -1026,8 +1025,8 @@ async function openReleasePage() {
             <div class="group-title">动效</div>
             <div class="row">
               <div class="row-label">
-                <div class="row-title">关闭界面动画</div>
-                <div class="row-desc">关闭过渡与入场动画，低端机或晕动敏感场景使用；系统开启「减少动态效果」时也会自动生效</div>
+                <div class="row-title">精简动效</div>
+                <div class="row-desc">关闭水滴飞行、呼吸弹性与 1 秒开屏等装饰动画，只保留必要的悬停与聚焦反馈；低端机或容易晕动时建议开启，系统开启「减少动态效果」时也会自动生效</div>
               </div>
               <div class="row-control">
                 <a-switch :checked="motionOff" @change="toggleMotion" />

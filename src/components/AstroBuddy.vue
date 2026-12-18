@@ -1,26 +1,21 @@
 <template>
-  <div
+  <button
     class="buddy"
-    :class="{ 'is-dragging': dragging, 'is-pressed': pressed, 'show-intro': showIntro }"
+    :class="{ 'is-dragging': dragging, 'is-pressed': pressed }"
     :style="style"
-    role="button"
-    tabindex="0"
+    type="button"
+    :title="hint"
     aria-label="打开航仔（可拖动位置）"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
     @pointercancel="onPointerCancel"
-    @keydown.enter.prevent="emit('open')"
-    @keydown.space.prevent="emit('open')"
+    @click="onClick"
   >
-    <span class="buddy-halo" />
-
-    <span class="buddy-body" :style="{ '--buddy-tilt': `${tilt}deg` }">
+    <span class="buddy-avatar">
       <img class="buddy-art" :src="buddyArt" alt="" draggable="false" />
     </span>
-
-    <span class="buddy-tip">{{ tipText }}</span>
-  </div>
+  </button>
 </template>
 
 <script setup lang="ts">
@@ -30,35 +25,39 @@ import buddyArt from '@/assets/buddy.png'
 const emit = defineEmits<{ open: [] }>()
 
 const STORAGE_KEY = 'astroman.buddy.pos'
-const TIP_KEY = 'astroman.buddy.tip'
-const W = 72
-const H = 121
-const EDGE = 10
+/** 收纳后的圆形入口尺寸：平时贴边，只占一个头像位，不再挡住页面按钮 */
+const SIZE = 46
+const EDGE = 12
 
 const pos = reactive({ x: 0, y: 0 })
 const dragging = ref(false)
 const pressed = ref(false)
-const tilt = ref(0)
-const showIntro = ref(false)
 
 let pointerId = -1
 let startX = 0
 let startY = 0
 let originX = 0
 let originY = 0
-let lastX = 0
 let moved = false
-let introTimer = 0
+let suppressClick = false
 
+const hint = '航仔 · 点击打开，按住可拖动'
 const style = computed(() => ({
   transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
 }))
-const tipText = computed(() => (dragging.value ? '松手就停在这' : '航仔 · 可以拖着我走'))
 
 function clampPos(x: number, y: number) {
-  const maxX = Math.max(EDGE, window.innerWidth - W - EDGE)
-  const maxY = Math.max(EDGE, window.innerHeight - H - EDGE)
+  const maxX = Math.max(EDGE, window.innerWidth - SIZE - EDGE)
+  const maxY = Math.max(EDGE, window.innerHeight - SIZE - EDGE)
   return { x: Math.min(Math.max(EDGE, x), maxX), y: Math.min(Math.max(EDGE, y), maxY) }
+}
+
+/** 默认贴在右侧偏下，像编辑器里的侧边入口，避开主操作区 */
+function defaultPos() {
+  return {
+    x: window.innerWidth - SIZE - EDGE,
+    y: Math.round(window.innerHeight * 0.64),
+  }
 }
 
 function persist() {
@@ -75,6 +74,7 @@ function restore() {
     if (raw) {
       const saved = JSON.parse(raw) as { x?: number; y?: number }
       if (typeof saved.x === 'number' && typeof saved.y === 'number') {
+        // 旧版 72×121 的位置直接收敛进当前尺寸的安全范围
         const next = clampPos(saved.x, saved.y)
         pos.x = next.x
         pos.y = next.y
@@ -84,8 +84,9 @@ function restore() {
   } catch {
     // 数据坏了就回默认位置
   }
-  pos.x = window.innerWidth - W - 16
-  pos.y = window.innerHeight / 2 - H / 2
+  const next = defaultPos()
+  pos.x = next.x
+  pos.y = next.y
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -93,13 +94,11 @@ function onPointerDown(event: PointerEvent) {
   pointerId = event.pointerId
   startX = event.clientX
   startY = event.clientY
-  lastX = event.clientX
   originX = pos.x
   originY = pos.y
   moved = false
   pressed.value = true
   try {
-    // 指针捕获让鼠标滑出角色范围后仍能继续跟手
     ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   } catch {
     // 合成事件或指针已失效时捕获会抛错，退化为普通拖拽
@@ -119,10 +118,6 @@ function onPointerMove(event: PointerEvent) {
   const next = clampPos(originX + dx, originY + dy)
   pos.x = next.x
   pos.y = next.y
-  // 按水平速度给一点倾斜，松手回正，模仿挂件甩动的惯性
-  const step = event.clientX - lastX
-  lastX = event.clientX
-  tilt.value = Math.max(-13, Math.min(13, tilt.value * 0.55 + step * 1.1))
 }
 
 function onPointerUp(event: PointerEvent) {
@@ -130,11 +125,29 @@ function onPointerUp(event: PointerEvent) {
   const wasDragging = moved
   pressed.value = false
   dragging.value = false
-  tilt.value = 0
   pointerId = -1
   moved = false
-  if (wasDragging) persist()
-  else emit('open')
+  if (wasDragging) {
+    suppressClick = true
+    persist()
+  }
+}
+
+function onPointerCancel(event: PointerEvent) {
+  if (event.pointerId !== pointerId) return
+  pressed.value = false
+  dragging.value = false
+  pointerId = -1
+  moved = false
+}
+
+/** 拖拽结束后浏览器仍会补发 click，忽略它；键盘回车/空格走 click 正常打开 */
+function onClick() {
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
+  emit('open')
 }
 
 function onResize() {
@@ -143,35 +156,13 @@ function onResize() {
   pos.y = next.y
 }
 
-/** 指针被系统抢走（手势、切窗口）时只复位状态，不当成点击 */
-function onPointerCancel(event: PointerEvent) {
-  if (event.pointerId !== pointerId) return
-  pressed.value = false
-  dragging.value = false
-  tilt.value = 0
-  pointerId = -1
-  moved = false
-}
-
 onMounted(() => {
   restore()
   window.addEventListener('resize', onResize)
-  try {
-    if (!localStorage.getItem(TIP_KEY)) {
-      showIntro.value = true
-      localStorage.setItem(TIP_KEY, '1')
-      introTimer = window.setTimeout(() => {
-        showIntro.value = false
-      }, 4200)
-    }
-  } catch {
-    // localStorage 不可用时不展示首次提示
-  }
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
-  if (introTimer) window.clearTimeout(introTimer)
 })
 </script>
 
@@ -181,143 +172,80 @@ onBeforeUnmount(() => {
   left: 0;
   top: 0;
   z-index: 900;
-  width: 72px;
-  height: 121px;
+  width: 46px;
+  height: 46px;
   padding: 0;
-  border: none;
-  background: transparent;
-  cursor: grab;
+  border-radius: 50%;
+  border: 1px solid var(--glass-card-border);
+  background: var(--glass-card-bg);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur, 16px));
+  cursor: pointer;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   will-change: transform;
-  transition: filter 0.2s ease;
+  transition:
+    box-shadow 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.buddy:hover {
+  border-color: var(--glass-hover-border);
+  box-shadow: var(--glass-glow), var(--glass-shadow);
 }
 
 .buddy:focus-visible {
   outline: 2px solid var(--fm-primary);
-  outline-offset: 4px;
-  border-radius: 50%;
+  outline-offset: 3px;
 }
 
 .buddy.is-dragging {
   cursor: grabbing;
 }
 
-.buddy-halo {
+.buddy-avatar {
   position: absolute;
-  inset: -12px -10px -6px;
+  inset: 3px;
   border-radius: 50%;
-  background: radial-gradient(
-    circle at 50% 42%,
-    color-mix(in srgb, var(--fm-primary) 40%, transparent) 0%,
-    transparent 68%
-  );
-  filter: blur(4px);
-  opacity: 0.42;
-  animation: buddy-halo 4.4s ease-in-out infinite;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-}
-
-.buddy:hover .buddy-halo,
-.buddy.is-dragging .buddy-halo {
-  opacity: 0.75;
-}
-
-.buddy-body {
-  position: absolute;
-  inset: 0;
+  overflow: hidden;
   display: block;
-  transform: rotate(var(--buddy-tilt, 0deg)) scale(1);
-  transform-origin: 50% 82%;
-  transition: transform 0.24s cubic-bezier(0.22, 0.9, 0.3, 1.3);
+  background: var(--glass-primary-soft);
+  transform: scale(1);
+  transition: transform 0.18s cubic-bezier(0.22, 0.9, 0.3, 1.2);
 }
 
-.buddy.is-dragging .buddy-body {
-  transform: rotate(var(--buddy-tilt, 0deg)) scale(1.07);
-  transition: transform 0.08s linear;
+.buddy:hover .buddy-avatar {
+  transform: scale(1.06);
+}
+
+.buddy.is-pressed .buddy-avatar {
+  transform: scale(0.96);
 }
 
 .buddy-art {
   width: 100%;
   height: 100%;
   display: block;
-  object-fit: contain;
+  object-fit: cover;
+  /* 72×121 的立绘裁到头部特写，缩成小圆入口后仍能认出是航仔 */
+  object-position: 50% 6%;
   user-select: none;
   -webkit-user-drag: none;
-  filter: drop-shadow(0 8px 14px rgba(46, 74, 108, 0.28)) drop-shadow(0 2px 3px rgba(46, 74, 108, 0.18));
-  animation: buddy-bob 4.6s ease-in-out infinite;
-  will-change: transform;
-}
-
-.buddy:hover .buddy-art {
-  animation-play-state: paused;
-}
-
-.buddy:hover .buddy-body {
-  transform: rotate(var(--buddy-tilt, 0deg)) scale(1.04);
-}
-
-.buddy.is-dragging .buddy-art {
-  animation-play-state: paused;
-}
-
-.buddy.is-pressed:not(.is-dragging) .buddy-body {
-  transform: scale(0.94, 0.9);
-}
-
-.buddy-tip {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 6px);
-  transform: translate(-50%, 4px);
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: rgba(17, 23, 34, 0.92);
-  color: var(--fm-on-accent);
-  font-size: 12px;
-  line-height: 1.2;
-  white-space: nowrap;
-  opacity: 0;
   pointer-events: none;
-  transition: opacity 0.18s ease, transform 0.18s ease;
-  box-shadow: var(--fm-shadow-pop);
 }
 
-.buddy:hover .buddy-tip,
-.buddy.is-dragging .buddy-tip,
-.buddy.show-intro .buddy-tip {
-  opacity: 1;
-  transform: translate(-50%, 0);
-}
-
-@keyframes buddy-bob {
-  0%,
-  100% {
-    transform: translateY(0) rotate(-1.2deg);
-  }
-  50% {
-    transform: translateY(-4.5px) rotate(1.2deg);
-  }
-}
-
-@keyframes buddy-halo {
-  0%,
-  100% {
-    transform: scale(0.94);
-    opacity: 0.34;
-  }
-  50% {
-    transform: scale(1.06);
-    opacity: 0.62;
-  }
+/* 动效关闭时保持静态，不做缩放反馈 */
+:global(html[data-motion='off']) .buddy,
+:global(html[data-motion='off']) .buddy-avatar {
+  transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .buddy-art,
-  .buddy-halo {
-    animation: none !important;
+  .buddy,
+  .buddy-avatar {
+    transition: none;
   }
 }
 </style>

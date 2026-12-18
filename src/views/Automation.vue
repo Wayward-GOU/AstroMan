@@ -974,7 +974,6 @@ usePageActive(
 <template>
   <div class="page automation">
     <PageHeader
-      eyebrow="Automation"
       title="自动化测试"
       subtitle="套件编排 · Python 钩子 · 断言报告 · CLI / CI 同源执行"
     >
@@ -1069,7 +1068,7 @@ usePageActive(
                 <span class="suite-badge"><ExperimentOutlined /></span>
                 <div class="suite-title-text">
                   <div class="suite-eyebrow">
-                    TEST SUITE <span class="sep">/</span> {{ envName }}
+                    测试套件 <span class="sep">/</span> {{ envName }}
                   </div>
                   <h2 :title="suite.suite.name">{{ suite.suite.name }}</h2>
                   <div class="suite-tags">

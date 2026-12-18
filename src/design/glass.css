@@ -1,0 +1,566 @@
+/* ============================================================
+   棱镜玻璃层（Prism Glass）· 所有主题共用，仅在 html[data-glass='1'] 下生效
+   ------------------------------------------------------------
+   设计语言：
+   1. 底铺淡彩柔光：固定极光光斑缓慢漂移，卡片以半透明玻璃透出底色
+   2. 卡片顶左高光棱 + 底影带彩光：内阴影白色高光边，外阴影带主色光晕
+   3. 同心圆角：内圆角 = 外圆角（22）− 卡片内边距（14）= 8
+   4. 80% 卡片无色只做半透明玻璃，只给核心卡片加光晕（--glass-glow）
+   5. 颜色全部来自 glassTokens.ts 按主题基色派生的 --glass-* 变量：
+      亮色 / 深色主题各自自动适配，换主题即换配色
+   6. 纯标准 CSS（backdrop-filter 带 -webkit- 前缀），macOS WKWebView / Windows WebView2 通用
+   ============================================================ */
+
+html[data-glass='1'] {
+  /* ---- 表面：半透明玻璃（!important 覆盖 applyTheme 写入的内联变量） ---- */
+  --fm-surface: var(--glass-surface) !important;
+  --fm-surface-alt: var(--glass-surface-alt) !important;
+  --fm-border: var(--glass-border) !important;
+  --fm-border-strong: var(--glass-border-strong) !important;
+  --fm-border-control: var(--glass-border-strong) !important;
+  --fm-primary-soft: var(--glass-primary-soft) !important;
+  --fm-code-bg: var(--glass-code-bg) !important;
+  --fm-gutter-bg: var(--glass-gutter-bg) !important;
+
+  /* ---- 侧栏：深色磨砂玻璃 ---- */
+  --fm-sidebar: var(--glass-sidebar) !important;
+  --fm-sidebar-hover: var(--glass-sidebar-hover) !important;
+  --fm-sidebar-active: var(--glass-sidebar-active) !important;
+
+  /* ---- 同心圆角：外 16 − 内边距 8 = 内 8（开发者工具档位，克制不圆胖） ---- */
+  --glass-radius: 16px;
+  --glass-pad: 8px;
+  --glass-radius-inner: calc(var(--glass-radius) - var(--glass-pad));
+  --fm-radius-sm: 6px;
+  --fm-radius: 8px;
+  --fm-radius-lg: 12px;
+  --fm-radius-card: var(--glass-radius);
+
+  --glass-blur: 20px;
+  --glass-blur-strong: 30px;
+}
+
+/* ---------- 1. 底铺淡彩柔光 ---------- */
+html[data-glass='1'] {
+  background: var(--fm-bg) !important;
+}
+
+/* body 必须透明：否则它的背景会盖住 z-index:-1 的极光伪元素 */
+html[data-glass='1'] body {
+  background: transparent !important;
+}
+
+html[data-glass='1'] body::before {
+  content: '';
+  position: fixed;
+  inset: -18%;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--glass-aurora);
+  animation: glass-aurora 26s ease-in-out infinite alternate;
+}
+
+@keyframes glass-aurora {
+  0% {
+    transform: translate3d(-2%, -1%, 0) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(2%, 2%, 0) scale(1.06) rotate(3deg);
+  }
+  100% {
+    transform: translate3d(-1%, 2.5%, 0) scale(1.02) rotate(-2deg);
+  }
+}
+
+/* 页面外壳透明，让柔光透上来 */
+html[data-glass='1'] .shell,
+html[data-glass='1'] .main,
+html[data-glass='1'] .fm-page {
+  background: transparent !important;
+}
+
+html[data-glass='1'] .main {
+  position: relative;
+}
+
+/* ---------- 2. 磨砂侧栏 ---------- */
+html[data-glass='1'] .sider {
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  backdrop-filter: blur(26px) saturate(160%);
+  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow:
+    inset 1px 0 0 rgba(255, 255, 255, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    16px 0 44px -30px rgba(0, 0, 0, 0.45);
+}
+
+html[data-glass='1'] .nav-item {
+  border-radius: 12px;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+html[data-glass='1'] .nav-item:hover {
+  transform: translateX(2px);
+}
+
+html[data-glass='1'] .nav-item.active {
+  background: var(--glass-nav-active) !important;
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+    var(--glass-nav-glow);
+}
+
+html[data-glass='1'] .nav-item.active::before {
+  width: 3px;
+  top: 9px;
+  bottom: 9px;
+  border-radius: 999px;
+  background: var(--glass-nav-indicator) !important;
+  box-shadow: 0 0 10px var(--glass-ripple);
+}
+
+html[data-glass='1'] .nav-item.active .nav-icon {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+
+html[data-glass='1'] .nav-item:hover .nav-icon {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+html[data-glass='1'] .sider-foot {
+  border-top-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+html[data-glass='1'] .local-card {
+  border-radius: 12px !important;
+  background: var(--glass-local-card-bg) !important;
+  border: 1px solid var(--glass-local-card-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+html[data-glass='1'] .local-title {
+  color: #eef1fb !important;
+}
+
+html[data-glass='1'] .local-desc {
+  color: rgba(214, 221, 242, 0.62) !important;
+}
+
+html[data-glass='1'] .local-icon {
+  color: var(--glass-nav-indicator) !important;
+}
+
+html[data-glass='1'] .sider-toggle {
+  border-radius: 10px;
+}
+
+html[data-glass='1'] .version {
+  color: rgba(214, 221, 242, 0.5) !important;
+}
+
+html[data-glass='1'] .nav-back {
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.07) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+  color: #e6eaf8 !important;
+}
+
+html[data-glass='1'] .nav-back-label {
+  color: var(--glass-nav-indicator) !important;
+}
+
+html[data-glass='1'] .nav-back-target {
+  color: rgba(214, 221, 242, 0.66) !important;
+}
+
+/* ---------- 3. 玻璃卡片：无色半透明 + 顶左高光棱 + 彩光底影 ---------- */
+html[data-glass='1'] .fm-card,
+html[data-glass='1'] .fm-panel,
+html[data-glass='1'] .panel.fm-card {
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  background: var(--glass-card-bg) !important;
+  border-radius: var(--glass-radius) !important;
+  border: 1px solid var(--glass-card-border) !important;
+  box-shadow: var(--glass-rim), var(--glass-shadow) !important;
+}
+
+/* 卡片内的嵌套卡片 / 分区块：不重复叠阴影与模糊 */
+html[data-glass='1'] .fm-card .fm-card {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: var(--glass-rim) !important;
+  background: var(--glass-surface) !important;
+}
+
+/* 80% 卡片无色，只给核心卡片加光晕（首屏控制台、项目 hero、分类头图等） */
+html[data-glass='1'] .fm-card.glass-focal,
+html[data-glass='1'] .console,
+html[data-glass='1'] .hero,
+html[data-glass='1'] .overview-card,
+html[data-glass='1'] .category-hero,
+html[data-glass='1'] .suite-overview,
+html[data-glass='1'] .guide-welcome,
+html[data-glass='1'] .flow-band {
+  box-shadow: var(--glass-rim), var(--glass-shadow), var(--glass-glow) !important;
+}
+
+/* 卡片内嵌的次级面板（表格头、分栏块）跟随同心圆角 */
+html[data-glass='1'] .fm-card .panel,
+html[data-glass='1'] .fm-card .tool-card,
+html[data-glass='1'] .fm-card .plans-card,
+html[data-glass='1'] .fm-card .session-item {
+  border-radius: var(--glass-radius-inner) !important;
+}
+
+/* ---------- 4. Ant Design 控件玻璃化 ---------- */
+html[data-glass='1'] .ant-btn {
+  border-radius: var(--fm-radius) !important;
+  background: var(--glass-btn-bg);
+  border-color: var(--glass-btn-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 1px 2px var(--glass-input-inset),
+    0 8px 18px -12px var(--glass-focus-ring);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  transition:
+    transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+html[data-glass='1'] .ant-btn:not(:disabled):hover {
+  transform: translateY(-1px);
+  border-color: var(--glass-hover-border) !important;
+  background: var(--glass-btn-bg-hover) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 2px 4px var(--glass-input-inset),
+    0 12px 24px -12px var(--glass-focus-ring);
+}
+
+html[data-glass='1'] .ant-btn:not(:disabled):active {
+  transform: translateY(0) scale(0.97);
+}
+
+html[data-glass='1'] .ant-btn-primary.ant-btn-primary:not(:disabled) {
+  background: var(--glass-btn-primary) !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  box-shadow: var(--glass-btn-primary-shadow);
+}
+
+html[data-glass='1'] .ant-btn-primary.ant-btn-primary:not(:disabled):hover {
+  background: var(--glass-btn-primary-hover) !important;
+}
+
+html[data-glass='1'] .ant-btn-dangerous.ant-btn-primary:not(:disabled) {
+  background: linear-gradient(180deg, #e2705f 0%, #c9463a 100%) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 8px 20px -10px rgba(201, 70, 58, 0.6);
+}
+
+html[data-glass='1'] .ant-btn-text,
+html[data-glass='1'] .ant-btn-link,
+html[data-glass='1'] .ant-btn-text:not(:disabled):hover,
+html[data-glass='1'] .ant-btn-link:not(:disabled):hover {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-glass='1'] .ant-input,
+html[data-glass='1'] .ant-input-affix-wrapper,
+html[data-glass='1'] .ant-input-number,
+html[data-glass='1'] .ant-select .ant-select-selector,
+html[data-glass='1'] .ant-picker {
+  background: var(--glass-input-bg) !important;
+  border-color: var(--glass-btn-border) !important;
+  border-radius: var(--fm-radius) !important;
+  box-shadow:
+    inset 0 1px 2px var(--glass-input-inset),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.6),
+    0 0 0 1px var(--glass-border);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background 0.18s ease;
+}
+
+/* 内层输入复位：带前缀图标 / 搜索框 / 数值框只保留外层一层玻璃描边，不再套小圆角框 */
+html[data-glass='1'] .ant-input-affix-wrapper > .ant-input,
+html[data-glass='1'] .ant-input-affix-wrapper .ant-input,
+html[data-glass='1'] .ant-input-search .ant-input-affix-wrapper > .ant-input {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+html[data-glass='1'] .ant-input-affix-wrapper > .ant-input:hover,
+html[data-glass='1'] .ant-input-affix-wrapper > .ant-input:focus,
+html[data-glass='1'] .ant-input-affix-wrapper .ant-input:focus,
+html[data-glass='1'] .ant-input-affix-wrapper .ant-input-focused {
+  border-color: transparent !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+html[data-glass='1'] .ant-input-affix-wrapper,
+html[data-glass='1'] .ant-input-search .ant-input-affix-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+html[data-glass='1'] .ant-input-affix-wrapper-focused,
+html[data-glass='1'] .ant-input-affix-wrapper:focus-within {
+  background: var(--glass-input-focus) !important;
+  border-color: var(--fm-primary) !important;
+  box-shadow: 0 0 0 3px var(--glass-focus-ring) !important;
+}
+
+html[data-glass='1'] .ant-input-affix-wrapper .ant-input-prefix,
+html[data-glass='1'] .ant-input-affix-wrapper .ant-input-suffix {
+  color: var(--fm-muted);
+  margin: 0;
+}
+
+html[data-glass='1'] .ant-input-number .ant-input-number-input,
+html[data-glass='1'] .ant-input-number-input,
+html[data-glass='1'] .ant-picker .ant-picker-input > input {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+html[data-glass='1'] .ant-input:hover,
+html[data-glass='1'] .ant-select:hover .ant-select-selector,
+html[data-glass='1'] .ant-input-affix-wrapper:hover {
+  border-color: var(--glass-hover-border) !important;
+}
+
+html[data-glass='1'] .ant-input:focus,
+html[data-glass='1'] .ant-input-focused,
+html[data-glass='1'] .ant-input-affix-wrapper-focused,
+html[data-glass='1'] .ant-select-focused .ant-select-selector {
+  background: var(--glass-input-focus) !important;
+  border-color: var(--fm-primary) !important;
+  box-shadow: 0 0 0 3px var(--glass-focus-ring) !important;
+}
+
+html[data-glass='1'] .ant-input::placeholder,
+html[data-glass='1'] .ant-select-selection-placeholder {
+  color: var(--fm-muted);
+}
+
+html[data-glass='1'] .ant-checkbox-inner,
+html[data-glass='1'] .ant-radio-inner {
+  border-radius: 6px;
+  background: var(--glass-input-bg);
+  border-color: var(--glass-rail);
+}
+
+html[data-glass='1'] .ant-checkbox-checked .ant-checkbox-inner {
+  background: var(--glass-btn-primary) !important;
+  border-color: transparent !important;
+}
+
+html[data-glass='1'] .ant-switch {
+  background: var(--glass-switch-off);
+}
+
+html[data-glass='1'] .ant-switch.ant-switch-checked {
+  background: var(--glass-switch-on) !important;
+}
+
+/* 弹层 / 弹窗 / 抽屉：玻璃 + 底色模糊 */
+html[data-glass='1'] .ant-modal-mask {
+  background: var(--glass-curtain) !important;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+html[data-glass='1'] .ant-modal-content {
+  background: var(--glass-panel-bg) !important;
+  -webkit-backdrop-filter: blur(var(--glass-blur-strong)) saturate(160%);
+  backdrop-filter: blur(var(--glass-blur-strong)) saturate(160%);
+  border: 1px solid var(--glass-card-border) !important;
+  border-radius: var(--glass-radius) !important;
+  box-shadow: var(--glass-rim), var(--glass-shadow), var(--glass-glow) !important;
+  animation: glass-zoom-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+html[data-glass='1'] .ant-drawer-content {
+  background: var(--glass-panel-bg) !important;
+  -webkit-backdrop-filter: blur(var(--glass-blur-strong)) saturate(160%);
+  backdrop-filter: blur(var(--glass-blur-strong)) saturate(160%);
+  border-left: 1px solid var(--glass-card-border);
+  box-shadow: var(--glass-rim), var(--glass-shadow) !important;
+  animation: glass-zoom-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+html[data-glass='1'] .ant-drawer-header {
+  border-bottom-color: var(--glass-hairline) !important;
+}
+
+html[data-glass='1'] .ant-drawer-mask {
+  background: var(--glass-curtain-soft) !important;
+}
+
+html[data-glass='1'] .ant-dropdown-menu,
+html[data-glass='1'] .ant-select-dropdown,
+html[data-glass='1'] .ant-popover-inner,
+html[data-glass='1'] .ant-picker-dropdown .ant-picker-panel-container,
+html[data-glass='1'] .ant-dropdown .ant-dropdown-menu {
+  background: var(--glass-panel-bg) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid var(--glass-card-border) !important;
+  border-radius: 12px !important;
+  box-shadow:
+    var(--glass-rim),
+    var(--glass-shadow) !important;
+}
+
+html[data-glass='1'] .ant-tooltip-inner {
+  background: var(--glass-tooltip-bg) !important;
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border-radius: 9px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), var(--glass-shadow);
+}
+
+html[data-glass='1'] .ant-message-notice-content {
+  background: var(--glass-panel-bg) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid var(--glass-card-border);
+  border-radius: 12px !important;
+  box-shadow: var(--glass-rim), var(--glass-shadow) !important;
+}
+
+html[data-glass='1'] .ant-tag {
+  border-radius: 999px !important;
+  padding-inline: 8px;
+  background: var(--glass-chip-bg);
+}
+
+html[data-glass='1'] .ant-tabs-ink-bar {
+  height: 3px !important;
+  border-radius: 999px;
+  background: var(--glass-track) !important;
+  box-shadow: 0 0 10px var(--glass-focus-ring);
+}
+
+html[data-glass='1'] .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--fm-primary) !important;
+}
+
+/* 表格：去等宽大写表头，改成细腻的现代表格 */
+html[data-glass='1'] .ant-table-thead > tr > th {
+  background: var(--glass-table-head-bg) !important;
+  color: var(--fm-muted) !important;
+  font-family: var(--fm-font-sans) !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  border-bottom: 1px solid var(--glass-hairline) !important;
+}
+
+html[data-glass='1'] .ant-table-tbody > tr > td {
+  border-bottom-color: var(--glass-hairline) !important;
+}
+
+html[data-glass='1'] .ant-table-tbody > tr:hover > td {
+  background: var(--glass-table-head-bg) !important;
+}
+
+/* 自绘表格表头也统一为非等宽小写形式 */
+html[data-glass='1'] .tbl thead th,
+html[data-glass='1'] .req-table thead th,
+html[data-glass='1'] .item-table thead th {
+  font-family: var(--fm-font-sans) !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  color: var(--fm-muted) !important;
+}
+
+/* 树、分页、空态 */
+html[data-glass='1'] .ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected,
+html[data-glass='1'] .ant-tree .ant-tree-treenode-selected .ant-tree-node-content-wrapper {
+  background: var(--glass-primary-soft) !important;
+  border-radius: 10px;
+  box-shadow: none !important;
+}
+
+/* ---------- 5. 字体去纸张编辑感 ---------- */
+html[data-glass='1'] .page-title,
+html[data-glass='1'] .page-header .page-title,
+html[data-glass='1'] .fm-page-head h1 {
+  font-family: var(--fm-font-sans) !important;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+html[data-glass='1'] .eyebrow,
+html[data-glass='1'] .fm-eyebrow {
+  color: var(--fm-primary) !important;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}
+
+html[data-glass='1'] .ant-modal-title,
+html[data-glass='1'] .console-title {
+  font-family: var(--fm-font-sans) !important;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+html[data-glass='1'] .section-title {
+  font-weight: 700;
+}
+
+/* 滚动条 */
+html[data-glass='1'] ::-webkit-scrollbar-thumb {
+  background: var(--glass-scroll-thumb);
+  border-radius: 999px;
+}
+
+/* 不支持 backdrop-filter 的旧内核：退回接近不透明的表面，保证可读 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-glass='1'] {
+    --fm-surface: var(--glass-surface-solid) !important;
+    --fm-surface-alt: var(--glass-surface-alt-solid) !important;
+  }
+  html[data-glass='1'] .fm-card,
+  html[data-glass='1'] .fm-panel {
+    background: var(--glass-surface-solid) !important;
+  }
+  html[data-glass='1'] .ant-modal-content,
+  html[data-glass='1'] .ant-drawer-content {
+    background: var(--glass-panel-solid) !important;
+  }
+}

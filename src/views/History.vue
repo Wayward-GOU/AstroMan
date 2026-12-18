@@ -299,7 +299,6 @@ function timingCaption(item: HistoryItem): string {
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="History"
       title="历史记录"
       subtitle="请求概览与最近 100000 条发送记录，默认展示最新 500 条，点击可跳回原接口；支持按时间范围清理"
     >

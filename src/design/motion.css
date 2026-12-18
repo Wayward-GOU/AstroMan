@@ -1,0 +1,437 @@
+/* ============================================================
+   棱镜动效层（Prism Motion）
+   ------------------------------------------------------------
+   - 0.2 秒原位缩放：路由切换 / 详情弹层 / 抽屉
+   - 水滴张力滑块：Ant Design Slider 与原生 range
+   - 水滴飞行轨迹：跨区域操作反馈（由 design/droplet.ts 驱动）
+   - 呼吸弹性数据：核心指标数字
+   - 任务完成微光：记事本已完成条目
+   - 1 秒棱镜开屏：PrismSplash.vue
+   - 统一尊重 html[data-motion='off'] 与 prefers-reduced-motion
+   ============================================================ */
+
+/* ---------- 0.2 秒原位缩放 ---------- */
+@keyframes glass-zoom-in {
+  from {
+    opacity: 0;
+    transform: scale(0.955);
+  }
+  60% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+html[data-glass='1'] .route-zoom-enter {
+  animation: glass-zoom-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  transform-origin: 50% 30%;
+}
+
+/* ---------- 滑块：水滴张力 ---------- */
+html[data-glass='1'] .ant-slider .ant-slider-rail {
+  border-radius: 999px;
+  background: var(--glass-rail);
+  box-shadow: inset 0 1px 2px var(--glass-input-inset);
+}
+
+html[data-glass='1'] .ant-slider .ant-slider-track {
+  border-radius: 999px;
+  background: var(--glass-track);
+  box-shadow: 0 0 12px var(--glass-ripple);
+}
+
+html[data-glass='1'] .ant-slider .ant-slider-handle::after {
+  inset-inline-start: -3px !important;
+  inset-block-start: -3px !important;
+  width: 16px !important;
+  height: 16px !important;
+  border-radius: 50% !important;
+  background: var(--glass-orb) !important;
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.85),
+    var(--glass-orb-shadow) !important;
+  transition:
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.2s ease !important;
+  transform-origin: 50% 100%;
+  will-change: transform;
+}
+
+html[data-glass='1'] .ant-slider:hover .ant-slider-handle::after,
+html[data-glass='1'] .ant-slider .ant-slider-handle:focus::after {
+  transform: scale(1.12);
+}
+
+/* 拖动时像水滴被拉伸：横向鼓起、纵向拉长，松手回弹 */
+html[data-glass='1'] .ant-slider .ant-slider-handle:active::after,
+html[data-glass='1'] .ant-slider .ant-slider-handle.ant-slider-handle-dragging::after {
+  transform: scale(1.32, 1.16) translateY(-1px);
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.9),
+    var(--glass-orb-shadow) !important;
+}
+
+/* 原生 range（部分工具箱输入）同样做成水滴滑块 */
+html[data-glass='1'] input[type='range'] {
+  accent-color: var(--fm-primary);
+}
+
+/* ---------- 水滴飞行轨迹（跨区域操作反馈） ---------- */
+.droplet-orb {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50% 50% 50% 50% / 58% 58% 42% 42%;
+  background: var(--glass-orb);
+  box-shadow: var(--glass-orb-shadow);
+  pointer-events: none;
+  z-index: 9200;
+  will-change: transform, opacity;
+}
+
+.droplet-orb::after {
+  content: '';
+  position: absolute;
+  left: 28%;
+  top: 18%;
+  width: 30%;
+  height: 22%;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.85);
+  filter: blur(0.5px);
+}
+
+.droplet-ripple {
+  position: fixed;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--glass-ripple);
+  box-shadow: 0 0 14px var(--glass-ripple);
+  pointer-events: none;
+  z-index: 9199;
+  animation: droplet-ripple 0.46s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes droplet-ripple {
+  from {
+    opacity: 0.85;
+    transform: scale(0.5);
+  }
+  to {
+    opacity: 0;
+    transform: scale(3.2);
+  }
+}
+
+/* ---------- 呼吸弹性数据 ---------- */
+@keyframes glass-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    text-shadow: 0 0 0 transparent;
+  }
+  50% {
+    transform: scale(1.035);
+    text-shadow: var(--glass-breathe-shadow);
+  }
+}
+
+html[data-glass='1'] .kpi-value {
+  display: inline-block;
+  transform-origin: left center;
+  animation: glass-breathe 3.8s cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
+}
+
+html[data-glass='1'] .dash-empty,
+html[data-glass='1'] .console-status .dot {
+  animation: glass-dot-breathe 2.6s ease-in-out infinite;
+}
+
+@keyframes glass-dot-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 3px rgba(46, 160, 110, 0.16);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(46, 160, 110, 0.06);
+  }
+}
+
+/* 数据更新时的弹性弹入（由页面按需加 .data-pop 类触发一次） */
+@keyframes data-pop {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.6;
+  }
+  60% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.data-pop {
+  animation: data-pop 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* ---------- 记事本：任务完成微光 + 时间戳（替代删除线） ---------- */
+@keyframes done-glow {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.done-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--glass-done-fg);
+  background: var(--glass-done-bg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    0 0 12px -2px var(--glass-focus-ring);
+  white-space: nowrap;
+}
+
+.done-stamp .done-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--glass-done-dot);
+  box-shadow: 0 0 8px var(--glass-ripple);
+  animation: done-glow 2.8s ease-in-out infinite;
+}
+
+/* ---------- 1 秒棱镜开屏 ---------- */
+.prism-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9800;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--glass-aurora), var(--glass-page-veil);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+  animation: prism-splash-life 1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes prism-splash-life {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.prism-stage {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+  padding: 40px 56px;
+}
+
+.prism-halo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 260px;
+  height: 260px;
+  margin: -130px 0 0 -130px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    color-mix(in srgb, var(--fm-primary) 42%, transparent),
+    color-mix(in srgb, var(--fm-primary) 24%, transparent),
+    color-mix(in srgb, var(--fm-primary) 36%, transparent),
+    color-mix(in srgb, var(--fm-primary) 42%, transparent)
+  );
+  filter: blur(34px);
+  opacity: 0.55;
+  animation: prism-halo-spin 1s linear both;
+}
+
+@keyframes prism-halo-spin {
+  from {
+    transform: rotate(-40deg) scale(0.7);
+    opacity: 0;
+  }
+  40% {
+    opacity: 0.7;
+  }
+  to {
+    transform: rotate(40deg) scale(1);
+    opacity: 0.35;
+  }
+}
+
+.prism-beam {
+  position: absolute;
+  inset: -40px -80px;
+  overflow: hidden;
+  border-radius: 30px;
+}
+
+.prism-beam::before {
+  content: '';
+  position: absolute;
+  top: -20%;
+  bottom: -20%;
+  left: -40%;
+  width: 46%;
+  background: linear-gradient(
+    100deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.85) 38%,
+    color-mix(in srgb, var(--fm-primary) 22%, transparent) 54%,
+    transparent 100%
+  );
+  filter: blur(10px);
+  transform: skewX(-18deg);
+  animation: prism-beam-sweep 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) 0.08s both;
+}
+
+@keyframes prism-beam-sweep {
+  from {
+    left: -46%;
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  to {
+    left: 110%;
+    opacity: 0.2;
+  }
+}
+
+.prism-logo {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  display: grid;
+  place-items: center;
+  border-radius: 26px;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.9), rgba(236, 241, 255, 0.65));
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 1px 0 0 rgba(255, 255, 255, 0.6),
+    0 24px 50px -20px rgba(92, 108, 232, 0.55),
+    0 0 42px -10px rgba(120, 190, 255, 0.5);
+  animation: prism-logo-in 0.9s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.prism-logo img {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  border-radius: 16px;
+}
+
+@keyframes prism-logo-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.7) rotate(-8deg);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.06) rotate(0.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.prism-word {
+  position: relative;
+  font-family: var(--fm-font-sans);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--fm-text, #141830);
+  animation: prism-word-in 0.8s ease 0.15s both;
+}
+
+.prism-word small {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--fm-font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.22em;
+  color: var(--fm-muted, #5b6684);
+  text-align: center;
+  text-transform: uppercase;
+}
+
+@keyframes prism-word-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 动效偏好：关闭时所有装饰动效停用 */
+html[data-motion='off'] .prism-splash {
+  display: none;
+}
+
+html[data-motion='off'] .droplet-orb,
+html[data-motion='off'] .droplet-ripple {
+  display: none;
+}
+
+/* 精简动效：停掉呼吸弹性、数字弹入与完成微光的循环动画，只保留必要的悬停/聚焦反馈 */
+html[data-motion='off'] .kpi-value,
+html[data-motion='off'] .console-status .dot,
+html[data-motion='off'] .data-pop,
+html[data-motion='off'] .done-stamp .done-dot,
+html[data-motion='off'] .route-zoom-enter {
+  animation: none !important;
+}
+html[data-motion='off'] .route-zoom-enter {
+  opacity: 1;
+  transform: none;
+}
+/* 记事本已完成行：玻璃态下的柔和微光（替代删除线的冰冷感） */
+html[data-glass='1'] .note-row.done {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    0 0 0 1px var(--glass-focus-ring),
+    0 10px 24px -16px var(--glass-focus-ring);
+}

@@ -165,7 +165,6 @@ const componentKey = computed(() => activeTool.value?.id ?? '')
 <template>
   <div class="page tools-page">
     <PageHeader
-      eyebrow="Toolbox"
       title="工具箱"
       :subtitle="`${TOOLS.length} 个开发工具 · 9 大分类 · 全部在本机离线运行，输入内容不会离开这台电脑`"
     >
@@ -303,7 +302,7 @@ const componentKey = computed(() => activeTool.value?.id ?? '')
             </span>
             <div class="category-hero-copy">
               <div class="category-hero-eyebrow">
-                {{ keyword.trim() ? 'SEARCH RESULTS' : `TOOLBOX · ${activeCategory.toUpperCase()}` }}
+                {{ keyword.trim() ? '搜索结果' : '工具箱' }}
               </div>
               <h2>{{ activeCategoryName }}</h2>
               <p>{{ heroHint }}</p>

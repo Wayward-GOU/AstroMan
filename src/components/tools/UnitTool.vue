@@ -3,12 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { CopyOutlined } from '@ant-design/icons-vue'
 import { convertAllUnits, convertUnit, UNIT_GROUPS, type UnitGroup } from '@/tools/calc'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { copyToClipboard } from '@/utils/clipboard'
 
-const group = ref<UnitGroup>('length')
-const value = ref<number | null>(1)
-const from = ref('m')
-const to = ref('cm')
+const group = useToolDraft<UnitGroup>('unit-convert', 'group', 'length')
+const value = useToolDraft<number | null>('unit-convert', 'value', 1)
+const from = useToolDraft('unit-convert', 'from', 'm')
+const to = useToolDraft('unit-convert', 'to', 'cm')
 
 const groups = Object.entries(UNIT_GROUPS).map(([key, item]) => ({
   value: key as UnitGroup,

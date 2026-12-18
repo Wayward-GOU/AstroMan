@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { usePageState } from '@/composables/usePageState'
 import { Modal, message as notify } from 'ant-design-vue'
 import { ArrowLeftOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -17,13 +18,15 @@ const loading = ref(false)
 const stats = ref<AiToolLogStats | null>(null)
 const statsLoading = ref(false)
 
-const page = ref(1)
-const pageSize = ref(20)
-const statusFilter = ref<'all' | 'ok' | 'fail'>('all')
-const toolFilter = ref<string | undefined>(undefined)
-const sessionFilter = ref<number | undefined>(undefined)
-const daysFilter = ref(30)
-const activeTab = ref<'logs' | 'tools'>('logs')
+defineOptions({ name: 'AiToolLogs' })
+
+const page = usePageState('ai-logs.page', 1)
+const pageSize = usePageState('ai-logs.page-size', 20)
+const statusFilter = usePageState<'all' | 'ok' | 'fail'>('ai-logs.status', 'all')
+const toolFilter = usePageState<string | undefined>('ai-logs.tool', undefined)
+const sessionFilter = usePageState<number | undefined>('ai-logs.session', undefined)
+const daysFilter = usePageState('ai-logs.days', 30)
+const activeTab = usePageState<'logs' | 'tools'>('ai-logs.tab', 'logs')
 
 /** 右侧详情抽屉 */
 const detailOpen = ref(false)

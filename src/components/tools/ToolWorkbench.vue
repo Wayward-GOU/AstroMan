@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onScopeDispose, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import {
   CopyOutlined,
   DeleteOutlined,
   PlayCircleOutlined,
+  SwapOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons-vue'
 import CodeArea from '@/components/CodeArea.vue'
 import SplitLayoutSwitch from '@/components/split/SplitLayoutSwitch.vue'
 import SplitPane from '@/components/split/SplitPane.vue'
 import { useSplitLayout } from '@/composables/useSplitLayout'
+import { readPageState, writePageState } from '@/composables/usePageState'
 import type { OptionState, ToolDef } from '@/tools/types'
 import { copyToClipboard } from '@/utils/clipboard'
 
@@ -27,23 +29,71 @@ const simple = computed(() => props.tool.simple!)
 
 const options = reactive<OptionState>({})
 
-function resetOptions() {
-  Object.keys(options).forEach((key) => delete options[key])
+function defaultOptions(): OptionState {
+  const defaults: OptionState = {}
   ;(props.tool.simple?.options ?? []).forEach((option) => {
-    options[option.key] = option.default
+    defaults[option.key] = option.default
   })
+  return defaults
+}
+
+function draftKey(id: string) {
+  return `tools.workbench.${id}`
+}
+
+function saveDraft(id = props.tool.id) {
+  if (!id) return
+  writePageState(draftKey(id), {
+    input: input.value,
+    output: output.value,
+    options: { ...options },
+  })
+}
+
+function restoreDraft(id: string) {
+  const stored = readPageState<{ input?: string; output?: string; options?: OptionState }>(
+    draftKey(id),
+    {},
+  )
+  const defaults = defaultOptions()
+  const merged: OptionState = { ...defaults }
+  Object.entries(stored.options ?? {}).forEach(([key, value]) => {
+    if (key in defaults) merged[key] = value
+  })
+  Object.keys(options).forEach((key) => delete options[key])
+  Object.assign(options, merged)
+  input.value = stored.input ?? ''
+  output.value = stored.output ?? ''
+}
+
+let runSeq = 0
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleSave() {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = undefined
+    saveDraft()
+  }, 200)
 }
 
 watch(
   () => props.tool.id,
-  () => {
-    input.value = ''
-    output.value = ''
+  (id, previousId) => {
+    if (previousId) saveDraft(previousId)
+    runSeq += 1
+    running.value = false
     error.value = ''
-    resetOptions()
+    restoreDraft(id)
   },
   { immediate: true },
 )
+
+watch([input, output, options], scheduleSave, { deep: true })
+
+onScopeDispose(() => {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveDraft()
+})
 
 const hasInput = computed(() => Boolean(props.tool.simple?.inputLabel))
 
@@ -60,16 +110,19 @@ const outputStats = computed(() => {
 })
 
 async function run() {
+  const seq = ++runSeq
   error.value = ''
   running.value = true
   try {
     const result = await simple.value.run(input.value, options)
+    if (seq !== runSeq) return
     output.value = result
   } catch (err) {
+    if (seq !== runSeq) return
     error.value = err instanceof Error ? err.message : String(err)
     output.value = ''
   } finally {
-    running.value = false
+    if (seq === runSeq) running.value = false
   }
 }
 
@@ -85,6 +138,23 @@ function clearAll() {
   output.value = ''
   error.value = ''
 }
+
+function useOutputAsInput() {
+  if (!output.value) return
+  input.value = output.value
+  output.value = ''
+  error.value = ''
+}
+
+function onHotkey(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    event.preventDefault()
+    void run()
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onHotkey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onHotkey))
 
 async function copyOutput() {
   if (!output.value) return
@@ -124,8 +194,9 @@ if (!hasInput.value) void run()
             v-else-if="option.type === 'number'"
             v-model:value="options[option.key]"
             size="small"
-            :min="1"
-            :max="4096"
+            :min="option.min ?? 1"
+            :max="option.max ?? 4096"
+            :step="option.step ?? 1"
             :style="{ width: `${option.width ?? 90}px` }"
           />
           <a-input
@@ -145,12 +216,19 @@ if (!hasInput.value) void run()
         <a-button v-if="simple.sample" size="small" @click="loadSample">
           <ThunderboltOutlined /> 示例
         </a-button>
+        <a-tooltip v-if="hasInput" title="把输出填回输入框，便于连续处理">
+          <a-button size="small" :disabled="!output" @click="useOutputAsInput">
+            <SwapOutlined /> 回填
+          </a-button>
+        </a-tooltip>
         <a-button size="small" @click="clearAll">
           <DeleteOutlined /> 清空
         </a-button>
-        <a-button type="primary" size="small" :loading="running" @click="run">
-          <PlayCircleOutlined /> {{ simple.actionLabel ?? '执行' }}
-        </a-button>
+        <a-tooltip title="快捷键 Ctrl / ⌘ + Enter">
+          <a-button type="primary" size="small" :loading="running" @click="run">
+            <PlayCircleOutlined /> {{ simple.actionLabel ?? '执行' }}
+          </a-button>
+        </a-tooltip>
       </div>
     </div>
 

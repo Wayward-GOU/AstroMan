@@ -23,6 +23,10 @@ import {
   HistoryOutlined,
   KeyOutlined,
   SafetyCertificateOutlined,
+  FormatPainterOutlined,
+  WarningOutlined,
+  ExclamationCircleOutlined,
+  AimOutlined,
 } from '@ant-design/icons-vue'
 import AiSparkIcon from '@/components/AiSparkIcon.vue'
 import KeyValueEditor from '@/components/KeyValueEditor.vue'
@@ -50,7 +54,12 @@ import { setHandoff } from '@/stores/handoff'
 import { formatDateTime } from '@/utils/datetime'
 import { buildSnippets, previewRequest, type Snippet } from '@/utils/curl'
 import { checkJsonTemplate, formatJsonTemplateLooseAsync } from '@/utils/formatJson'
-import { describeLooseRepairs, parseLooseJson, type LooseRepair } from '@/utils/looseJson'
+import {
+  describeLooseRepairs,
+  extractJsonErrorLocation,
+  parseLooseJson,
+  type LooseRepair,
+} from '@/utils/looseJson'
 import { encodeFormPart, parseFormBody } from '@/utils/formBody'
 import { formatXml, looksLikeXml } from '@/utils/xmlFormat'
 import { findMatches } from '@/utils/jsonHighlight'
@@ -1471,6 +1480,7 @@ onBeforeUnmount(() => {
   if (bodySizeTimer) window.clearTimeout(bodySizeTimer)
   if (replaceTimer) window.clearTimeout(replaceTimer)
   if (fakerCountTimer) window.clearTimeout(fakerCountTimer)
+  if (jsonCheckTimer) window.clearTimeout(jsonCheckTimer)
 })
 
 // 页面挂载期间，后台请求完成时自动回填；本组件自己发起的请求直接改视图，不重复回填
@@ -1742,9 +1752,11 @@ async function send() {
   if (form.value.bodyType === 'json' && form.value.body.trim()) {
     const issue = checkJsonTemplate(form.value.body)
     if (issue) {
+      const looseFixes =
+        issue.kind === 'loose' ? issue.repairs.filter((item) => item !== 'bigNumber') : []
       const detail =
         issue.kind === 'loose'
-          ? `当前正文不是标准 JSON（${describeLooseRepairs(issue.repairs)}），可用「格式化 JSON」先修正`
+          ? `当前正文不是标准 JSON（${describeLooseRepairs(looseFixes.length ? looseFixes : issue.repairs)}），可用「格式化 JSON」先修正`
           : `JSON 语法错误：${issue.message}`
       const go = await new Promise<boolean>((resolve) => {
         Modal.confirm({
@@ -2625,19 +2637,116 @@ const projectName = computed(
 
 /** 超过该字符数时格式化前先确认：大文本解析和回填会占用几百毫秒 */
 const FORMAT_CONFIRM_MAX = 2 * 1024 * 1024
+/** 实时 JSON 体检的最大长度：超大正文不逐键扫描，避免输入卡顿（仍可手动格式化） */
+const BODY_LIVE_JSON_MAX = 512 * 1024
 
-/** 格式化结果的提示：既要说清改了什么（会改变发送字节），也要单独提醒大整数精度 */
+const bodyAreaRef = ref<InstanceType<typeof CodeArea> | null>(null)
+const formattingBody = ref(false)
+type BodyJsonStatus =
+  | { kind: 'empty' }
+  | { kind: 'unknown' }
+  | { kind: 'valid' }
+  | { kind: 'loose'; repairs: LooseRepair[] }
+  | { kind: 'invalid'; message: string; line: number | null; column: number | null }
+const jsonStatus = ref<BodyJsonStatus>({ kind: 'empty' })
+const jsonErrorLine = ref(0)
+let jsonCheckTimer: number | undefined
+
+const jsonStatusLabel = computed(() => {
+  const status = jsonStatus.value
+  if (status.kind === 'valid') return 'JSON 合法'
+  if (status.kind === 'loose') return '可自动修复'
+  if (status.kind === 'invalid') return '语法错误'
+  return ''
+})
+
+const jsonRepairText = computed(() => {
+  if (jsonStatus.value.kind !== 'loose') return ''
+  const looseFixes = jsonStatus.value.repairs.filter((item) => item !== 'bigNumber')
+  return describeLooseRepairs(looseFixes.length ? looseFixes : jsonStatus.value.repairs)
+})
+
+function invalidJsonStatus(rawMessage: string): BodyJsonStatus {
+  const text = rawMessage.trim() || 'JSON 格式不正确'
+  const location = extractJsonErrorLocation(text)
+  jsonErrorLine.value = location?.line ?? 0
+  return {
+    kind: 'invalid',
+    message: text,
+    line: location?.line ?? null,
+    column: location?.column ?? null,
+  }
+}
+
+function checkBodyJsonNow() {
+  if (jsonCheckTimer) {
+    window.clearTimeout(jsonCheckTimer)
+    jsonCheckTimer = undefined
+  }
+  if (form.value.bodyType !== 'json') {
+    jsonStatus.value = { kind: 'empty' }
+    jsonErrorLine.value = 0
+    return
+  }
+  const text = form.value.body ?? ''
+  if (!text.trim()) {
+    jsonStatus.value = { kind: 'empty' }
+    jsonErrorLine.value = 0
+    return
+  }
+  if (text.length > BODY_LIVE_JSON_MAX) {
+    jsonStatus.value = { kind: 'unknown' }
+    jsonErrorLine.value = 0
+    return
+  }
+  const issue = checkJsonTemplate(text)
+  if (!issue) {
+    jsonStatus.value = { kind: 'valid' }
+    jsonErrorLine.value = 0
+    return
+  }
+  if (issue.kind === 'loose') {
+    jsonStatus.value = { kind: 'loose', repairs: issue.repairs }
+    jsonErrorLine.value = 0
+    return
+  }
+  jsonStatus.value = invalidJsonStatus(issue.message)
+}
+
+watch(
+  [() => form.value.body, () => form.value.bodyType],
+  () => {
+    if (form.value.bodyType !== 'json') {
+      checkBodyJsonNow()
+      return
+    }
+    if (jsonCheckTimer) window.clearTimeout(jsonCheckTimer)
+    jsonCheckTimer = window.setTimeout(() => {
+      jsonCheckTimer = undefined
+      checkBodyJsonNow()
+    }, 350)
+  },
+  { immediate: true },
+)
+
+function locateBodyError() {
+  const status = jsonStatus.value
+  if (status.kind !== 'invalid') return
+  if (status.line) bodyAreaRef.value?.gotoLine(status.line, status.column ?? 1)
+  else bodyAreaRef.value?.focus()
+}
+
+/** 格式化结果的提示：既要说清改了什么（会改变发送字节），也要单独提醒大整数 */
 function notifyJsonFormatResult(result: { repairs: LooseRepair[] }) {
   const fixed = result.repairs.filter((item) => item !== 'bigNumber')
   if (result.repairs.includes('bigNumber')) {
-    // 大整数无法"修复"，只能提醒：JSON 只有双精度浮点，超出安全范围就丢精度
     message.warning(
-      '正文里有超出安全范围的整数，已按浮点数处理，末尾几位可能变化；需要原样传输请写成字符串',
+      '正文里有超出安全范围的整数，已原样保留数字写法；若服务端按 JS 数字解析仍可能丢精度，需要绝对安全请写成字符串',
       6,
     )
   }
   if (fixed.length) {
-    // 宽松模式会改写正文字节（单引号→双引号、全角→半角、去掉尾逗号），必须让用户知道
+    // 宽松模式会改写正文字节（单引号→双引号、全角→半角、去尾逗号等），必须让用户知道
     message.warning(
       `已按宽松模式格式化：修正了${describeLooseRepairs(fixed)}，发送时将使用规范化后的 JSON`,
       5,
@@ -2656,6 +2765,10 @@ async function formatRawBody(text: string) {
     notifyJsonFormatResult(result)
     return
   }
+  if (/^[\[{]/.test(text.trimStart())) {
+    message.error(`JSON 解析失败：${issue.message}`)
+    return
+  }
   if (looksLikeXml(text)) {
     try {
       form.value.body = formatXml(text)
@@ -2670,7 +2783,7 @@ async function formatRawBody(text: string) {
 
 async function formatBody() {
   const text = form.value.body
-  if (!text.trim()) return
+  if (!text.trim() || formattingBody.value) return
   if (text.length > FORMAT_CONFIRM_MAX) {
     const confirmed = await new Promise<boolean>((resolve) => {
       Modal.confirm({
@@ -2685,6 +2798,7 @@ async function formatBody() {
     if (!confirmed) return
   }
   const isRaw = form.value.bodyType === 'raw'
+  formattingBody.value = true
   const hide = message.loading(isRaw ? '正在识别内容…' : '正在格式化…', 0)
   try {
     if (isRaw) {
@@ -2693,10 +2807,18 @@ async function formatBody() {
     }
     const result = await formatJsonTemplateLooseAsync(text)
     form.value.body = result.text
+    checkBodyJsonNow()
     notifyJsonFormatResult(result)
-  } catch {
-    message.error(isRaw ? '格式化失败，请检查内容' : 'JSON 解析失败，请检查格式')
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    if (isRaw) {
+      message.error(`格式化失败：${detail}`)
+    } else {
+      message.error(`JSON 解析失败：${detail}`)
+      jsonStatus.value = invalidJsonStatus(detail)
+    }
   } finally {
+    formattingBody.value = false
     hide()
   }
 }
@@ -3366,30 +3488,61 @@ function copyResponseHeaders() {
                       {{ t.label }}
                     </a-radio-button>
                   </a-radio-group>
-                  <a-button
-                    v-if="form.bodyType === 'json' || form.bodyType === 'raw'"
-                    size="small"
-                    type="link"
-                    :disabled="!form.body.trim()"
-                    :title="form.bodyType === 'raw' ? 'Raw 内容按 JSON / XML 自动识别并格式化' : ''"
-                    @click="formatBody"
-                  >
-                    {{ form.bodyType === 'json' ? '格式化 JSON' : '格式化' }}
+                  <div class="body-actions">
+                    <a-button
+                      v-if="form.bodyType === 'json' || form.bodyType === 'raw'"
+                      size="small"
+                      :loading="formattingBody"
+                      :disabled="!form.body.trim()"
+                      :title="form.bodyType === 'raw' ? 'Raw 内容按 JSON / XML 自动识别并格式化' : '格式化 JSON（自动兼容单引号、尾逗号、缺少逗号、注释等常见写法）'"
+                      @click="formatBody"
+                    >
+                      <template #icon><FormatPainterOutlined /></template>
+                      {{ form.bodyType === 'json' ? '格式化 JSON' : '格式化' }}
+                    </a-button>
+                    <a-button
+                      v-if="form.bodyType === 'json' || form.bodyType === 'raw'"
+                      size="small"
+                      :disabled="!form.body.trim()"
+                      @click="replaceOpen = !replaceOpen"
+                    >
+                      批量替换
+                    </a-button>
+                    <button
+                      v-if="form.bodyType === 'json' && (jsonStatus.kind === 'valid' || jsonStatus.kind === 'loose' || jsonStatus.kind === 'invalid')"
+                      type="button"
+                      class="body-json-chip"
+                      :class="`is-${jsonStatus.kind}`"
+                      :title="jsonStatus.kind === 'invalid' ? '点击定位到错误位置' : jsonStatus.kind === 'loose' ? '点击按宽松模式修复并格式化' : '当前正文是标准 JSON'"
+                      @click="jsonStatus.kind === 'invalid' ? locateBodyError() : jsonStatus.kind === 'loose' ? formatBody() : undefined"
+                    >
+                      <span class="body-json-dot" />
+                      {{ jsonStatusLabel }}
+                    </button>
+                    <span
+                      v-if="form.body && bodySizeApplies"
+                      class="body-size mono"
+                      :class="bodyLevel"
+                    >{{ fmtSize(bodySize) }}</span>
+                  </div>
+                </div>
+
+                <div v-if="form.bodyType === 'json' && jsonStatus.kind === 'loose'" class="body-json-alert loose">
+                  <WarningOutlined />
+                  <span class="body-json-error-text">
+                    检测到 {{ jsonRepairText }}，正文不是标准 JSON；格式化会自动修正这些写法。
+                  </span>
+                  <a-button size="small" type="link" :loading="formattingBody" @click="formatBody">
+                    立即修复
                   </a-button>
-                  <a-button
-                    v-if="form.bodyType === 'json' || form.bodyType === 'raw'"
-                    size="small"
-                    type="link"
-                    :disabled="!form.body.trim()"
-                    @click="replaceOpen = !replaceOpen"
-                  >
-                    批量替换
+                </div>
+                <div v-else-if="form.bodyType === 'json' && jsonStatus.kind === 'invalid'" class="body-json-alert invalid">
+                  <ExclamationCircleOutlined />
+                  <span class="body-json-error-text">JSON 语法错误：{{ jsonStatus.message }}</span>
+                  <a-button v-if="jsonStatus.line" size="small" type="link" @click="locateBodyError">
+                    <template #icon><AimOutlined /></template>
+                    定位到第 {{ jsonStatus.line }} 行
                   </a-button>
-                  <span
-                    v-if="form.body && bodySizeApplies"
-                    class="body-size mono"
-                    :class="bodyLevel"
-                  >{{ fmtSize(bodySize) }}</span>
                 </div>
 
                 <div v-if="bodySizeApplies && bodyLevel !== 'ok'" class="body-alert" :class="bodyLevel">
@@ -3574,11 +3727,13 @@ function copyResponseHeaders() {
                 <CodeArea
                   v-else-if="form.bodyType !== 'none'"
                   :key="'body-' + requestId"
+                  ref="bodyAreaRef"
                   v-model="form.body"
                   fill
                   searchable
                   :rows="14"
                   :language="form.bodyType === 'json' ? 'json' : 'plain'"
+                  :error-line="form.bodyType === 'json' ? jsonErrorLine : 0"
                   placeholder='{"name":"fink"}'
                 />
                 <div v-else class="empty-hint">该请求没有 Body</div>
@@ -5530,13 +5685,111 @@ function copyResponseHeaders() {
 .body-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
+  flex-wrap: wrap;
   margin: 6px 0 10px;
+}
+
+.body-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.body-json-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface-alt);
+  color: var(--fm-muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.body-json-chip.is-valid {
+  color: var(--fm-success);
+  border-color: color-mix(in srgb, var(--fm-success) 30%, var(--fm-border));
+  background: var(--fm-success-soft);
+}
+
+.body-json-chip.is-loose {
+  color: var(--fm-warning);
+  border-color: color-mix(in srgb, var(--fm-warning) 30%, var(--fm-border));
+  background: var(--fm-warning-soft);
+  cursor: pointer;
+}
+
+.body-json-chip.is-invalid {
+  color: var(--fm-danger);
+  border-color: color-mix(in srgb, var(--fm-danger) 30%, var(--fm-border));
+  background: var(--fm-danger-soft);
+  cursor: pointer;
+}
+
+.body-json-chip.is-loose:hover,
+.body-json-chip.is-invalid:hover {
+  border-color: currentColor;
+}
+
+.body-json-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--fm-radius-pill);
+  background: currentColor;
+}
+
+.body-json-alert {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: -4px 0 8px;
+  padding: 5px 10px;
+  border-left: 2px solid var(--fm-warning);
+  border-radius: 0 var(--fm-radius-sm) var(--fm-radius-sm) 0;
+  background: var(--fm-warning-soft);
+  color: var(--fm-text-2);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.body-json-alert.invalid {
+  border-left-color: var(--fm-danger);
+  background: var(--fm-danger-soft);
+}
+
+.body-json-alert > .anticon {
+  flex: none;
+  color: var(--fm-warning);
+}
+
+.body-json-alert.invalid > .anticon {
+  color: var(--fm-danger);
+}
+
+.body-json-alert .ant-btn-link {
+  height: auto;
+  padding: 0 2px;
+  font-size: 11px;
+}
+
+.body-json-error-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  word-break: break-word;
 }
 
 .body-size {
   flex-shrink: 0;
-  margin-left: auto;
   white-space: nowrap;
   font-size: 10px;
   color: var(--fm-muted);

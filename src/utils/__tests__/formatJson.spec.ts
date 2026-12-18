@@ -75,6 +75,54 @@ describe('formatJsonTemplateLooseAsync', () => {
     expect(result.text).toBe('{\n  "a": 1\n}')
     expect(result.repairs).toEqual(['bom'])
   })
+
+  it('逗号写在下一行 / 缺少逗号都能格式化', async () => {
+    const nextLine = await formatJsonTemplateLooseAsync('{\n  "a": 1\n  ,\n  "b": 2\n}')
+    expect(nextLine.text).toBe('{\n  "a": 1,\n  "b": 2\n}')
+    expect(nextLine.repairs).toEqual([])
+
+    const missing = await formatJsonTemplateLooseAsync('{\n  "a": 1\n  "b": 2\n}')
+    expect(missing.text).toBe('{\n  "a": 1,\n  "b": 2\n}')
+    expect(missing.repairs).toEqual(['missingComma'])
+  })
+
+  it('中文属性名、无引号值与宽松数字格式化', async () => {
+    const result = await formatJsonTemplateLooseAsync('{姓名:张三, 年龄:.5, 启用:True}')
+    expect(result.text).toBe('{\n  "姓名": "张三",\n  "年龄": 0.5,\n  "启用": true\n}')
+    expect(result.repairs).toEqual([
+      'bareKey',
+      'unquotedString',
+      'nonStandardNumber',
+      'nonStandardLiteral',
+    ])
+  })
+
+  it('19 位裸整数格式化后原样保留，不丢精度', async () => {
+    const result = await formatJsonTemplateLooseAsync('{"id":7148547921068701901,"name":"a"}')
+    expect(result.text).toBe('{\n  "id": 7148547921068701901,\n  "name": "a"\n}')
+    expect(result.repairs).toEqual(['bigNumber'])
+
+    const loose = await formatJsonTemplateLooseAsync("{'id':7148547921068701901,}")
+    expect(loose.text).toContain('"id": 7148547921068701901')
+    expect(loose.repairs).toEqual(['singleQuote', 'trailingComma', 'bigNumber'])
+  })
+
+  it('字符串里的 19 位数字保持字符串且不产生修复项', async () => {
+    const result = await formatJsonTemplateLooseAsync('{"id":"7148547921068701901"}')
+    expect(result.text).toBe('{\n  "id": "7148547921068701901"\n}')
+    expect(result.repairs).toEqual([])
+  })
+
+  it('含 {{变量}} 的模板里大整数也不丢精度', async () => {
+    const result = await formatJsonTemplateLooseAsync('{"id":7148547921068701901,"ts":{{timestamp}}}')
+    expect(result.text).toBe('{\n  "id": 7148547921068701901,\n  "ts": {{timestamp}}\n}')
+    expect(result.repairs).toEqual(['bigNumber'])
+  })
+
+  it('语法错误保留行列信息', async () => {
+    await expect(formatJsonTemplateLooseAsync('{"a": 1\n"b" 2}')).rejects.toThrow(/第 2 行/)
+    await expect(formatJsonTemplateLooseAsync('{"a": 1\n"b" 2}')).rejects.toThrow(/缺少「:」/)
+  })
 })
 
 describe('checkJsonTemplate（发送前体检）', () => {

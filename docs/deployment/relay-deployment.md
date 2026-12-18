@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bo
 ```bash
 SERVER_IP=203.0.113.10   # 换成你的公网 IP
 curl -fsSL https://raw.githubusercontent.com/Wayward-GOU/AstroMan/main/deploy/bootstrap-relay.sh \
-  | sudo bash -s -- --domain "${SERVER_IP}" --ref develop-master-v2.0.2
+  | sudo bash -s -- --domain "${SERVER_IP}" --ref develop-master-v2.0.3
 ```
 
 **代码已经在服务器上**：
@@ -143,7 +143,7 @@ sudo bash deploy/install-relay.sh \
 
 > 私有仓库无法用上面的 raw / codeload 地址，请先把代码上传到服务器，再执行 `sudo bash deploy/install-relay.sh`。生产环境建议固定 `--ref` 到标签并配合 `--sha256`。
 >
-> 当前 relay 代码在 `develop-master-v2.0.2` 分支；如果该分支尚未推送到远端，上面的 `--ref` 会 404。此时可以先把仓库打包上传，再用 bootstrap 的本地包模式：
+> 当前 relay 代码在 `develop-master-v2.0.3` 分支；如果该分支尚未推送到远端，上面的 `--ref` 会 404。此时可以先把仓库打包上传，再用 bootstrap 的本地包模式：
 >
 > ```bash
 > curl -fsSL .../deploy/bootstrap-relay.sh | sudo bash -s -- --domain relay.example.com --archive /root/astroman.tar.gz

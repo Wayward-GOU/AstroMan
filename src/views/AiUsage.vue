@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { usePageState } from '@/composables/usePageState'
 import { Modal, message as notify } from 'ant-design-vue'
 import { ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -41,11 +42,13 @@ const statsLoading = ref(false)
 const exporting = ref(false)
 const toolStats = ref<AiToolLogStats | null>(null)
 
-const daysFilter = ref(30)
-const page = ref(1)
-const pageSize = ref(10)
-const statusFilter = ref<'all' | 'ok' | 'fail'>('all')
-const activeTab = ref<'logs' | 'models' | 'tools'>('logs')
+defineOptions({ name: 'AiUsage' })
+
+const daysFilter = usePageState('ai-usage.days', 30)
+const page = usePageState('ai-usage.page', 1)
+const pageSize = usePageState('ai-usage.page-size', 10)
+const statusFilter = usePageState<'all' | 'ok' | 'fail'>('ai-usage.status', 'all')
+const activeTab = usePageState<'logs' | 'models' | 'tools'>('ai-usage.tab', 'logs')
 
 /** 右侧详情抽屉 */
 const detailOpen = ref(false)

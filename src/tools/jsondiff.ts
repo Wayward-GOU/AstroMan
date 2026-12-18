@@ -11,6 +11,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function hasKey(value: Record<string, unknown>, key: string): boolean {
+  return Object.hasOwn(value, key)
+}
+
 function formatPath(parent: string, key: string): string {
   return /^[A-Za-z_$][\w$]*$/.test(key) ? `${parent}.${key}` : `${parent}['${key}']`
 }
@@ -55,8 +59,8 @@ function walk(left: unknown, right: unknown, path: string, out: JsonDiffEntry[])
     const keys = new Set([...Object.keys(left), ...Object.keys(right)])
     for (const key of keys) {
       const nextPath = formatPath(path, key)
-      const inLeft = key in left
-      const inRight = key in right
+      const inLeft = hasKey(left, key)
+      const inRight = hasKey(right, key)
       if (inLeft && !inRight) {
         out.push({ kind: 'remove', path: nextPath, before: left[key] })
         continue

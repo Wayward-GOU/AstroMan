@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { usePageActive } from '@/composables/usePageActive'
+
+defineOptions({ name: 'Projects' })
 import { message, Modal } from 'ant-design-vue'
 import {
   ApiOutlined,
@@ -165,7 +168,9 @@ function pad2(value: number) {
   return String(value).padStart(2, '0')
 }
 
-onMounted(load)
+usePageActive(() => {
+  void load()
+})
 </script>
 
 <template>

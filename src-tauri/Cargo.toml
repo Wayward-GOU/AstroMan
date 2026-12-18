@@ -5,7 +5,7 @@ default-members = ["."]
 
 [package]
 name = "astroman"
-version = "2.0.2"
+version = "2.0.3"
 description = "AstroMan - 本地 API 调试与压测工具"
 edition = "2021"
 # 新增 astroman-cli 后仍让 `cargo run`（tauri dev 使用）默认启动桌面端

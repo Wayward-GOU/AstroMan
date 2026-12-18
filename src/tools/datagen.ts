@@ -139,7 +139,7 @@ export function validatePhone(value: string): { ok: boolean; detail: string } {
   return { ok, detail: `类型：手机号\n格式校验：${ok ? '通过 ✅' : '未通过 ❌（应为 1 开头的 11 位数字）'}` }
 }
 
-function genName(): string {
+export function genName(): string {
   const surname = SURNAMES[randomBytes(1)[0] % SURNAMES.length]
   const length = randomBytes(1)[0] % 2 === 0 ? 1 : 2
   let given = ''
@@ -147,7 +147,7 @@ function genName(): string {
   return surname + given
 }
 
-function genPhone(): string {
+export function genPhone(): string {
   const prefix = ['3', '5', '6', '7', '8', '9'][randomBytes(1)[0] % 6]
   return `1${prefix}${digits(9)}`
 }
@@ -159,44 +159,57 @@ function genBirthday(): string {
   return `${year}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`
 }
 
-function genIdCard(): string {
+export function genIdCard(): string {
   const region = pick(REGIONS)
   const base = `${region.code}${genBirthday()}${digits(3)}`
   return base + idCardCheckChar(base)
 }
 
-function genBankCard(): string {
-  const base = `6222${digits(11)}`
+export function genBankCard(): string {
+  const base = `6222${digits(14)}`
   return base + luhnCheckDigit(base)
 }
 
-function genEmail(name: string): string {
+export function genEmail(name = genName()): string {
   const letters = 'abcdefghijklmnopqrstuvwxyz'
   const local = Array.from(randomBytes(6), (byte) => letters[byte % 26]).join('')
   return `${local}${randomBytes(1)[0] % 100}@${pick(DOMAINS)}`
 }
 
-function genAddress(): string {
+export function genAddress(): string {
   const region = pick(REGIONS)
   return `${region.province}${region.city}${region.district}${pick(STREETS)}${1 + (randomBytes(2)[0] % 300)}号`
 }
 
-function genCompany(): string {
+export function genCompany(): string {
   const region = pick(REGIONS)
   const brand = genName().slice(0, 2)
   return `${region.city}${brand}${pick(INDUSTRIES)}有限公司`
 }
 
-function genUscc(): string {
+export function genUscc(): string {
   const region = pick(REGIONS)
   let body = `91${region.code}`
   for (let index = 0; index < 9; index += 1) body += USCC_CHARSET[randomBytes(1)[0] % USCC_CHARSET.length]
   return body + usccCheckChar(body)
 }
 
-function genIp(): string {
+export function genIp(): string {
   const first = [203, 202, 111, 120, 47][randomBytes(1)[0] % 5]
   return `${first}.${1 + (randomBytes(1)[0] % 254)}.${randomBytes(1)[0] % 255}.${1 + (randomBytes(1)[0] % 254)}`
+}
+
+export function genCity(): string {
+  return pick(REGIONS).city
+}
+
+export function genProvince(): string {
+  return pick(REGIONS).province
+}
+
+export function genRegion(): string {
+  const region = pick(REGIONS)
+  return `${region.province}${region.city}${region.district}`
 }
 
 export type DataKind = 'mixed' | 'name' | 'phone' | 'idcard' | 'bankcard' | 'email' | 'address' | 'company' | 'uscc' | 'ip'

@@ -4,14 +4,15 @@ import CodeArea from '@/components/CodeArea.vue'
 import SplitLayoutSwitch from '@/components/split/SplitLayoutSwitch.vue'
 import SplitPane from '@/components/split/SplitPane.vue'
 import { useSplitLayout } from '@/composables/useSplitLayout'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { runRegex, type RegexResult } from '@/tools/crypto'
 import { htmlEscape } from '@/tools/transforms'
 
 const { direction, isVertical, setDirection, ratioKey } = useSplitLayout('astroman:tools:regex')
 
-const pattern = ref('(\\w+)@(\\w+)\\.com')
-const flags = ref('g')
-const text = ref('联系 fink@example.com，备用 tom@demo.com')
+const pattern = useToolDraft('regex', 'pattern', '(\\w+)@(\\w+)\\.com')
+const flags = useToolDraft('regex', 'flags', 'g')
+const text = useToolDraft('regex', 'text', '联系 fink@example.com，备用 tom@demo.com')
 const error = ref('')
 
 const result = computed<RegexResult | null>(() => {
@@ -28,11 +29,31 @@ const result = computed<RegexResult | null>(() => {
 const highlighted = computed(() => {
   if (!pattern.value) return htmlEscape(text.value)
   try {
-    const regex = new RegExp(pattern.value, Array.from(new Set(flags.value.replace(/[^gimsuy]/g, '') + 'g')).join(''))
-    return htmlEscape(text.value).replace(
-      regex,
-      (value) => `<mark class="rx-mark">${htmlEscape(value)}</mark>`,
+    const regex = new RegExp(
+      pattern.value,
+      Array.from(new Set(flags.value.replace(/[^gimsuy]/g, '') + 'g')).join(''),
     )
+    const source = text.value
+    const ranges: Array<[number, number]> = []
+    let match: RegExpExecArray | null
+    let guard = 0
+    while ((match = regex.exec(source)) !== null) {
+      if (match[0].length > 0) ranges.push([match.index, match.index + match[0].length])
+      if (match[0] === '') regex.lastIndex += 1
+      guard += 1
+      if (guard > 5000) break
+    }
+    if (!ranges.length) return htmlEscape(source)
+    let html = ''
+    let cursor = 0
+    ranges.forEach(([start, end]) => {
+      if (start < cursor) return
+      html += htmlEscape(source.slice(cursor, start))
+      html += `<mark class="rx-mark">${htmlEscape(source.slice(start, end))}</mark>`
+      cursor = end
+    })
+    html += htmlEscape(source.slice(cursor))
+    return html
   } catch {
     return htmlEscape(text.value)
   }
@@ -44,6 +65,7 @@ const FLAGS = [
   { value: 'm', label: 'm 多行' },
   { value: 's', label: 's 点匹配换行' },
   { value: 'u', label: 'u Unicode' },
+  { value: 'y', label: 'y 黏性' },
 ]
 
 function toggleFlag(flag: string) {

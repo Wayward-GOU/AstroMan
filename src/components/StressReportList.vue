@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { usePageActive } from '@/composables/usePageActive'
 import { message, Modal } from 'ant-design-vue'
 import {
   FundProjectionScreenOutlined,
@@ -54,7 +55,9 @@ async function load() {
   }
 }
 
-onMounted(load)
+usePageActive(() => {
+  void load()
+})
 defineExpose({ reload: load })
 
 const stats = computed(() => {

@@ -1,7 +1,7 @@
 # AstroMan 公网分布式压测联网操作说明书
 
-> 版本：v2.0.2
-> 日期：2026-12-11
+> 版本：v2.0.3
+> 日期：2026-12-18
 > 适用对象：压测负责人、施压机提供方、运维与安全管理员
 > 关联文档：[relay-operations-manual.md](./relay-operations-manual.md)（部署脚本与完整运维手册）、[relay-deployment.md](./relay-deployment.md)（服务端部署与运维）、[relay-security.md](./relay-security.md)（安全基线与检查表）、[relay-protocol.md](./relay-protocol.md)（协议）、[distributed-relay-enterprise-plan.md](../design/distributed-relay-enterprise-plan.md)（设计）
 

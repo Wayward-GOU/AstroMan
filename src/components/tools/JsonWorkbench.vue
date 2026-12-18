@@ -13,15 +13,16 @@ import JsonTree from '@/components/JsonTree.vue'
 import SplitLayoutSwitch from '@/components/split/SplitLayoutSwitch.vue'
 import SplitPane from '@/components/split/SplitPane.vue'
 import { useSplitLayout } from '@/composables/useSplitLayout'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { copyToClipboard } from '@/utils/clipboard'
 
 const { direction, isVertical, setDirection, ratioKey } = useSplitLayout('astroman:tools:json')
 
-const input = ref('')
-const output = ref('')
+const input = useToolDraft('json-workbench', 'input', '')
+const output = useToolDraft('json-workbench', 'output', '')
 const error = ref('')
 const errorLocation = ref('')
-const view = ref<'tree' | 'text'>('tree')
+const view = useToolDraft<'tree' | 'text'>('json-workbench', 'view', 'tree')
 const treeMode = ref<'default' | 'all' | 'none'>('default')
 
 const parsed = ref<unknown>(undefined)
@@ -167,7 +168,13 @@ function check() {
   parse()
   if (parsedOk.value) {
     const value = parsed.value
-    const kind = Array.isArray(value) ? `数组（${value.length} 项）` : typeof value === 'object' ? `对象（${Object.keys(value as object).length} 个键）` : typeof value
+    const kind = Array.isArray(value)
+      ? `数组（${value.length} 项）`
+      : value === null
+        ? 'null'
+        : typeof value === 'object'
+          ? `对象（${Object.keys(value as object).length} 个键）`
+          : typeof value
     message.success(`JSON 格式合法：${kind}${notice.value ? `；${notice.value}` : ''}`)
     output.value = JSON.stringify(value, null, 2)
   } else {
@@ -177,9 +184,19 @@ function check() {
 
 function escapeJson() {
   error.value = ''
+  errorLocation.value = ''
   notice.value = ''
   if (!input.value) return
-  output.value = JSON.stringify(input.value)
+  try {
+    const parsedValue = parseSmart(input.value).value
+    output.value = JSON.stringify(input.value)
+    parsed.value = parsedValue
+    parsedOk.value = true
+  } catch {
+    output.value = JSON.stringify(input.value)
+    parsedOk.value = false
+    parsed.value = undefined
+  }
   view.value = 'text'
   message.success('已转义为字符串字面量')
 }
@@ -193,10 +210,22 @@ function unescapeJson() {
     const value = decodeEscaped(input.value)
     if (value === null) {
       error.value = '反转义需要输入被转义的 JSON 字符串，例如 "{\\"a\\":1}"'
+      output.value = ''
+      parsedOk.value = false
+      parsed.value = undefined
       return
     }
     output.value = value
     view.value = 'text'
+    if (looksLikeJson(value)) {
+      const result = parseSmart(value)
+      parsed.value = result.value
+      parsedOk.value = true
+      notice.value = describeUnwrap(result)
+    } else {
+      parsed.value = undefined
+      parsedOk.value = false
+    }
     message.success('已还原转义内容')
   } catch (err) {
     fail(err, input.value)
@@ -240,6 +269,12 @@ function loadEscapedSample() {
     '{"code":200,"message":"ok","data":{"id":1001,"name":"示例项目","tags":["demo","json"],"enabled":true}}',
   )
   format()
+}
+
+// 返回页面时恢复上次输入：静默解析一次，让结构树可见
+if (input.value.trim()) {
+  const value = parse()
+  if (value !== undefined && !output.value) output.value = JSON.stringify(value, null, 2)
 }
 </script>
 

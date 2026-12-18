@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { message } from 'ant-design-vue'
 import { CopyOutlined, EyeOutlined, FileTextOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
 import CodeArea from '@/components/CodeArea.vue'
 import SplitLayoutSwitch from '@/components/split/SplitLayoutSwitch.vue'
 import SplitPane from '@/components/split/SplitPane.vue'
 import { useSplitLayout } from '@/composables/useSplitLayout'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { renderMarkdown } from '@/utils/markdown'
 import { copyToClipboard } from '@/utils/clipboard'
 
@@ -37,8 +38,8 @@ curl -X POST https://api.example.com/v1/users \\
 
 > 提示：原始 HTML 标签会被当作纯文本，避免脚本注入。`
 
-const source = ref(SAMPLE)
-const view = ref<'preview' | 'html'>('preview')
+const source = useToolDraft('markdown-preview', 'source', SAMPLE)
+const view = useToolDraft<'preview' | 'html'>('markdown-preview', 'view', 'preview')
 
 const html = computed(() => {
   try {
@@ -270,6 +271,15 @@ function loadSample() {
 
 .md-preview :deep(img) {
   max-width: 100%;
+}
+
+.md-preview :deep(li.task-list-item) {
+  list-style: none;
+}
+
+.md-preview :deep(.md-task-box) {
+  margin: 0 6px 0 -18px;
+  vertical-align: middle;
 }
 
 .md-tip {

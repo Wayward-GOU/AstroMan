@@ -6,16 +6,17 @@ import CodeArea from '@/components/CodeArea.vue'
 import SplitLayoutSwitch from '@/components/split/SplitLayoutSwitch.vue'
 import SplitPane from '@/components/split/SplitPane.vue'
 import { useSplitLayout } from '@/composables/useSplitLayout'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { diffLines, diffAsText, type DiffResult } from '@/tools/analysis'
 import { copyToClipboard } from '@/utils/clipboard'
 
 const { direction, isVertical, setDirection, ratioKey } = useSplitLayout('astroman:tools:diff')
 
-const left = ref('')
-const right = ref('')
+const left = useToolDraft('diff', 'left', '')
+const right = useToolDraft('diff', 'right', '')
 const result = ref<DiffResult | null>(null)
 const error = ref('')
-const onlyDiff = ref(false)
+const onlyDiff = useToolDraft('diff', 'only-diff', false)
 
 const visible = computed(() => {
   if (!result.value) return []

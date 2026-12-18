@@ -1,14 +1,21 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+
+defineOptions({ name: 'Project' })
 import { message, Modal } from 'ant-design-vue'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import {
   ArrowLeftOutlined,
+  ArrowRightOutlined,
   PlusOutlined,
   FolderOutlined,
+  FolderOpenOutlined,
   SettingOutlined,
   FileTextOutlined,
+  EditOutlined,
+  DeleteOutlined,
+  CopyOutlined,
   ImportOutlined,
   ExportOutlined,
   SearchOutlined,
@@ -69,6 +76,10 @@ const expandedKeys = ref<string[]>([])
 const tableWrap = ref<HTMLElement | null>(null)
 /** 上次打开的接口：返回项目页时自动定位到它的集合并高亮 */
 const lastRequest = ref<LastRequestMemory | null>(null)
+/** 集合筛选关键词（仅过滤左侧树，不影响右侧接口搜索） */
+const collectionKeyword = ref('')
+/** 全项目接口概览：用于集合计数、顶部统计与方法分布 */
+const allRequests = ref<RequestSearchHit[]>([])
 
 const aiAssist = useAiAssistStore()
 
@@ -95,7 +106,7 @@ const displayRows = computed<Array<RequestSummary | RequestSearchHit>>(() =>
 )
 
 /** 接口数超过阈值才分页；用户可手动全部展开（P-03） */
-const currentPage = ref(1)
+const currentPage = usePageState('project.page', 1)
 const showAllRows = usePageState('project.show-all', false)
 const pagination = computed(() => {
   const base = projectPagination(displayRows.value.length, showAllRows.value)
@@ -108,12 +119,33 @@ const pagination = computed(() => {
     },
   }
 })
+const pageCount = computed(() => {
+  const info = pagination.value
+  if (!info) return 1
+  return Math.max(1, Math.ceil(displayRows.value.length / info.pageSize))
+})
+const displayPage = computed(() => Math.min(Math.max(1, currentPage.value), pageCount.value))
+const KNOWN_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
+function methodClass(method?: string): string {
+  const upper = (method || 'GET').toUpperCase()
+  return `method-${KNOWN_METHODS.includes(upper) ? upper : 'OPTIONS'}`
+}
+const pagedRows = computed<Array<RequestSummary | RequestSearchHit>>(() => {
+  const info = pagination.value
+  if (!info) return displayRows.value
+  const page = Math.min(Math.max(1, currentPage.value), pageCount.value)
+  const start = (page - 1) * info.pageSize
+  return displayRows.value.slice(start, start + info.pageSize)
+})
 watch(
   () => displayRows.value.length,
   () => {
     currentPage.value = 1
   },
 )
+watch(pageCount, (count) => {
+  if (currentPage.value > count) currentPage.value = count
+})
 
 let searchTimer: number | undefined
 watch(keyword, (value) => {
@@ -169,13 +201,127 @@ function toTreeData(nodes: CollectionNode[]): TreeNode[] {
   }))
 }
 
+function filterTreeNodes(nodes: CollectionNode[], word: string): TreeNode[] {
+  const result: TreeNode[] = []
+  for (const node of nodes) {
+    if (node.name.toLowerCase().includes(word)) {
+      result.push({
+        key: String(node.id),
+        title: node.name,
+        raw: node,
+        children: node.children.length ? toTreeData(node.children) : undefined,
+      })
+      continue
+    }
+    const children = filterTreeNodes(node.children, word)
+    if (children.length) {
+      result.push({ key: String(node.id), title: node.name, raw: node, children })
+    }
+  }
+  return result
+}
+
+function collectTreeKeys(nodes: TreeNode[]): string[] {
+  const keys: string[] = []
+  const walk = (list: TreeNode[]) => {
+    for (const node of list) {
+      if (node.children?.length) {
+        keys.push(node.key)
+        walk(node.children)
+      }
+    }
+  }
+  walk(nodes)
+  return keys
+}
+
 const treeData = computed(() => toTreeData(store.tree))
+const filteredTreeData = computed(() => {
+  const word = collectionKeyword.value.trim().toLowerCase()
+  return word ? filterTreeNodes(store.tree, word) : treeData.value
+})
+const treeExpandedKeys = computed(() =>
+  collectionKeyword.value.trim() ? collectTreeKeys(filteredTreeData.value) : expandedKeys.value,
+)
+const collectionDirectCounts = computed(() => {
+  const map = new Map<number, number>()
+  allRequests.value.forEach((item) => {
+    map.set(item.collectionId, (map.get(item.collectionId) ?? 0) + 1)
+  })
+  return map
+})
+const collectionCountMap = computed(() => {
+  const map = new Map<number, number>()
+  const visit = (node: CollectionNode): number => {
+    let total = collectionDirectCounts.value.get(node.id) ?? 0
+    node.children.forEach((child) => {
+      total += visit(child)
+    })
+    map.set(node.id, total)
+    return total
+  }
+  store.tree.forEach(visit)
+  return map
+})
+function collectionRequestCount(node: CollectionNode): number {
+  return collectionCountMap.value.get(node.id) ?? 0
+}
+const collectionCount = computed(() => {
+  const count = (nodes: CollectionNode[]): number =>
+    nodes.reduce((sum, node) => sum + 1 + count(node.children), 0)
+  return count(store.tree)
+})
+const totalRequests = computed(() => allRequests.value.length)
+const projectInitial = computed(() => (store.currentProject?.name || '项').trim().slice(0, 1).toUpperCase())
+const selectedPath = computed(() => {
+  if (!selectedCollection.value) return []
+  const walk = (nodes: CollectionNode[], path: CollectionNode[]): CollectionNode[] | null => {
+    for (const node of nodes) {
+      if (node.id === selectedCollection.value!.id) return path
+      const found = walk(node.children, [...path, node])
+      if (found) return found
+    }
+    return null
+  }
+  return walk(store.tree, []) ?? []
+})
+const methodSummary = computed(() => {
+  if (searchMode.value) return []
+  const counts = new Map<string, number>()
+  requests.value.forEach((item) => {
+    const method = (item.method || 'GET').toUpperCase()
+    counts.set(method, (counts.get(method) ?? 0) + 1)
+  })
+  const order = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
+  return [...counts.entries()]
+    .map(([method, count]) => ({ method, count }))
+    .sort((a, b) => {
+      const ai = order.indexOf(a.method)
+      const bi = order.indexOf(b.method)
+      return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || a.method.localeCompare(b.method)
+    })
+})
+const lastUpdatedText = computed(() => {
+  if (searchMode.value || !requests.value.length) return ''
+  const latest = Math.max(...requests.value.map((item) => item.updatedAt || 0))
+  return latest ? fmtTime(latest) : ''
+})
+
+async function refreshRequestStats() {
+  try {
+    const list = await api.requestOptions(projectId.value)
+    allRequests.value = Array.isArray(list) ? list : []
+  } catch {
+    // 统计只用于展示数量与方法分布，失败时不影响主流程
+  }
+}
 
 async function enterProjectPage() {
   tabs.ensureProject(projectId.value)
   try {
     await store.openProject(projectId.value)
     store.syncActiveEnvironment()
+    void refreshRequestStats()
     await restoreSelection()
     if (keyword.value.trim()) void runSearch()
   } catch (e) {
@@ -242,10 +388,6 @@ async function scrollToRequest(id: number) {
 
 function onExpand(keys: Array<string | number>) {
   expandedKeys.value = keys.map(String)
-}
-
-function rowClassName(record: RequestSummary | RequestSearchHit) {
-  return lastRequest.value && record.id === lastRequest.value.id ? 'last-opened-row' : ''
 }
 
 async function onSelect(keys: Array<string | number>) {
@@ -315,6 +457,7 @@ function deleteCollection(node: CollectionNode) {
       await store.refreshTree(projectId.value)
       requests.value = []
       selectedKeys.value = []
+      void refreshRequestStats()
       if (lastRequest.value && subtreeHas(node, lastRequest.value.collectionId)) {
         lastRequest.value = null
         forgetLastRequest(projectId.value)
@@ -344,6 +487,7 @@ async function addRequest(collection: CollectionNode) {
   try {
     const saved = await api.requestSave(payload)
     await loadRequests(collection.id)
+    void refreshRequestStats()
     openRequestTab(saved.id!, {
       collectionId: collection.id,
       name: payload.name,
@@ -406,6 +550,7 @@ function deleteRequest(row: RequestSummary | RequestSearchHit) {
       message.success('已删除请求')
       if (searchMode.value) await runSearch()
       else if (selectedKeys.value.length) await loadRequests(Number(selectedKeys.value[0]))
+      void refreshRequestStats()
     },
   })
 }
@@ -474,6 +619,7 @@ async function submitCurl() {
       message.warning(parsed.warnings.join('；'))
     }
     await loadRequests(collectionId)
+    void refreshRequestStats()
     message.success('已导入请求')
     openRequestTab(saved.id!, {
       collectionId,
@@ -607,6 +753,7 @@ async function importOpenapiFile() {
     importingApi.value = true
     const project = await api.openapiImport(path, projectId.value)
     await store.refreshTree(project.id)
+    void refreshRequestStats()
     requests.value = []
     selectedKeys.value = []
     if (store.tree.length) {
@@ -634,6 +781,7 @@ async function importApiFile() {
     await store.refreshTree(projectId.value)
     await store.refreshEnvironments(projectId.value)
     store.syncActiveEnvironment()
+    void refreshRequestStats()
     requests.value = []
     selectedKeys.value = []
     if (store.tree.length) {
@@ -669,6 +817,7 @@ async function importBruno() {
     importingApi.value = true
     const project = await api.brunoImport(String(path), projectId.value)
     await store.refreshTree(project.id)
+    void refreshRequestStats()
     requests.value = []
     selectedKeys.value = []
     if (store.tree.length) {
@@ -708,6 +857,7 @@ async function submitOpenapiUrl() {
       save: form.save,
     })
     await store.refreshTree(project.id)
+    void refreshRequestStats()
     requests.value = []
     selectedKeys.value = []
     if (store.tree.length) {
@@ -758,74 +908,61 @@ function onExportMenu({ key }: { key: string | number }) {
   else if (key === 'docs') openDocs('project', projectId.value)
 }
 
-function requestRowProps(record: RequestSummary | RequestSearchHit) {
-  if (searchMode.value) {
-    return { onClick: () => openRequest(record), style: 'cursor:pointer' }
-  }
-  return {
-    onClick: () => openRequest(record),
-    style: 'cursor:pointer',
-    draggable: 'true',
-    onDragstart: () => onRequestDragStart(record as RequestSummary),
-    onDragover: (event: DragEvent) => event.preventDefault(),
-    onDrop: (event: DragEvent) => {
-      event.preventDefault()
-      void onRequestDrop(record as RequestSummary)
-    },
-  }
+function handleRequestDragStart(record: RequestSummary | RequestSearchHit) {
+  if (searchMode.value) return
+  onRequestDragStart(record as RequestSummary)
+}
+
+function handleRequestDrop(record: RequestSummary | RequestSearchHit) {
+  if (searchMode.value) return
+  void onRequestDrop(record as RequestSummary)
 }
 
 function fmtTime(ts: number) {
   return formatDateTime(ts)
 }
-
-const columns = computed(() =>
-  searchMode.value
-    ? [
-        { title: '请求', dataIndex: 'name', key: 'name' },
-        { title: '集合', dataIndex: 'collectionName', key: 'collectionName', width: 130, ellipsis: true },
-        { title: '方法', dataIndex: 'method', key: 'method', width: 88 },
-        { title: 'URL', dataIndex: 'url', key: 'url', ellipsis: true },
-        { title: '更新', dataIndex: 'updatedAt', key: 'updatedAt', width: 158 },
-        { title: '', key: 'ops', width: 96 },
-      ]
-    : [
-        { title: '请求', dataIndex: 'name', key: 'name' },
-        { title: '方法', dataIndex: 'method', key: 'method', width: 92 },
-        { title: 'URL', dataIndex: 'url', key: 'url', ellipsis: true },
-        { title: '更新', dataIndex: 'updatedAt', key: 'updatedAt', width: 158 },
-        { title: '', key: 'ops', width: 96 },
-      ],
-)
 </script>
 
 <template>
   <div class="project-page">
-    <div class="topbar">
-      <div class="left">
+    <header class="topbar">
+      <div class="topbar-left">
         <a-button type="text" size="small" class="back-btn" @click="router.push('/')">
           <template #icon><ArrowLeftOutlined /></template>
           工作台
         </a-button>
-        <span class="slash">/</span>
-        <span class="project-dot" :style="{ background: store.currentProject?.color || 'var(--fm-primary)' }" />
+        <span class="crumb-sep">/</span>
+        <span
+          class="project-avatar"
+          :style="{ background: store.currentProject?.color || 'var(--fm-primary)' }"
+        >
+          {{ projectInitial }}
+        </span>
         <div class="project-title">
-          <span class="name">{{ store.currentProject?.name || '项目' }}</span>
+          <div class="project-name-line">
+            <span class="name">{{ store.currentProject?.name || '项目' }}</span>
+            <span class="project-stats">{{ collectionCount }} 个集合 · {{ totalRequests }} 个接口</span>
+          </div>
           <span class="desc">{{ store.currentProject?.description || '本地项目' }}</span>
         </div>
       </div>
+
       <div class="actions">
-        <a-select
-          :value="store.activeEnvironment?.id"
-          size="small"
-          style="width: 150px"
-          placeholder="环境"
-          @change="(v: number) => switchEnv(v)"
-        >
-          <a-select-option v-for="env in store.environments" :key="env.id" :value="env.id">
-            {{ env.name }}
-          </a-select-option>
-        </a-select>
+        <div class="env-picker">
+          <GlobalOutlined class="env-icon" />
+          <a-select
+            :value="store.activeEnvironment?.id"
+            size="small"
+            :bordered="false"
+            class="env-select"
+            placeholder="选择环境"
+            @change="(v: number) => switchEnv(v)"
+          >
+            <a-select-option v-for="env in store.environments" :key="env.id" :value="env.id">
+              {{ env.name }}
+            </a-select-option>
+          </a-select>
+        </div>
         <a-button size="small" @click="aiAudit">
           <template #icon><AiSparkIcon /></template>
           AI 体检
@@ -861,6 +998,7 @@ const columns = computed(() =>
             </a-menu>
           </template>
         </a-dropdown>
+        <span class="action-sep" />
         <a-button size="small" @click="mockOpen = true">
           <template #icon><ApiOutlined /></template>
           Mock
@@ -873,29 +1011,57 @@ const columns = computed(() =>
           <template #icon><GlobalOutlined /></template>
           文档站
         </a-button>
-        <a-button size="small" @click="router.push(`/environment/${projectId}`)">
-          <template #icon><SettingOutlined /></template>
-          管理环境
-        </a-button>
+        <a-tooltip title="管理环境变量、密钥与脚本">
+          <a-button
+            size="small"
+            class="icon-action"
+            aria-label="管理环境"
+            @click="router.push(`/environment/${projectId}`)"
+          >
+            <template #icon><SettingOutlined /></template>
+          </a-button>
+        </a-tooltip>
       </div>
-    </div>
+    </header>
 
     <div class="body">
       <aside class="tree-pane fm-card">
         <div class="pane-head">
-          <span class="pane-title">集合</span>
+          <div class="pane-heading">
+            <span class="pane-head-icon"><FolderOpenOutlined /></span>
+            <span class="pane-title">集合</span>
+            <span class="pane-count">{{ collectionCount }}</span>
+          </div>
           <a-tooltip title="新建根集合">
-            <a-button type="text" size="small" class="add-btn" @click="addCollection(null)">
+            <a-button
+              type="text"
+              size="small"
+              class="add-btn"
+              aria-label="新建根集合"
+              @click="addCollection(null)"
+            >
               <template #icon><PlusOutlined /></template>
             </a-button>
           </a-tooltip>
         </div>
+
+        <div class="tree-search">
+          <a-input
+            v-model:value="collectionKeyword"
+            size="small"
+            allow-clear
+            placeholder="筛选集合"
+          >
+            <template #prefix><SearchOutlined /></template>
+          </a-input>
+        </div>
+
         <div class="tree-wrap scroll-y">
           <a-tree
-            v-if="treeData.length"
-            :tree-data="treeData"
+            v-if="filteredTreeData.length"
+            :tree-data="filteredTreeData"
             :selected-keys="selectedKeys"
-            :expanded-keys="expandedKeys"
+            :expanded-keys="treeExpandedKeys"
             block-node
             @select="onSelect"
             @expand="onExpand"
@@ -903,41 +1069,147 @@ const columns = computed(() =>
             <template #title="node">
               <div
                 class="tree-node"
+                :class="{ active: selectedKeys.includes((node as TreeNode).key) }"
                 draggable="true"
                 @dragstart.stop="onCollectionDragStart((node as TreeNode).raw)"
                 @dragover.prevent.stop
                 @drop.stop="onCollectionDrop((node as TreeNode).raw)"
               >
-                <FolderOutlined class="folder" />
-                <span class="node-title">{{ (node as TreeNode).title }}</span>
+                <component
+                  :is="treeExpandedKeys.includes((node as TreeNode).key) ? FolderOpenOutlined : FolderOutlined"
+                  class="folder"
+                />
+                <span class="node-title" :title="(node as TreeNode).title">
+                  {{ (node as TreeNode).title }}
+                </span>
+                <span
+                  v-if="collectionRequestCount((node as TreeNode).raw)"
+                  class="node-count"
+                  :title="`${collectionRequestCount((node as TreeNode).raw)} 个接口`"
+                >
+                  {{ collectionRequestCount((node as TreeNode).raw) }}
+                </span>
                 <span class="node-ops" @click.stop>
-                  <a @click="openDocs('collection', (node as TreeNode).raw.id)">文档</a>
-                  <a @click="addCollection((node as TreeNode).raw)">+子集</a>
-                  <a @click="renameCollection((node as TreeNode).raw)">改名</a>
-                  <a class="danger" @click="deleteCollection((node as TreeNode).raw)">删除</a>
+                  <a-tooltip title="集合文档">
+                    <button
+                      type="button"
+                      class="op-btn"
+                      aria-label="集合文档"
+                      @click="openDocs('collection', (node as TreeNode).raw.id)"
+                    >
+                      <FileTextOutlined />
+                    </button>
+                  </a-tooltip>
+                  <a-tooltip title="新建子集合">
+                    <button
+                      type="button"
+                      class="op-btn"
+                      aria-label="新建子集合"
+                      @click="addCollection((node as TreeNode).raw)"
+                    >
+                      <PlusOutlined />
+                    </button>
+                  </a-tooltip>
+                  <a-tooltip title="重命名">
+                    <button
+                      type="button"
+                      class="op-btn"
+                      aria-label="重命名集合"
+                      @click="renameCollection((node as TreeNode).raw)"
+                    >
+                      <EditOutlined />
+                    </button>
+                  </a-tooltip>
+                  <a-tooltip title="删除集合">
+                    <button
+                      type="button"
+                      class="op-btn danger"
+                      aria-label="删除集合"
+                      @click="deleteCollection((node as TreeNode).raw)"
+                    >
+                      <DeleteOutlined />
+                    </button>
+                  </a-tooltip>
                 </span>
               </div>
             </template>
           </a-tree>
           <div v-else class="tree-empty">
-            <div class="tree-empty-desc">还没有集合</div>
-            <a-button size="small" type="primary" ghost @click="addCollection(null)">新建集合</a-button>
+            <div class="tree-empty-icon"><FolderOpenOutlined /></div>
+            <div class="tree-empty-desc">
+              {{
+                collectionKeyword.trim()
+                  ? `没有匹配「${collectionKeyword.trim()}」的集合`
+                  : '还没有集合'
+              }}
+            </div>
+            <a-button v-if="collectionKeyword.trim()" size="small" @click="collectionKeyword = ''">
+              清空筛选
+            </a-button>
+            <a-button v-else size="small" type="primary" ghost @click="addCollection(null)">
+              新建集合
+            </a-button>
           </div>
         </div>
-        <div class="tree-foot">拖拽集合或请求可调整顺序（同级）</div>
+
+        <div class="tree-foot">
+          <span>拖拽调整同级顺序</span>
+          <span class="tree-foot-count">{{ collectionCount }} 个集合</span>
+        </div>
       </aside>
 
       <section class="list-pane fm-card">
-        <div class="pane-head">
-          <div class="list-title">
-            <span class="pane-title">
-              {{ searchMode ? '项目搜索' : selectedCollection ? selectedCollection.name : '请选择集合' }}
-            </span>
-            <span v-if="searchMode" class="count">
-              {{ searching ? '搜索中' : `${searchHits.length} 个结果` }}
-            </span>
-            <span v-else-if="selectedCollection" class="count">{{ requests.length }} 个请求</span>
+        <div class="content-head">
+          <div class="head-main">
+            <div class="crumb-line">
+              <span class="crumb">项目</span>
+              <span class="crumb-sep">/</span>
+              <template v-if="searchMode">
+                <span class="crumb-current">项目搜索</span>
+              </template>
+              <template v-else-if="selectedCollection">
+                <template v-for="item in selectedPath" :key="item.id">
+                  <span class="crumb">{{ item.name }}</span>
+                  <span class="crumb-sep">/</span>
+                </template>
+                <span class="crumb-current">{{ selectedCollection.name }}</span>
+              </template>
+              <span v-else class="crumb-current">尚未选择集合</span>
+            </div>
+
+            <div class="title-row">
+              <h1 class="collection-title">
+                {{ searchMode ? '项目搜索' : selectedCollection ? selectedCollection.name : '选择集合' }}
+              </h1>
+              <span v-if="searchMode" class="count-pill">
+                {{ searching ? '搜索中…' : `${searchHits.length} 个结果` }}
+              </span>
+              <span v-else-if="selectedCollection" class="count-pill">
+                {{ requests.length }} 个接口
+              </span>
+            </div>
+
+            <div class="head-sub">
+              <template v-if="searchMode">
+                <span>搜索范围：当前项目全部集合</span>
+                <button type="button" class="link-btn" @click="clearSearch">清空搜索</button>
+              </template>
+              <template v-else-if="selectedCollection">
+                <span
+                  v-for="item in methodSummary"
+                  :key="item.method"
+                  class="method-tag method-mini"
+                  :class="methodClass(item.method)"
+                >
+                  {{ item.method }} · {{ item.count }}
+                </span>
+                <span v-if="lastUpdatedText" class="head-updated">最近更新 {{ lastUpdatedText }}</span>
+                <span v-if="!requests.length" class="head-updated">暂无接口</span>
+              </template>
+              <span v-else>从左侧选择一个集合，查看其中的接口</span>
+            </div>
           </div>
+
           <div class="list-actions">
             <a-button
               v-if="displayRows.length > PROJECT_PAGE_THRESHOLD"
@@ -970,88 +1242,127 @@ const columns = computed(() =>
             </a-button>
           </div>
         </div>
-        <a-spin :spinning="loadingRequests || searching">
-          <div ref="tableWrap" class="table-wrap scroll-y">
-          <a-table
-            v-if="displayRows.length"
-            :data-source="displayRows"
-            :columns="columns"
-            :pagination="pagination"
-            row-key="id"
-            size="middle"
-            :custom-row="requestRowProps"
-            :row-class-name="rowClassName"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'name'">
-                <span class="req-name">
-                  <FileTextOutlined class="req-icon" />
-                  <span class="req-label" :title="(record as RequestSummary).name">
-                    {{ (record as RequestSummary).name }}
+
+        <a-spin :spinning="loadingRequests || searching" class="list-spin">
+          <div ref="tableWrap" class="list-scroll scroll-y">
+            <div v-if="pagedRows.length" class="req-table" :class="{ 'with-collection': searchMode }">
+              <div class="req-head">
+                <span class="head-method">方法</span>
+                <span class="head-name">接口名称</span>
+                <span v-if="searchMode" class="head-collection">所在集合</span>
+                <span class="head-url">请求地址</span>
+                <span class="head-updated">更新时间</span>
+                <span class="head-ops">操作</span>
+              </div>
+              <div
+                v-for="record in pagedRows"
+                :key="record.id"
+                class="req-row"
+                :class="{ selected: lastRequest && lastRequest.id === record.id }"
+                :data-row-key="record.id"
+                :draggable="!searchMode"
+                @click="openRequest(record)"
+                @dragstart="handleRequestDragStart(record)"
+                @dragover.prevent
+                @drop.prevent="handleRequestDrop(record)"
+              >
+                <span class="cell-method">
+                  <span class="method-tag" :class="methodClass(record.method)">
+                    {{ (record.method || 'GET').toUpperCase() }}
                   </span>
+                </span>
+                <span class="cell-name">
+                  <span class="req-label" :title="record.name">{{ record.name }}</span>
                   <span
-                    v-if="lastRequest && lastRequest.id === (record as RequestSummary).id"
+                    v-if="lastRequest && lastRequest.id === record.id"
                     class="last-badge"
                     title="上次打开的接口"
                   >
                     上次
                   </span>
                 </span>
-              </template>
-              <template v-else-if="column.key === 'collectionName'">
-                <span class="collection-name">{{ (record as RequestSearchHit).collectionName }}</span>
-              </template>
-              <template v-else-if="column.key === 'method'">
-                <span class="method-tag" :class="`method-${(record as RequestSummary).method}`">
-                  {{ (record as RequestSummary).method }}
+                <span v-if="searchMode" class="cell-collection">
+                  <span class="collection-pill" :title="(record as RequestSearchHit).collectionName">
+                    {{ (record as RequestSearchHit).collectionName }}
+                  </span>
                 </span>
-              </template>
-              <template v-else-if="column.key === 'url'">
-                <span class="mono url" :title="(record as RequestSummary).url">
-                  {{ (record as RequestSummary).url }}
+                <span class="cell-url mono" :title="record.url">{{ record.url || '—' }}</span>
+                <span class="cell-updated">{{ fmtTime(record.updatedAt) }}</span>
+                <span class="cell-ops" @click.stop>
+                  <a-tooltip title="复制为 cURL">
+                    <button
+                      type="button"
+                      class="row-icon-btn"
+                      aria-label="复制为 cURL"
+                      @click="copyRowCurl(record)"
+                    >
+                      <CopyOutlined />
+                    </button>
+                  </a-tooltip>
+                  <a-tooltip title="删除接口">
+                    <button
+                      type="button"
+                      class="row-icon-btn danger"
+                      aria-label="删除接口"
+                      @click="deleteRequest(record)"
+                    >
+                      <DeleteOutlined />
+                    </button>
+                  </a-tooltip>
+                  <ArrowRightOutlined class="row-open" />
                 </span>
-              </template>
-              <template v-else-if="column.key === 'updatedAt'">
-                <span class="muted">{{ fmtTime((record as RequestSummary).updatedAt) }}</span>
-              </template>
-              <template v-else-if="column.key === 'ops'">
-                <span class="row-ops">
-                  <a class="row-copy" @click.stop="copyRowCurl(record as RequestSummary)">cURL</a>
-                  <a class="row-delete" @click.stop="deleteRequest(record as RequestSummary)">删除</a>
-                </span>
-              </template>
-            </template>
-          </a-table>
-          <div v-else class="list-empty">
-            <div class="list-empty-icon">{{ searchMode ? '⌕' : '⌘' }}</div>
-            <div class="list-empty-title">
-              <template v-if="searchMode">
-                {{ searching ? '正在搜索…' : `没有匹配「${keyword.trim()}」的接口` }}
-              </template>
-              <template v-else>
-                {{ selectedCollection ? '该集合下还没有请求' : '从左侧选择一个集合' }}
-              </template>
+              </div>
             </div>
-            <div class="list-empty-desc">
-              <template v-if="searchMode">
-                搜索范围是当前项目的全部集合，可尝试接口名称、路径或关键字
-              </template>
-              <template v-else>
-                {{
-                  selectedCollection
-                    ? '点击右上角「新建请求」，填写 URL 后即可发送或压测'
-                    : '集合用于对请求分组，一个项目可以有多个集合'
-                }}
-              </template>
+
+            <div v-else class="list-empty">
+              <div class="list-empty-icon">
+                <SearchOutlined v-if="searchMode" />
+                <FileTextOutlined v-else />
+              </div>
+              <div class="list-empty-title">
+                <template v-if="searchMode">
+                  {{ searching ? '正在搜索…' : `没有匹配「${keyword.trim()}」的接口` }}
+                </template>
+                <template v-else>
+                  {{ selectedCollection ? '该集合下还没有请求' : '从左侧选择一个集合' }}
+                </template>
+              </div>
+              <div class="list-empty-desc">
+                <template v-if="searchMode">
+                  搜索范围是当前项目的全部集合，可尝试接口名称、路径或关键字
+                </template>
+                <template v-else>
+                  {{
+                    selectedCollection
+                      ? '点击右上角「新建请求」，填写 URL 后即可发送或压测'
+                      : '集合用于对请求分组，一个项目可以有多个集合'
+                  }}
+                </template>
+              </div>
+              <div class="list-empty-actions">
+                <a-button v-if="searchMode" @click="clearSearch">清空搜索</a-button>
+                <a-button
+                  v-else-if="selectedCollection"
+                  type="primary"
+                  @click="addRequest(selectedCollection)"
+                >
+                  <template #icon><PlusOutlined /></template>
+                  新建请求
+                </a-button>
+              </div>
             </div>
-            <a-button
-              v-if="!searchMode && selectedCollection"
-              type="primary"
-              @click="addRequest(selectedCollection)"
-            >
-              新建请求
-            </a-button>
           </div>
+
+          <div v-if="pagination && displayRows.length" class="list-foot">
+            <span>第 {{ displayPage }} / {{ pageCount }} 页 · 共 {{ displayRows.length }} 个接口</span>
+            <a-pagination
+              :current="displayPage"
+              :page-size="pagination.pageSize"
+              :total="displayRows.length"
+              :show-size-changer="false"
+              size="small"
+              @change="(p: number) => (currentPage = p)"
+            />
           </div>
         </a-spin>
       </section>
@@ -1168,38 +1479,51 @@ const columns = computed(() =>
   flex-direction: column;
 }
 
+/* ---------- 顶部项目栏 ---------- */
 .topbar {
-  height: 62px;
-  padding: 0 24px;
+  height: 58px;
+  padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 14px;
+  flex: none;
   border-bottom: 1px solid var(--fm-border);
-  background: color-mix(in srgb, var(--fm-surface) 86%, transparent);
+  background: color-mix(in srgb, var(--fm-surface) 92%, transparent);
   backdrop-filter: blur(8px);
 }
 
-.left {
+.topbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   min-width: 0;
 }
 
 .back-btn {
   color: var(--fm-text-2);
+  padding: 0 6px;
 }
 
-.slash {
+.crumb-sep {
   color: var(--fm-border-strong);
+  font-size: 12px;
+  flex: none;
 }
 
-.project-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  box-shadow: 0 0 0 3px var(--fm-primary-soft);
+.project-avatar {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--fm-radius);
+  color: var(--fm-on-accent);
+  font-family: var(--fm-font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .project-title {
@@ -1209,27 +1533,92 @@ const columns = computed(() =>
   min-width: 0;
 }
 
+.project-name-line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
 .name {
   font-size: 14px;
   font-weight: 600;
+  color: var(--fm-text);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-stats {
+  flex: none;
+  padding-left: 9px;
+  border-left: 1px solid var(--fm-border);
+  font-family: var(--fm-font-mono);
+  font-size: 10px;
+  color: var(--fm-muted);
   white-space: nowrap;
 }
 
 .desc {
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--fm-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 420px;
+  max-width: 440px;
 }
 
 .actions {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
+  flex: none;
+}
+
+.env-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius);
+  background: var(--fm-surface-alt);
+}
+
+.env-icon {
+  flex: none;
+  font-size: 12px;
+  color: var(--fm-primary);
+}
+
+.env-select {
+  width: 132px;
+  font-size: 12px;
+}
+
+.env-select :deep(.ant-select-selector) {
+  height: 26px !important;
+  padding: 0 4px !important;
+  background: transparent !important;
+}
+
+.env-select :deep(.ant-select-selection-item) {
+  line-height: 24px !important;
+  font-size: 12px;
+}
+
+.action-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--fm-border);
+  flex: none;
+}
+
+.icon-action {
+  width: 28px;
+  padding: 0;
 }
 
 .caret {
@@ -1248,97 +1637,140 @@ const columns = computed(() =>
   color: var(--fm-text-2);
 }
 
+/* ---------- 主体两栏 ---------- */
 .body {
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 14px;
-  padding: 16px;
+  gap: 12px;
+  padding: 12px;
   overflow-x: auto;
 }
 
+/* ---------- 左侧集合树 ---------- */
 .tree-pane {
-  width: 272px;
+  width: 264px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
-}
-
-.list-pane {
-  flex: 1 1 480px;
-  /* 保证窄窗口下接口列表仍可用，宁可横向滚动也不压成一条缝 */
-  min-width: 400px;
-  display: flex;
-  flex-direction: column;
   overflow: hidden;
-}
-
-.list-pane :deep(.ant-spin-nested-loading) {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.list-pane :deep(.ant-spin-container) {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.table-wrap {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-
-/* 固定表格布局：名称/URL 过长时在当前列内省略，不再挤开方法列 */
-.table-wrap :deep(.ant-table table) {
-  table-layout: fixed;
-}
-
-.table-wrap :deep(.ant-table-cell) {
-  overflow: hidden;
-}
-
-.table-wrap :deep(.ant-table-tbody > tr > td) {
-  padding-top: 10px !important;
-  padding-bottom: 10px !important;
 }
 
 .pane-head {
-  height: 48px;
-  padding: 0 14px;
+  height: 46px;
+  padding: 0 10px 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex: none;
   border-bottom: 1px solid var(--fm-border);
+}
+
+.pane-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pane-head-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-size: 12px;
 }
 
 .pane-title {
   font-size: 13px;
   font-weight: 600;
+  color: var(--fm-text);
+}
+
+.pane-count {
+  padding: 1px 6px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface-alt);
+  font-family: var(--fm-font-mono);
+  font-size: 10px;
+  color: var(--fm-muted);
 }
 
 .add-btn {
   color: var(--fm-muted);
 }
 
+.tree-search {
+  flex: none;
+  padding: 9px 10px 7px;
+}
+
+.tree-search :deep(.ant-input-prefix) {
+  margin-right: 4px;
+  color: var(--fm-muted);
+}
+
 .tree-wrap {
   flex: 1;
-  padding: 10px 8px;
+  min-height: 0;
+  padding: 2px 6px 8px;
+  overflow-y: auto;
+}
+
+.tree-wrap :deep(.ant-tree) {
+  background: transparent;
+  color: var(--fm-text-2);
+  font-size: 12.5px;
+}
+
+.tree-wrap :deep(.ant-tree-treenode) {
+  width: 100%;
+  padding: 1px 0;
+}
+
+.tree-wrap :deep(.ant-tree-node-content-wrapper) {
+  min-height: 30px;
+  line-height: 30px;
+  padding: 0 !important;
+  border-radius: var(--fm-radius-sm);
+  transition: background var(--fm-dur-fast) var(--fm-ease);
+}
+
+.tree-wrap :deep(.ant-tree-node-content-wrapper:hover) {
+  background: var(--fm-surface-alt);
+}
+
+.tree-wrap :deep(.ant-tree-node-content-wrapper.ant-tree-node-selected) {
+  background: var(--fm-primary-soft) !important;
+}
+
+.tree-wrap :deep(.ant-tree-switcher) {
+  width: 18px;
+  line-height: 30px;
+  color: var(--fm-muted);
 }
 
 .tree-node {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  min-height: 28px;
-  line-height: 28px;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 7px 0 2px;
+  box-sizing: border-box;
+  font-size: 12.5px;
+}
+
+.tree-node.active {
+  color: var(--fm-primary);
+  font-weight: 600;
 }
 
 .folder {
@@ -1347,70 +1779,247 @@ const columns = computed(() =>
   flex-shrink: 0;
 }
 
+.tree-node.active .folder {
+  color: var(--fm-primary);
+}
+
 .node-title {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.node-count {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface-alt);
+  font-family: var(--fm-font-mono);
+  font-size: 9.5px;
+  line-height: 16px;
+  color: var(--fm-muted);
+}
+
+.tree-node.active .node-count {
+  background: color-mix(in srgb, var(--fm-primary) 14%, var(--fm-surface));
+  color: var(--fm-primary);
 }
 
 .node-ops {
   display: none;
-  gap: 8px;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+}
+
+.tree-node:hover .node-ops,
+.tree-node:focus-within .node-ops {
+  display: inline-flex;
+}
+
+.tree-node:hover .node-count,
+.tree-node:focus-within .node-count {
+  display: none;
+}
+
+.op-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--fm-radius-sm);
+  background: transparent;
+  color: var(--fm-muted);
   font-size: 11px;
-  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--fm-dur-fast) var(--fm-ease),
+    color var(--fm-dur-fast) var(--fm-ease);
 }
 
-.tree-node:hover .node-ops {
-  display: flex;
+.op-btn:hover {
+  color: var(--fm-primary);
+  background: var(--fm-surface);
 }
 
-.node-ops .danger {
+.op-btn.danger:hover {
   color: var(--fm-danger);
+  background: var(--fm-danger-soft);
 }
 
 .tree-empty {
-  padding: 30px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 34px 12px;
   text-align: center;
 }
 
+.tree-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-size: 16px;
+}
+
 .tree-empty-desc {
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.6;
   color: var(--fm-muted);
-  margin-bottom: 10px;
+  overflow-wrap: anywhere;
 }
 
 .tree-foot {
-  padding: 10px 14px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
   border-top: 1px solid var(--fm-border);
+  background: var(--fm-surface-alt);
   font-size: 10px;
   color: var(--fm-muted);
 }
 
-.list-title {
+.tree-foot-count {
+  font-family: var(--fm-font-mono);
+  white-space: nowrap;
+}
+
+/* ---------- 右侧接口列表 ---------- */
+.list-pane {
+  flex: 1 1 480px;
+  min-width: 400px;
   display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
+  flex-direction: column;
   overflow: hidden;
 }
 
-.list-title .pane-title {
+.content-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--fm-border);
+  background: linear-gradient(180deg, var(--fm-surface), color-mix(in srgb, var(--fm-surface-alt) 45%, var(--fm-surface)));
+}
+
+.head-main {
   min-width: 0;
+  flex: 1;
+}
+
+.crumb-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--fm-muted);
+}
+
+.crumb-line .crumb-sep {
+  font-size: 10px;
+}
+
+.crumb-current {
+  color: var(--fm-text-2);
+  font-weight: 500;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 3px;
+}
+
+.collection-title {
+  margin: 0;
+  font-family: var(--fm-font-serif);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  color: var(--fm-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.count-pill {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface-alt);
+  font-size: 10px;
+  color: var(--fm-muted);
+  white-space: nowrap;
+}
+
+.head-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  margin-top: 7px;
+  font-size: 10.5px;
+  color: var(--fm-muted);
+  min-height: 20px;
+}
+
+.method-tag.method-mini {
+  min-width: 0;
+  height: 18px;
+  padding: 0 7px;
+  font-size: 9.5px;
+}
+
+.head-updated {
+  white-space: nowrap;
+}
+
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 10.5px;
+  color: var(--fm-primary);
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
 }
 
 .list-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex: none;
+  max-width: 54%;
 }
 
 .search-input {
-  width: 200px;
+  width: 190px;
 }
 
 .search-input :deep(.ant-input-prefix) {
@@ -1422,129 +2031,270 @@ const columns = computed(() =>
   font-size: 12px;
 }
 
-.collection-name {
-  font-size: 11px;
-  color: var(--fm-text-2);
-  background: var(--fm-surface-alt);
-  border: 1px solid var(--fm-border);
-  padding: 1px 7px;
-  border-radius: var(--fm-radius-sm);
+.list-spin {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
-.count {
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-size: 10px;
-  color: var(--fm-muted);
+.list-spin :deep(.ant-spin-nested-loading) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.list-spin :deep(.ant-spin-container) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.req-table {
+  min-width: 620px;
+}
+
+.req-table.with-collection {
+  min-width: 760px;
+}
+
+.req-head,
+.req-row {
+  display: grid;
+  grid-template-columns: 80px minmax(150px, 1.15fr) minmax(180px, 1.7fr) 148px 78px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+}
+
+.req-table.with-collection .req-head,
+.req-table.with-collection .req-row {
+  grid-template-columns: 80px minmax(140px, 1.1fr) 112px minmax(160px, 1.5fr) 140px 78px;
+}
+
+.req-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 34px;
   background: var(--fm-surface-alt);
-  border: 1px solid var(--fm-border);
-  padding: 1px 7px;
-  border-radius: 999px;
+  border-bottom: 1px solid var(--fm-border);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--fm-muted);
+  letter-spacing: 0.02em;
+}
+
+.req-head > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.head-ops {
+  text-align: right;
+}
+
+.req-row {
+  min-height: 42px;
+  border-bottom: 1px solid var(--fm-border);
+  cursor: pointer;
+  transition: background var(--fm-dur-fast) var(--fm-ease);
+}
+
+.req-row:last-child {
+  border-bottom: 0;
+}
+
+.req-row:hover {
+  background: color-mix(in srgb, var(--fm-surface-alt) 70%, transparent);
+}
+
+.req-row.selected {
+  background: var(--fm-primary-soft);
+  box-shadow: inset 2px 0 0 var(--fm-primary);
+}
+
+.req-row.selected:hover {
+  background: var(--fm-primary-soft);
+}
+
+.cell-method {
+  display: flex;
+  align-items: center;
+}
+
+.cell-method .method-tag {
+  min-width: 58px;
+}
+
+.cell-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.req-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fm-text);
+}
+
+.req-row:hover .req-label {
+  color: var(--fm-primary);
 }
 
 .last-badge {
   flex-shrink: 0;
-  font-size: 10px;
-  font-weight: 400;
-  line-height: 1;
-  padding: 2px 6px;
-  border-radius: 999px;
-  color: var(--fm-primary);
-  background: var(--fm-primary-soft);
+  padding: 1px 6px;
   border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-surface);
+  color: var(--fm-primary);
+  font-size: 9.5px;
+  line-height: 15px;
 }
 
-.table-wrap :deep(tr.last-opened-row > td) {
-  background: var(--fm-primary-soft);
+.cell-collection {
+  min-width: 0;
 }
 
-.table-wrap :deep(tr.last-opened-row > td:first-child) {
-  box-shadow: inset 2px 0 0 var(--fm-primary);
+.collection-pill {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid var(--fm-border);
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-surface-alt);
+  font-size: 10.5px;
+  color: var(--fm-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.table-wrap :deep(tr.last-opened-row:hover > td) {
-  background: var(--fm-primary-soft);
+.cell-url {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--fm-muted);
 }
 
-.req-name {
+.cell-updated {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--fm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cell-ops {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-weight: 500;
-  min-width: 0;
-  overflow: hidden;
+  justify-content: flex-end;
+  gap: 2px;
 }
 
-.req-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.req-icon {
-  color: var(--fm-muted);
-  font-size: 12px;
-  flex-shrink: 0;
-}
-
-.url {
-  display: block;
-  color: var(--fm-muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.muted {
-  color: var(--fm-muted);
-  font-size: 11px;
-}
-
-.row-ops {
+.row-icon-btn {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--fm-radius-sm);
+  background: transparent;
+  color: var(--fm-muted);
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--fm-dur-fast) var(--fm-ease),
+    color var(--fm-dur-fast) var(--fm-ease),
+    background var(--fm-dur-fast) var(--fm-ease);
 }
 
-.row-copy {
-  font-size: 11px;
+.req-row:hover .row-icon-btn,
+.req-row.selected .row-icon-btn,
+.row-icon-btn:focus-visible {
+  opacity: 1;
+}
+
+.row-icon-btn:hover {
   color: var(--fm-primary);
-  opacity: 0.8;
+  background: var(--fm-surface);
 }
 
-.row-copy:hover {
-  opacity: 1;
-}
-
-.row-delete {
-  font-size: 11px;
+.row-icon-btn.danger:hover {
   color: var(--fm-danger);
-  opacity: 0.75;
+  background: var(--fm-danger-soft);
 }
 
-.row-delete:hover {
+.row-open {
+  font-size: 10px;
+  color: var(--fm-muted);
+  opacity: 0;
+  transform: translateX(-3px);
+  transition: opacity var(--fm-dur-fast) var(--fm-ease),
+    transform var(--fm-dur-fast) var(--fm-ease);
+}
+
+.req-row:hover .row-open {
   opacity: 1;
+  transform: translateX(0);
+}
+
+.list-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-top: 1px solid var(--fm-border);
+  background: var(--fm-surface-alt);
+  font-size: 10.5px;
+  color: var(--fm-muted);
 }
 
 .list-empty {
-  padding: 70px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 68px 24px;
   text-align: center;
 }
 
 .list-empty-icon {
-  width: 48px;
-  height: 48px;
-  margin: 0 auto 14px;
-  border-radius: var(--fm-radius);
-  background: var(--fm-surface-alt);
-  color: var(--fm-muted);
-  font-size: 22px;
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 13px;
+  border-radius: var(--fm-radius-pill);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-size: 19px;
 }
 
 .list-empty-title {
@@ -1554,36 +2304,61 @@ const columns = computed(() =>
 }
 
 .list-empty-desc {
-  margin: 6px auto 16px;
-  max-width: 360px;
-  font-size: 11px;
+  margin: 6px auto 15px;
+  max-width: 380px;
+  font-size: 11.5px;
   line-height: 1.7;
   color: var(--fm-muted);
 }
 
-@media (max-width: 1080px) {
+.list-empty-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+@media (max-width: 1180px) {
+  .project-stats {
+    display: none;
+  }
+
+  .desc {
+    max-width: 260px;
+  }
+
   .tree-pane {
     width: 224px;
   }
 
   .search-input {
-    width: 168px;
+    width: 160px;
   }
+}
 
+@media (max-width: 1080px) {
   .topbar {
-    padding: 0 16px;
+    padding: 0 14px;
   }
 
   .actions :deep(.ant-btn) {
-    padding: 0 9px;
+    padding: 0 8px;
+  }
+
+  .env-select {
+    width: 112px;
+  }
+
+  .list-actions {
+    max-width: none;
   }
 }
 
 @media (max-width: 900px) {
   .topbar {
     height: auto;
-    min-height: 62px;
-    padding: 10px 14px;
+    min-height: 58px;
+    padding: 9px 14px;
     flex-wrap: wrap;
     gap: 8px;
   }
@@ -1594,13 +2369,13 @@ const columns = computed(() =>
 
   .body {
     flex-direction: column;
-    padding: 12px;
+    padding: 10px;
     overflow-x: hidden;
   }
 
   .tree-pane {
     width: 100%;
-    max-height: 210px;
+    max-height: 220px;
   }
 
   .tree-foot {
@@ -1613,8 +2388,18 @@ const columns = computed(() =>
     min-height: 320px;
   }
 
+  .content-head {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .list-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
   .search-input {
-    width: 140px;
+    width: 160px;
   }
 }
 </style>

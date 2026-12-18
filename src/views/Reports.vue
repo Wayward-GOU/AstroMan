@@ -4,6 +4,8 @@ import { ThunderboltOutlined } from '@ant-design/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StressReportList from '@/components/StressReportList.vue'
 
+defineOptions({ name: 'Reports' })
+
 const router = useRouter()
 
 function switchTab(key: string | number) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { CopyOutlined, InboxOutlined } from '@ant-design/icons-vue'
 import CodeArea from '@/components/CodeArea.vue'
@@ -19,7 +19,12 @@ const base64Input = ref('')
 const decodeError = ref('')
 const dragging = ref(false)
 
-const pureBase64 = computed(() => dataUrl.value.replace(/^data:[^;]+;base64,/, ''))
+const pureBase64 = computed(() => dataUrl.value.replace(/^data:[^,]+(?:;base64)?,/, ''))
+
+// 粘贴内容变化或切换模式时清掉上一张图片的解析错误
+watch([base64Input, mode], () => {
+  decodeError.value = ''
+})
 
 const sizeText = computed(() => {
   if (!fileSize.value) return ''

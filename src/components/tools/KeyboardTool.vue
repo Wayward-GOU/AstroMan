@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { KEY_CODES, type KeyCodeItem } from '@/tools/calc'
 import { formatDateTime } from '@/utils/datetime'
 
@@ -16,11 +16,13 @@ const current = ref<KeyEventInfo | null>(null)
 const history = ref<KeyEventInfo[]>([])
 const filter = ref('')
 
-const table = KEY_CODES.filter((item) =>
-  filter.value
-    ? `${item.key} ${item.code} ${item.keyCode}`.toLowerCase().includes(filter.value.toLowerCase())
-    : true,
-)
+const table = computed(() => {
+  const text = filter.value.trim().toLowerCase()
+  if (!text) return KEY_CODES
+  return KEY_CODES.filter((item) =>
+    `${item.key} ${item.code} ${item.keyCode}`.toLowerCase().includes(text),
+  )
+})
 
 function describeLocation(location: number): string {
   return ['标准按键', '左侧', '右侧', '数字键盘'][location] ?? '未知'

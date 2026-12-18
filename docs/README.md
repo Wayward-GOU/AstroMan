@@ -19,7 +19,7 @@
 | [脚本 API 与加密示例](guides/script-api.md) | 前后置脚本对象、内置变量、加密示例 |
 | [压测与报告](guides/load-testing.md) | 压测配置、指标、SLA、数据池轮换语义、变量来源、报告导出与对比 |
 | [自动化测试](guides/automated-testing.md) | 测试场景、Python 钩子、压测门禁、套件包与 CLI / CI |
-| [离线工具箱](guides/toolbox.md) | 9 大类 92 个工具清单 |
+| [离线工具箱](guides/toolbox.md) | 9 大类 98 个工具清单 |
 | [航仔 AI Agent](guides/ai-agent.md) | 模型接入、工具、安全、预算与会话 |
 | [路线图](guides/roadmap.md) | 已交付能力与规划中方向 |
 
@@ -70,7 +70,7 @@
 
 ## 版本发布说明
 
-各版本发布说明位于 [release/](release/)，当前最新为 [v2.0.2](release/release-v2.0.2.md)。
+各版本发布说明位于 [release/](release/)，当前最新为 [v2.0.3](release/release-v2.0.3.md)。
 
 ## 资源
 

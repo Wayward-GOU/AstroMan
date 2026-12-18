@@ -3,7 +3,11 @@
 /* ---------------- 进制转换 ---------------- */
 
 export function baseConvert(value: string, from: number): Record<number, string> {
-  const text = value.trim().replace(/^0[xXbBoO]/, '')
+  let text = value.trim()
+  // 只裁剪与输入进制匹配的前缀，避免 36 进制里合法的 0x 被误删
+  if (from === 16 && /^0[xX]/.test(text)) text = text.slice(2)
+  else if (from === 2 && /^0[bB]/.test(text)) text = text.slice(2)
+  else if (from === 8 && /^0[oO]/.test(text)) text = text.slice(2)
   if (!text) throw new Error('请输入数值')
   if (from === 10 && !/^-?\d+$/.test(text)) throw new Error('十进制只允许数字')
   if (from === 16 && !/^-?[0-9a-fA-F]+$/.test(text)) throw new Error('十六进制只允许 0-9 / a-f')
@@ -22,7 +26,7 @@ export function baseConvert(value: string, from: number): Record<number, string>
   const signed = negative ? -result : result
   const output: Record<number, string> = {}
   ;[2, 8, 10, 16, 32, 36].forEach((target) => {
-    output[target] = (signed < 0n ? '-' : '') + (-signed < 0n ? signed : signed).toString(target).toUpperCase()
+    output[target] = signed.toString(target).toUpperCase()
   })
   return output
 }
@@ -187,22 +191,65 @@ function parseColorInput(text: string): [number, number, number, number] {
     const alpha = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1
     return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff, alpha]
   }
-  const match = /^(rgb|rgba|hsl|hsla)\s*\(([^)]+)\)$/.exec(raw)
+  const match = /^(rgb|rgba|hsl|hsla|hsv|hsva|cmyk)\s*\(([^)]+)\)$/.exec(raw)
   if (!match) {
     const nums = raw.split(/[\s,]+/).filter(Boolean).map(Number)
     if (nums.length >= 3 && nums.every((num) => !Number.isNaN(num))) {
       return [nums[0], nums[1], nums[2], nums[3] ?? 1]
     }
-    throw new Error('请使用 #RRGGBB、rgb()、rgba()、hsl() 或空格分隔的三个数字')
+    throw new Error('请使用 #RRGGBB、rgb()、rgba()、hsl()、hsv()、cmyk() 或空格分隔的数字')
   }
-  const type = match[1].startsWith('hsl') ? 'hsl' : 'rgb'
+  const kind = match[1]
   const parts = match[2].split(/[\s,/]+/).filter(Boolean)
-  const numbers = parts.map((part) => (part.endsWith('%') ? Number(part.slice(0, -1)) : Number(part)))
-  if (type === 'rgb') {
-    return [numbers[0], numbers[1], numbers[2], numbers[3] ?? 1]
+  const parsed = parts.map((part) => {
+    const percent = part.endsWith('%')
+    return { value: Number(percent ? part.slice(0, -1) : part), percent }
+  })
+  const numbers = parsed.map((item) => item.value)
+  const alphaOf = (index: number) => {
+    if (parsed[index] === undefined) return 1
+    return parsed[index].percent ? parsed[index].value / 100 : parsed[index].value
   }
-  const [r, g, b] = hslToRgb(numbers[0], numbers[1], numbers[2])
-  return [r, g, b, numbers[3] ?? 1]
+  if (kind === 'rgb' || kind === 'rgba') {
+    const channel = (index: number) =>
+      parsed[index]?.percent ? (numbers[index] / 100) * 255 : numbers[index]
+    return [channel(0), channel(1), channel(2), alphaOf(3)]
+  }
+  if (kind === 'hsl' || kind === 'hsla') {
+    const [r, g, b] = hslToRgb(numbers[0], numbers[1], numbers[2])
+    return [r, g, b, alphaOf(3)]
+  }
+  if (kind === 'hsv' || kind === 'hsva') {
+    const [r, g, b] = hsvToRgb(numbers[0], numbers[1], numbers[2])
+    return [r, g, b, alphaOf(3)]
+  }
+  const c = Math.min(1, Math.max(0, numbers[0] / 100))
+  const m = Math.min(1, Math.max(0, numbers[1] / 100))
+  const y = Math.min(1, Math.max(0, numbers[2] / 100))
+  const k = Math.min(1, Math.max(0, (numbers[3] ?? 0) / 100))
+  return [
+    Math.round(255 * (1 - c) * (1 - k)),
+    Math.round(255 * (1 - m) * (1 - k)),
+    Math.round(255 * (1 - y) * (1 - k)),
+    1,
+  ]
+}
+
+function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
+  const hue = ((h % 360) + 360) % 360
+  const sat = Math.min(1, Math.max(0, s / 100))
+  const val = Math.min(1, Math.max(0, v / 100))
+  const c = val * sat
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1))
+  const m = val - c
+  let rgb: [number, number, number]
+  if (hue < 60) rgb = [c, x, 0]
+  else if (hue < 120) rgb = [x, c, 0]
+  else if (hue < 180) rgb = [0, c, x]
+  else if (hue < 240) rgb = [0, x, c]
+  else if (hue < 300) rgb = [x, 0, c]
+  else rgb = [c, 0, x]
+  return rgb.map((value) => Math.round((value + m) * 255)) as [number, number, number]
 }
 
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
@@ -270,7 +317,7 @@ export function colorInfo(text: string): ColorInfo {
     rgb: `rgb(${r}, ${g}, ${b})`,
     rgba: `rgba(${r}, ${g}, ${b}, ${Number(a.toFixed(3))})`,
     hsl: `hsl(${h}, ${s}%, ${l}%)`,
-    hsv: `hsv(${Math.round(((delta / (max || 1)) * 60 + (max === min ? 0 : 0)) || 0)}, ${Math.round(sv * 100)}%, ${Math.round(v * 100)}%)`,
+    hsv: `hsv(${h}, ${Math.round(sv * 100)}%, ${Math.round(v * 100)}%)`,
     cmyk: `cmyk(${Math.round(cmykC * 100)}%, ${Math.round(cmykM * 100)}%, ${Math.round(cmykY * 100)}%, ${Math.round(cmykK * 100)}%)`,
     luminance: Number(luminance.toFixed(4)),
     contrastWithWhite: Number(((1.05) / (luminance + 0.05)).toFixed(2)),
@@ -362,6 +409,15 @@ export function uuidV4(): string {
 
 /* ---------------- 时间戳 ---------------- */
 
+/** 兼容 ISO 8601（带 T/Z/时区偏移）与 YYYY-MM-DD HH:mm:ss 两种常见写法 */
+function parseFlexibleDate(raw: string): Date {
+  const text = raw.trim()
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text) || /^\d{4}-\d{2}-\d{2}\s.*(?:Z|[+-]\d{2}:?\d{2})$/.test(text)) {
+    return new Date(text)
+  }
+  return new Date(text.replace(/-/g, '/'))
+}
+
 export function timestampInfo(input: string): string {
   const raw = input.trim()
   let date: Date
@@ -374,7 +430,7 @@ export function timestampInfo(input: string): string {
   } else if (/^\d{16,19}$/.test(raw)) {
     date = new Date(Number(BigInt(raw) / 1000000n))
   } else {
-    const parsed = new Date(raw.replace(/-/g, '/'))
+    const parsed = parseFlexibleDate(raw)
     if (Number.isNaN(parsed.getTime())) throw new Error('无法识别的时间格式')
     date = parsed
   }
@@ -464,7 +520,7 @@ function parseDateToken(token: string): Date {
     ? new Date(Number(raw) * 1000)
     : /^\d{13}$/.test(raw)
       ? new Date(Number(raw))
-      : new Date(raw.replace(/-/g, '/'))
+      : parseFlexibleDate(raw)
   if (Number.isNaN(date.getTime())) throw new Error(`无法识别日期：${token}`)
   return date
 }
@@ -478,10 +534,20 @@ function formatDate(date: Date): string {
 export function dateCalc(input: string, mode: 'diff' | 'add' | 'workdays' = 'diff'): string {
   const tokens = input.split(/[,\s]+/).filter(Boolean)
   if (!tokens.length) throw new Error('请输入日期，例如 2024-01-01 2024-03-15')
-  const start = parseDateToken(tokens[0])
 
   if (mode === 'add') {
-    const days = Number(tokens[1] ?? '')
+    // 兼容「2024-01-01 30」与「2024-01-01 12:00:00 30」两种写法
+    let dateToken = tokens[0]
+    let dayToken = tokens[1]
+    if (tokens.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(tokens[0]) && /^\d{2}:\d{2}/.test(tokens[1])) {
+      dateToken = `${tokens[0]} ${tokens[1]}`
+      dayToken = tokens[2]
+    }
+    const start = parseDateToken(dateToken)
+    if (dayToken === undefined || dayToken === '') {
+      throw new Error('第二个值需要填写天数，例如 2024-01-01 30')
+    }
+    const days = Number(dayToken)
     if (!Number.isFinite(days)) throw new Error('第二个值需要填写天数，例如 30 或 -7')
     const result = new Date(start.getTime() + days * 86400000)
     return [
@@ -493,6 +559,7 @@ export function dateCalc(input: string, mode: 'diff' | 'add' | 'workdays' = 'dif
     ].join('\n')
   }
 
+  const start = parseDateToken(tokens[0])
   if (tokens.length < 2) throw new Error('需要输入两个日期，用空格或逗号分隔')
   const end = parseDateToken(tokens[1])
   const diffMs = end.getTime() - start.getTime()

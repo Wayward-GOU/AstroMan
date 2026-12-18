@@ -1,6 +1,7 @@
 /* 文本一键处理：清理、排序、连接、表格转换与 MyBatis 日志提取 */
 
 import { fillLogSql, parseMybatisLog } from '@/utils/mybatis'
+import { formatJsonText } from '@/utils/formatJsonCore'
 
 /* ---------------- 清理 ---------------- */
 
@@ -135,8 +136,16 @@ export function transposeTable(text: string, delimiter?: string): string {
   return output.join('\n')
 }
 
+function markdownRows(text: string): string[][] {
+  return tableLines(text)
+    .map((line) => line.trim().replace(/^\|/, '').replace(/\|$/, ''))
+    .map((line) => line.split('|').map((cell) => cell.trim()))
+    .filter((row) => !row.every((cell) => /^:?-{2,}:?$/.test(cell)))
+}
+
 export function tableToMarkdown(text: string): string {
-  const rows = parseTable(text, autoDelimiter(text))
+  const sample = tableLines(text)[0] ?? ''
+  const rows = sample.includes('|') ? markdownRows(text) : parseTable(text, autoDelimiter(text))
   if (!rows.length) throw new Error('请输入表格内容')
   const width = Math.max(...rows.map((row) => row.length))
   const renderCells = (row: string[]) =>
@@ -214,7 +223,7 @@ export function formatJson(text: string): string {
   const raw = text.trim()
   if (!raw) throw new Error('请输入 JSON 内容')
   try {
-    return JSON.stringify(JSON.parse(raw), null, 2)
+    return formatJsonText(raw).text
   } catch (error) {
     throw new Error(`JSON 解析失败：${error instanceof Error ? error.message : String(error)}`)
   }

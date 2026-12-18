@@ -77,7 +77,7 @@ description: AstroMan 前端开发规范（Vue 3 + Ant Design Vue + Pinia + 设�
 
 - JSON 着色兼容注释与 `{{变量}}`：字符串内变量额外加底色（`cm-template-var`），所以带变量的 JSON 不会因为 `{{...}}` 打断着色
 - 注释只用于编辑态：发送前由 Rust 的 `util::strip_json_comments` 剥离（见 `astroman-backend`），前端不负责删注释
-- 格式化走 `utils/formatJson.ts`：`formatJsonAsync` 在 Worker 里解析，Worker 不可用时退回主线程；不要在大 Body 上直接 `JSON.parse`
+- 格式化走 `utils/formatJson.ts`：`formatJsonAsync` 在 Worker 里解析，Worker 加载失败 / 崩溃 / 超时会自动退回主线程重试（不向用户暴露线程错误）；不要在大 Body 上直接 `JSON.parse`
 
 ## 请求体解析（Body 六种类型）
 
@@ -86,22 +86,25 @@ description: AstroMan 前端开发规范（Vue 3 + Ant Design Vue + Pinia + 设�
 | 文件 | 职责 | 关键点 |
 |---|---|---|
 | `utils/formatJson.ts` | 格式化入口 + `{{变量}}` 掩码 + 发送前体检 | `formatJsonLooseAsync` / `formatJsonTemplateLooseAsync` 返回 `{ text, repairs }`；`checkJsonTemplate` 返回 `null \| { kind: 'loose' } \| { kind: 'invalid', message }` |
-| `utils/looseJson.ts` | 宽松 JSON 解析（手写递归下降，无依赖） | `parseLooseJson` 返回 `{ value, repairs }`；`describeLooseRepairs` 把 `LooseRepair[]` 翻成中文标签 |
+| `utils/formatJsonCore.ts` | 主线程与 Worker 共用的纯同步格式化核心 | `formatJsonText`：大整数掩码保护后原样还原、严格失败走宽松解析、保留中文行列错误 |
+| `utils/looseJson.ts` | 宽松 JSON 解析（手写递归下降，无依赖） | `parseLooseJson` 返回 `{ value, repairs }`；`describeLooseRepairs` 翻中文标签；`extractJsonErrorLocation` 提取行列；`maskBigNumbers` / `restoreBigNumbers` 保护大整数 |
 | `utils/formBody.ts` | urlencoded 表单解析与编码 | `parseFormBody` / `encodeFormPart` / `decodeFormPart` |
 | `utils/xmlFormat.ts` | XML 格式化 + `looksLikeXml` | Raw 类型格式化与 Content-Type 推断共用 |
 | `utils/bodyContentType.ts` | 自动补 Content-Type | 必须与后端 `http.rs::infer_content_type` 一致 |
 
 规则：
 
-- **JSON 走「先严格、后宽松」**：`JSON.parse` 成功就用标准结果，失败才用 `parseLooseJson`。宽松项包括单引号、尾逗号、无引号属性名、`//` 与 `/* */` 注释、全角标点、BOM、尾随分号；`bigNumber` 不是「已修复」而是提醒（裸写超出安全整数会丢精度）。
-- **改了字节就必须提示**：格式化会改写正文（单引号→双引号、全角→半角、去尾逗号），`RequestEditor.vue::notifyJsonFormatResult` 统一负责 `message.warning`，不要静默替换。
+- **JSON 走「先严格、后宽松」**：`JSON.parse` 成功就用标准结果，失败才用 `parseLooseJson`。宽松项包括单引号、尾逗号、缺少逗号（每行一个属性 / 数组元素）、无引号属性名（含中文）与无引号字符串、`//` 与 `/* */` 注释、全角标点、NBSP 等特殊空白、BOM、尾随分号、非标准数字（`.5` / `+1` / `1.` / `0x10` / 前导零）与 Python 字面量（`True` / `False` / `None`）；逗号单独写在下一行本身就是合法 JSON，不得误报。
+- **大整数不能丢精度**：`formatJsonText` 先用 `maskBigNumbers` 把超出安全整数范围的整数字面量换成字符串占位符，格式化后再还原数字写法；`bigNumber` 只是提醒，不是「已修正」，状态条文案要把它从「非标准写法」里过滤掉。
+- **改了字节就必须提示**：格式化会改写正文（单引号→双引号、全角→半角、去尾逗号 / 补逗号），`RequestEditor.vue::notifyJsonFormatResult` 统一负责 `message.warning`，不要静默替换；失败时 toast 与状态条都要显示真实错误（含第几行第几列），不能只提示「请检查格式」。
+- **Body 编辑器实时体检**：`json` 类型下 350ms 防抖调用 `checkJsonTemplate`，工具栏展示「JSON 合法 / 可自动修复 / 语法错误」状态胶囊，`loose` 显示修正项与「立即修复」，`invalid` 显示错误信息与「定位到第 N 行」；`CodeArea` 通过 `errorLine` 标红错误行并暴露 `gotoLine(line, column)`。超过 512KB 的正文跳过逐键体检但仍可手动格式化。
 - **占位符掩码要认引号类型**：`maskJsonTemplateVars` 区分「字符串内」和「裸值」，字符串内只换文本、裸值补引号。单引号串里的 `{{id}}` 不能补引号，否则会拼出嵌套引号。
 - **发送前只拦 `json` 类型**：`send()` 里先 `checkJsonTemplate`，不合规弹 `Modal.confirm`（仍然发送 / 返回修改），不擅自改写正文。`raw` 表达「原样发送」，不校验。
 - **GraphQL Variables 与 Form-Data 字段列表都要宽松兜底**：GraphQL 变量用单引号时此前会静默按 `{}` 发送；字段列表手改坏时此前会发空表单 / 导出空 multipart。两者现在都先严格后宽松。
 - **XML 格式化保持混合内容单行**：`<p>见 <b>x</b> 结束</p>` 不能被拆成多行，插入的换行会进文本节点改变渲染语义；注释 / CDATA / DOCTYPE 原样保留，标签内部不重排，必须幂等。
 - **Content-Type 前后端同一套规则**：Raw 按内容猜 JSON / XML / 纯文本（判断前先把 `{{变量}}` 掩成 `0`，否则 JSON 模板会退成 `text/plain`），空正文也补头，用户手写过一律不覆盖。改规则时 `bodyContentType.ts` 与 `http.rs::infer_content_type` 一起改，否则「实际请求」页签会与实际发送不一致。
 
-用例：`looseJson.spec.ts`、`formBody.spec.ts`、`xmlFormat.spec.ts`、`bodyContentType.spec.ts`、`formatJson.spec.ts`。改解析行为先补用例，尤其是「不报错但发错数据」那几条（多行表单、GraphQL 单引号变量）。
+用例：`looseJson.spec.ts`、`formBody.spec.ts`、`xmlFormat.spec.ts`、`bodyContentType.spec.ts`、`formatJson.spec.ts`。改解析行为先补用例，尤其是「不报错但发错数据」那几条（多行表单、GraphQL 单引号变量、19 位大整数）。
 
 ### 请求体模板（`{{变量}}`）
 
@@ -112,6 +115,7 @@ description: AstroMan 前端开发规范（Vue 3 + Ant Design Vue + Pinia + 设�
 ## 项目管理与压测计划页（`views/Projects.vue` / `views/Plans.vue`）
 
 - 项目管理页：顶部 `.hero` 工作区概览（项目总数 / 当前展示 / 最近更新）+ 项目卡片栅格 + 「进入项目后的常用能力」入口；搜索词沿用 `usePageState('projects.keyword', '')`，新建/编辑共用同一个弹窗
+- 项目详情页（`views/Project.vue`）：左栏集合树（筛选输入、数量角标、悬停图标操作）+ 右栏 `.content-head` 集合头部（面包屑 / 标题 / 方法分布）+ 自绘 `.req-table` 接口列表（保留 `data-row-key` 供 `scrollToRequest` 定位，拖拽排序与搜索列仍在）。集合计数与总接口数来自 `api.requestOptions(projectId)` 的概览调用，增删/导入后调用 `refreshRequestStats()`；空态不要退回 `a-table`
 - 压测计划页：列表是自绘 `.plans-card` 行列表，不再使用 `a-table`；保留全选 / 单选用 `selectedIds`，前端每页 20 条，工具栏筛选变化时重置页码；空态卡片提供清空筛选、导入与去创建三个出口
 
 ## 数据池页（`views/DataPools.vue`）
@@ -168,7 +172,11 @@ v1.0.8 起大屏不在首页：`views/Dashboard.vue` 只剩总览 KPI、快捷�
 
 ## 工具箱（`src/tools`）
 
-92 个离线工具由 `src/tools/registry.ts` 的 `TOOLS` 数组声明，9 个分类来自 `TOOL_CATEGORIES`；页面是 `views/Tools.vue`，纯函数工具套 `components/tools/ToolWorkbench.vue`，复杂工具用独立组件懒加载。
+98 个离线工具由 `src/tools/registry.ts` 的 `TOOLS` 数组声明，9 个分类来自 `TOOL_CATEGORIES`；页面是 `views/Tools.vue`，纯函数工具套 `components/tools/ToolWorkbench.vue`，复杂工具用独立组件懒加载。输入草稿由 `composables/useToolDraft.ts` 按工具 id 写入 sessionStorage，切页 / 切工具 / 返回列表后再进入都会恢复；`Tools.vue` 切换工具时用递增序号防止慢加载覆盖新选择。
+
+- 列表页：左侧 `.tools-nav` 分类栏（图标色块、名称 / 提示 / 数量角标）+ 右侧 `.category-hero` 分类头图（图标、标题、说明、工具数）+ `.tools-grid` 卡片（`.tool-card` 保留给 E2E）；搜索框支持 `/` 快捷键聚焦，收藏 / 最近使用收进 `.quick-panel`
+- 详情页：顶部 `.tool-head` 包含 `.tools-back`、分类面包屑、`.tools-detail-title h2`（E2E 依赖）、收藏按钮与「本地离线」徽标；工具主体在其下方渲染
+- 分类色映射复用图表令牌 `--fm-chart-1…8`（`.cat-json` / `.cat-format` / `.cat-crypto` / `.cat-text` / `.cat-calc` / `.cat-dev` / `.cat-network` / `.cat-qr` / `.cat-reference`），不要新增硬编码色值
 
 - 工具的计算逻辑写在 `src/tools/<域>.ts`（`transforms` / `converters` / `crypto` / `encoding` / `netparse` / `datagen` …），**不要写进 `.vue`**，否则没法进 vitest
 - 新增工具、字段契约与搜索别名规则见 skill `astroman-toolbox`
@@ -247,7 +255,7 @@ v1.0.8 起大屏不在首页：`views/Dashboard.vue` 只剩总览 KPI、快捷�
 
 | 机制 | 位置 | 用途 |
 |---|---|---|
-| 路由级 keep-alive 白名单 | `router/keepAlive.ts` + `App.vue` | 缓存重交互页面（请求编辑、压测、集群、自动化、批量运行、数据池、抓包、工具箱、报告详情、环境变量、系统监控）；超出 `KEEP_ALIVE_MAX` 按 LRU 淘汰 |
+| 路由级 keep-alive 白名单 | `router/keepAlive.ts` + `App.vue` | 缓存除 `QuickCapture` 外的全部页面（工作台、项目管理、项目、请求编辑、环境变量、压测、集群、计划、自动化、批量运行、数据池、抓包、报告、历史、记事本、AI 记录 / 用量、设置、工具箱、报告详情、系统监控）；`KEEP_ALIVE_MAX = 24`，超限才按 LRU 淘汰 |
 | 组件名 | 各页面 `defineOptions({ name })` | 必须与白名单字符串完全一致，否则 keep-alive 不生效 |
 | `usePageActive(onActive, onInactive)` | `composables/usePageActive.ts` | 统一首次挂载 / 保活激活 / 失活 / 卸载：定时器、轮询、发现监听在失活时暂停，激活时恢复 |
 | `usePageState(key, defaults)` | `composables/usePageState.ts` | 筛选、分页、选中项、配置草稿等轻量 UI 状态持久化（默认 sessionStorage，可传 `scope: 'local'` 跨重启）；对象值自动补齐新增字段，单 key 上限 64KB |

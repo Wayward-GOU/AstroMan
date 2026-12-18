@@ -60,14 +60,14 @@ export function jsonToQuery(text: string): string {
 
 export function queryToJson(text: string): string {
   const raw = text.trim().replace(/^\?/, '')
-  const result: Record<string, unknown> = {}
+  const result: Record<string, unknown> = Object.create(null)
   if (!raw) return '{}'
   raw.split('&').forEach((pair) => {
     if (!pair) return
     const index = pair.indexOf('=')
     const key = decodeURIComponent((index >= 0 ? pair.slice(0, index) : pair).replace(/\+/g, ' '))
     const value = index >= 0 ? decodeURIComponent(pair.slice(index + 1).replace(/\+/g, ' ')) : ''
-    if (!(key in result)) {
+    if (!Object.hasOwn(result, key)) {
       result[key] = value
       return
     }
@@ -86,14 +86,27 @@ function yamlScalar(value: unknown): string {
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'null'
   const text = String(value)
   if (text === '') return "''"
-  if (/^[A-Za-z0-9_./-]+$/.test(text) && !/^(true|false|null|yes|no|on|off|~)$/i.test(text)) {
+  const looksLikeNumber = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(text)
+  const looksLikeDate = /^\d{4}-\d{2}-\d{2}(?:[T\s].*)?$/.test(text)
+  const looksLikeKeyword = /^(true|false|null|yes|no|on|off|~|\.nan|[-+]?\.inf)$/i.test(text)
+  const looksLikeRadix = /^[-+]?0[xob][0-9a-f]+$/i.test(text)
+  if (
+    /^[A-Za-z0-9_./-]+$/.test(text) &&
+    !looksLikeKeyword &&
+    !looksLikeNumber &&
+    !looksLikeDate &&
+    !looksLikeRadix
+  ) {
     return text
   }
   return `'${text.replace(/'/g, "''")}'`
 }
 
 function yamlKey(key: string): string {
-  return /^[A-Za-z0-9_-]+$/.test(key) ? key : `'${key.replace(/'/g, "''")}'`
+  const keyword = /^(true|false|null|yes|no|on|off|~)$/i.test(key)
+  const numeric = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(key)
+  if (/^[A-Za-z0-9_-]+$/.test(key) && !keyword && !numeric) return key
+  return `'${key.replace(/'/g, "''")}'`
 }
 
 function emitYaml(value: unknown, indent: number, lines: string[]): void {
@@ -293,6 +306,10 @@ export function yamlToJson(text: string): string {
       text: line.trim(),
     }))
   if (!lines.length) return '{}'
+  // 顶层标量（如 hello、123）也是合法 YAML
+  if (!lines[0].text.startsWith('-') && !lines[0].text.includes(':')) {
+    return stringifyJson(parseYamlScalar(lines[0].text), 2)
+  }
   const [value] = yamlParse(lines, 0, lines[0].indent)
   return stringifyJson(value, 2)
 }
@@ -333,22 +350,21 @@ function emitXml(key: string, value: unknown, indent: number, lines: string[]): 
       lines.push(`${pad}<${tag} />`)
       return
     }
-    lines.push(`${pad}<${tag}>`)
-    entries.forEach(([childKey, childValue]) => {
-      if (childKey.startsWith('@')) {
-        return
-      }
-      emitXml(childKey, childValue, indent + 1, lines)
-    })
-    // 属性统一放在结束前处理
     const attrs = entries
       .filter(([childKey]) => childKey.startsWith('@'))
       .map(([childKey, childValue]) => ` ${xmlTagName(childKey.slice(1))}="${escapeXml(String(childValue))}"`)
       .join('')
-    if (attrs) {
-      const last = lines.pop() ?? ''
-      lines.push(last.replace(`<${tag}>`, `<${tag}${attrs}>`))
+    const text = entries.find(([childKey]) => childKey === '#text')
+    const children = entries.filter(([childKey]) => !childKey.startsWith('@') && childKey !== '#text')
+    if (!children.length) {
+      const textContent = text ? escapeXml(String(text[1])) : ''
+      if (!textContent) lines.push(`${pad}<${tag}${attrs} />`)
+      else lines.push(`${pad}<${tag}${attrs}>${textContent}</${tag}>`)
+      return
     }
+    lines.push(`${pad}<${tag}${attrs}>`)
+    if (text) lines.push(`${'  '.repeat(indent + 1)}${escapeXml(String(text[1]))}`)
+    children.forEach(([childKey, childValue]) => emitXml(childKey, childValue, indent + 1, lines))
     lines.push(`${pad}</${tag}>`)
     return
   }
@@ -362,11 +378,25 @@ export function jsonToXml(text: string, rootName = 'root'): string {
   return lines.join('\n')
 }
 
+function directText(element: Element): string {
+  let text = ''
+  Array.from(element.childNodes).forEach((node) => {
+    if (node.nodeType === 3) text += node.textContent ?? ''
+  })
+  return text.trim()
+}
+
 function elementToValue(element: Element): unknown {
   const children = Array.from(element.children)
-  const text = element.textContent?.trim() ?? ''
+  const text = directText(element)
   if (!children.length) {
-    return text
+    if (!element.attributes.length) return text
+    const leaf: Record<string, unknown> = {}
+    if (text) leaf['#text'] = text
+    Array.from(element.attributes).forEach((attr) => {
+      leaf[`@${attr.name}`] = attr.value
+    })
+    return leaf
   }
   const result: Record<string, unknown> = {}
   if (text) result['#text'] = text
@@ -376,7 +406,7 @@ function elementToValue(element: Element): unknown {
   children.forEach((child) => {
     const name = child.tagName
     const value = elementToValue(child)
-    if (name in result) {
+    if (Object.hasOwn(result, name)) {
       const current = result[name]
       if (Array.isArray(current)) current.push(value)
       else result[name] = [current, value]
@@ -443,7 +473,7 @@ function parseCsv(text: string, delimiter: string): string[][] {
 }
 
 export function csvToJson(text: string, delimiter = ','): string {
-  const rows = parseCsv(text.trim(), delimiter)
+  const rows = parseCsv(text.replace(/^\uFEFF/, '').trim(), delimiter)
   if (!rows.length) throw new Error('CSV 内容为空')
   const header = rows[0].map((cell, index) => cell.trim() || `column_${index + 1}`)
   const list = rows.slice(1).map((row) => {
@@ -577,7 +607,10 @@ export function jsonToCsv(text: string, delimiter = ','): string {
   })
   const escapeCell = (cell: unknown): string => {
     const text = cell === null || cell === undefined ? '' : String(cell)
-    return /["\n\r,\t]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+    const special = ['"', '\n', '\r', '\t', delimiter]
+    return special.some((char) => char && text.includes(char))
+      ? `"${text.replace(/"/g, '""')}"`
+      : text
   }
   const lines = [header.map(escapeCell).join(delimiter)]
   rows.forEach((row) => {

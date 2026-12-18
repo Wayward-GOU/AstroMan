@@ -5,6 +5,7 @@ import { CopyOutlined } from '@ant-design/icons-vue'
 import CodeArea from '@/components/CodeArea.vue'
 import { randomPassword } from '@/tools/calc'
 import { copyToClipboard } from '@/utils/clipboard'
+import { useToolDraft } from '@/composables/useToolDraft'
 import {
   dedupeLines,
   duplicateLines,
@@ -39,9 +40,9 @@ interface ToolGroup {
   items: ToolButton[]
 }
 
-const text = ref('')
-const separator = ref(',')
-const history = ref<string[]>([''])
+const text = useToolDraft('text-toolbox', 'text', '')
+const separator = useToolDraft('text-toolbox', 'separator', ',')
+const history = ref<string[]>([text.value])
 const cursor = ref(0)
 const MAX_HISTORY = 50
 let checkpoint: number | undefined

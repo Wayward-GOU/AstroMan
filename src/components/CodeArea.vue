@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { Compartment, EditorState, RangeSetBuilder, type Extension } from '@codemirror/state'
+import {
+  Compartment,
+  EditorState,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  type Extension,
+} from '@codemirror/state'
 import {
   Decoration,
   EditorView,
@@ -44,6 +51,8 @@ const props = withDefaults(
     language?: 'plain' | 'json'
     /** 显示查找入口（Ctrl/Cmd + F 始终可用） */
     searchable?: boolean
+    /** 错误行号（从 1 开始，0 表示无错误），用于标红定位 */
+    errorLine?: number
   }>(),
   {
     rows: 15,
@@ -52,6 +61,7 @@ const props = withDefaults(
     fill: false,
     language: 'plain',
     searchable: false,
+    errorLine: 0,
   },
 )
 
@@ -96,13 +106,16 @@ const jsonLike = StreamLanguage.define<JsonState>({
     }
     if (stream.match(/\{\{[^{}\n]*\}\}/)) return 'variable'
 
-    if (stream.match(/"(?:[^"\\]|\\.)*"/)) {
+    if (stream.match(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/)) {
       return /^\s*:/.test(stream.string.slice(stream.pos)) ? 'propertyName' : 'string'
     }
 
-    if (stream.match(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/)) return 'number'
-    if (stream.match('true') || stream.match('false')) return 'bool'
-    if (stream.match('null')) return 'null'
+    if (stream.match(/^[+-]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/)) return 'number'
+    if (stream.match(/^(?:true|false)\b/i)) return 'bool'
+    if (stream.match(/^(?:null|None)\b/)) return 'null'
+    if (stream.match(/^[\p{L}_$][\p{L}\p{N}_$.-]*/u)) {
+      return /^\s*:/.test(stream.string.slice(stream.pos)) ? 'propertyName' : null
+    }
     if (stream.match(/[{}[\],:]/)) return 'punct'
 
     stream.next()
@@ -149,6 +162,26 @@ function buildVarDecorations(view: EditorView): DecorationSet {
   }
   return builder.finish()
 }
+
+const setErrorLine = StateEffect.define<number>()
+
+const errorLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.set([]),
+  update(deco, tr) {
+    let next: number | null = null
+    for (const effect of tr.effects) {
+      if (effect.is(setErrorLine)) next = effect.value
+    }
+    if (next !== null) {
+      if (!next || next < 1 || next > tr.state.doc.lines) return Decoration.set([])
+      const line = tr.state.doc.line(next)
+      return Decoration.set([Decoration.line({ class: 'cm-error-line' }).range(line.from)])
+    }
+    if (tr.docChanged) return Decoration.set([])
+    return deco
+  },
+  provide: (field) => EditorView.decorations.from(field),
+})
 
 const templateVars = ViewPlugin.fromClass(
   class {
@@ -204,6 +237,10 @@ const editorTheme = EditorView.theme({
   },
   '.cm-activeLine': {
     backgroundColor: 'color-mix(in srgb, var(--fm-primary) 4%, transparent)',
+  },
+  '.cm-line.cm-error-line': {
+    backgroundColor: 'color-mix(in srgb, var(--fm-danger) 11%, transparent)',
+    boxShadow: 'inset 2px 0 0 var(--fm-danger)',
   },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--fm-text)' },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
@@ -309,6 +346,7 @@ function buildExtensions(): Extension[] {
     indentUnit.of('  '),
     search({ top: true }),
     highlightSelectionMatches(),
+    errorLineField,
     templateVars,
     keymap.of([
       ...defaultKeymap,
@@ -343,6 +381,9 @@ onMounted(() => {
     state: EditorState.create({ doc: props.modelValue, extensions: buildExtensions() }),
     parent: host,
   })
+  if (props.errorLine) {
+    viewRef.value.dispatch({ effects: setErrorLine.of(props.errorLine) })
+  }
 })
 
 onBeforeUnmount(() => {
@@ -392,6 +433,13 @@ watch(
   },
 )
 
+watch(
+  () => props.errorLine ?? 0,
+  (line) => {
+    viewRef.value?.dispatch({ effects: setErrorLine.of(line) })
+  },
+)
+
 function openSearch() {
   const view = viewRef.value
   if (!view) return
@@ -414,9 +462,25 @@ function insertText(text: string) {
   view.focus()
 }
 
+/** 跳转到指定行列（从 1 开始），用于 JSON 报错定位 */
+function gotoLine(line: number, column = 1) {
+  const view = viewRef.value
+  if (!view) return
+  const targetLine = Math.min(Math.max(1, Math.floor(line) || 1), view.state.doc.lines)
+  const info = view.state.doc.line(targetLine)
+  const targetColumn = Math.min(Math.max(1, Math.floor(column) || 1), info.length + 1)
+  const pos = info.from + targetColumn - 1
+  view.dispatch({
+    selection: { anchor: pos },
+    effects: [EditorView.scrollIntoView(pos, { y: 'center' }), setErrorLine.of(targetLine)],
+  })
+  view.focus()
+}
+
 defineExpose({
   focus: () => viewRef.value?.focus(),
   insertText,
+  gotoLine,
 })
 </script>
 

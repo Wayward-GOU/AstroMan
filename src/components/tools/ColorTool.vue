@@ -2,11 +2,12 @@
 import { computed, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { CopyOutlined } from '@ant-design/icons-vue'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { colorInfo, type ColorInfo } from '@/tools/calc'
 import { copyToClipboard } from '@/utils/clipboard'
 
-const input = ref('#3D6B8F')
-const picker = ref('#3D6B8F')
+const input = useToolDraft('color', 'input', '#3D6B8F')
+const picker = ref(/^#[0-9a-fA-F]{6}$/.test(input.value) ? input.value : '#3D6B8F')
 const error = ref('')
 
 const info = computed<ColorInfo | null>(() => {

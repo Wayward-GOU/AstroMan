@@ -1,6 +1,6 @@
 [package]
 name = "astroman-agent"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 description = "AstroMan 通用压测包（无界面节点，不依赖 Tauri/GTK/WebKit）"
 

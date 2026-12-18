@@ -26,6 +26,7 @@ import {
   morseDecode,
   morseEncode,
   rc4,
+  rc4Decode,
   replaceText,
   reverseText,
   rmbUpper,
@@ -72,6 +73,8 @@ import { maskText } from './mask'
 import { checkDocument, DATA_KINDS, generateData } from './datagen'
 import { generateIds } from './idgen'
 import { httpMessageInfo, parseUserAgent } from './netparse'
+import { curlToCode } from './curlcode'
+import { chmodInfo } from './chmod'
 import type { CaseStyle, ExtractKind, LineOp } from './transforms'
 
 export const TOOL_CATEGORIES: ToolCategory[] = [
@@ -240,6 +243,57 @@ export const TOOLS: ToolDef[] = [
       options: [{ key: 'rootName', label: '接口名', type: 'input', default: 'Root', width: 140 }],
       run: (input, options) =>
         jsonToEntity('ts', input, { rootName: opt(options, 'rootName', 'Root') }),
+    },
+  },
+  {
+    id: 'json2python',
+    name: 'JSON 生成 Python 数据类',
+    category: 'json',
+    desc: '生成带类型注解的 dataclass，嵌套对象自动拆成独立类',
+    keywords: ['python', 'dataclass', '类型', '实体类', 'pydantic'],
+    aliases: ['py实体类', 'python类'],
+    simple: {
+      inputLabel: 'JSON 内容',
+      outputLabel: 'Python 代码',
+      actionLabel: '生成 Python',
+      sample: SAMPLE_JSON,
+      options: [{ key: 'rootName', label: '根类名', type: 'input', default: 'Root', width: 140 }],
+      run: (input, options) =>
+        jsonToEntity('python', input, { rootName: opt(options, 'rootName', 'Root') }),
+    },
+  },
+  {
+    id: 'json2kotlin',
+    name: 'JSON 生成 Kotlin 数据类',
+    category: 'json',
+    desc: '生成 Kotlin data class，嵌套对象自动拆成独立类',
+    keywords: ['kotlin', 'data class', 'android', '实体类'],
+    aliases: ['kt实体类', 'kotlin类'],
+    simple: {
+      inputLabel: 'JSON 内容',
+      outputLabel: 'Kotlin 代码',
+      actionLabel: '生成 Kotlin',
+      sample: SAMPLE_JSON,
+      options: [{ key: 'rootName', label: '根类名', type: 'input', default: 'Root', width: 140 }],
+      run: (input, options) =>
+        jsonToEntity('kotlin', input, { rootName: opt(options, 'rootName', 'Root') }),
+    },
+  },
+  {
+    id: 'json2swift',
+    name: 'JSON 生成 Swift 模型',
+    category: 'json',
+    desc: '生成实现 Codable 的 Swift struct，嵌套结构自动拆分',
+    keywords: ['swift', 'ios', 'codable', '模型', 'struct'],
+    aliases: ['swift模型', 'ios模型'],
+    simple: {
+      inputLabel: 'JSON 内容',
+      outputLabel: 'Swift 代码',
+      actionLabel: '生成 Swift',
+      sample: SAMPLE_JSON,
+      options: [{ key: 'rootName', label: '根类名', type: 'input', default: 'Root', width: 140 }],
+      run: (input, options) =>
+        jsonToEntity('swift', input, { rootName: opt(options, 'rootName', 'Root') }),
     },
   },
   {
@@ -739,14 +793,8 @@ export const TOOLS: ToolDef[] = [
         const key = opt(options, 'key')
         if (!key) throw new Error('请填写密钥')
         if (opt(options, 'mode', 'encode') === 'encode') return rc4(text, key)
-        // RC4 为对称算法：Base64 密文先解码为文本再加密一次即可还原
-        const binary = atob(text.trim())
-        const bytes = new Uint8Array(binary.length)
-        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-        const plainBytes = atob(rc4(new TextDecoder('latin1').decode(bytes), key))
-        const result = new Uint8Array(plainBytes.length)
-        for (let i = 0; i < plainBytes.length; i += 1) result[i] = plainBytes.charCodeAt(i)
-        return new TextDecoder().decode(result)
+        // RC4 为对称算法：Base64 密文解码回字节后再做一次异或即可还原
+        return rc4Decode(text, key)
       },
     },
   },
@@ -1548,16 +1596,83 @@ export const TOOLS: ToolDef[] = [
           key: 'epoch',
           label: '起始时间',
           type: 'input',
-          default: '2010-11-04 16:35:00',
+          default: '',
           width: 190,
+          placeholder: '留空用默认 1288834974657',
         },
       ],
       run: (input, options) =>
         snowflakeInfo(
           requireText(input),
-          opt(options, 'epoch', '2010-11-04 16:35:00'),
+          opt(options, 'epoch', ''),
           Number(options.workerBits ?? 10),
         ),
+    },
+  },
+
+  {
+    id: 'curl-code',
+    name: 'cURL 转代码',
+    category: 'dev',
+    desc: '把浏览器复制的 cURL 命令转换为 Fetch、Axios、Python 或 Go 请求代码',
+    keywords: ['curl', 'fetch', 'axios', 'python', 'go', '代码', '请求'],
+    aliases: ['curl转代码', 'curl2code'],
+    simple: {
+      inputLabel: 'cURL 命令',
+      inputPlaceholder: 'curl -X POST https://api.example.com/login -H "Content-Type: application/json" -d \'{"user":"admin"}\'',
+      outputLabel: '生成代码',
+      actionLabel: '转换',
+      rows: 12,
+      sample: `curl 'https://api.example.com/v1/users?page=1&size=20' \\
+  -H 'Accept: application/json' \\
+  -H 'Content-Type: application/json' \\
+  -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.demo' \\
+  --data-raw '{"name":"张三","role":"admin"}' \\
+  --compressed`,
+      options: [
+        {
+          key: 'target',
+          label: '目标语言',
+          type: 'select',
+          default: 'fetch',
+          width: 150,
+          options: [
+            { label: 'JavaScript Fetch', value: 'fetch' },
+            { label: 'Axios', value: 'axios' },
+            { label: 'Python requests', value: 'python' },
+            { label: 'Go net/http', value: 'go' },
+          ],
+        },
+      ],
+      run: (input, options) =>
+        curlToCode(requireText(input), opt(options, 'target', 'fetch') as 'fetch' | 'axios' | 'python' | 'go'),
+    },
+  },
+  {
+    id: 'chmod',
+    name: 'chmod 权限换算',
+    category: 'dev',
+    desc: '八进制、rwx 符号权限与 ls 权限串互换，支持 setuid/setgid/sticky 特殊位',
+    keywords: ['chmod', '权限', 'linux', 'unix', '755', 'rwx'],
+    aliases: ['权限计算', '文件权限'],
+    simple: {
+      inputLabel: '权限（八进制 / rwx 串 / 符号表达式，可多行）',
+      inputPlaceholder: '755 或 rwxr-xr-x 或 u+rwx,go+rx',
+      outputLabel: '解析结果',
+      actionLabel: '解析',
+      sample: '755\nrwxr-xr-x\nu+rwx,go+rx\n4755',
+      options: [
+        {
+          key: 'base',
+          label: '符号模式基础权限',
+          type: 'input',
+          default: '644',
+          width: 160,
+          placeholder: '644',
+          hint: '仅在输入 u+x 这类符号表达式时作为起始权限',
+        },
+      ],
+      run: (input, options) => chmodInfo(requireText(input), opt(options, 'base', '644')),
     },
   },
 
@@ -1856,8 +1971,9 @@ export const TOOLS: ToolDef[] = [
             { label: 'SHA-512', value: 'SHA-512' },
           ],
         },
-        { key: 'digits', label: '位数', type: 'number', default: 6, width: 80 },
-        { key: 'period', label: '周期(秒)', type: 'number', default: 30, width: 90 },
+        { key: 'digits', label: '位数', type: 'number', default: 6, width: 80, min: 4, max: 10 },
+        { key: 'period', label: '周期(秒)', type: 'number', default: 30, width: 90, min: 1, max: 300 },
+        { key: 'counter', label: 'HOTP 计数器', type: 'number', default: 0, width: 110, min: 0, max: 999999999 },
       ],
       run: (input, options) =>
         otpInfo(input, {
@@ -1865,6 +1981,7 @@ export const TOOLS: ToolDef[] = [
           algorithm: opt(options, 'algorithm', 'SHA-1') as 'SHA-1' | 'SHA-256' | 'SHA-512',
           digits: Number(options.digits ?? 6),
           period: Number(options.period ?? 30),
+          counter: Number(options.counter ?? 0),
         }),
     },
   },
@@ -2085,6 +2202,27 @@ export const TOOLS: ToolDef[] = [
           opt(options, 'format', 'text') as 'text',
         ),
     },
+  },
+  {
+    id: 'data-factory',
+    name: '数据工厂（JSON 模板造数）',
+    category: 'dev',
+    desc: '按 JSON 模板批量生成测试数据：固定字段原样保留，占位符随机生成手机号、身份证、银行卡、姓名、地址、随机数、枚举值等，支持数组与 JSON / JSONL / CSV 输出',
+    keywords: [
+      '数据工厂',
+      '造数',
+      '测试数据',
+      '随机',
+      '手机号',
+      '身份证',
+      '银行卡',
+      '模板',
+      'mock',
+      'json',
+      '枚举',
+    ],
+    aliases: ['数据工厂', '模板造数', '随机手机号', '随机身份证', '随机银行卡', 'fake json'],
+    component: () => import('@/components/tools/DataFactoryTool.vue'),
   },
   {
     id: 'doc-check',

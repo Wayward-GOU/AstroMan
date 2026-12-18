@@ -183,7 +183,7 @@ function tokenizeExpr(expr: string): Token[] {
     }
     if (/[A-Za-z_$]/.test(ch)) {
       let j = i + 1
-      while (j < expr.length && /[\w$.-]/.test(expr[j])) j += 1
+      while (j < expr.length && /[\w$.]/.test(expr[j])) j += 1
       tokens.push({ type: 'ident', value: expr.slice(i, j) })
       i = j
       continue
@@ -319,6 +319,14 @@ export function evalExpression(expr: string, ctx: Ctx): unknown {
     if (isWord('not') || isOp('!')) {
       pos += 1
       return !truthy(parseUnary())
+    }
+    if (isOp('-')) {
+      pos += 1
+      return -Number(parseUnary())
+    }
+    if (isOp('+')) {
+      pos += 1
+      return Number(parseUnary())
     }
     return parseComparison()
   }
@@ -649,20 +657,33 @@ function toLogParam(raw: string): LogParam {
   return { value: body, type, literal: sqlQuote(body) }
 }
 
+function looksLikeLogParam(text: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed === 'null' || trimmed === 'NULL') return true
+  const match = LOG_PARAM_TYPE_RE.exec(trimmed)
+  if (!match) return false
+  const type = match[1]
+  // 典型类型名以大写字母开头（String / Integer / java.lang.String），避免字符串值里的 (foo) 被误判为参数边界
+  return /^[A-Z]/.test(type) || type.includes('.')
+}
+
 function parseLogParams(text: string): LogParam[] {
   const source = text.trim()
   if (!source) return []
   const segments: string[] = []
-  let buffer = ''
-  for (const part of source.split(/,\s*/)) {
-    buffer = buffer ? `${buffer}, ${part}` : part
-    if (LOG_PARAM_TYPE_RE.test(buffer) || buffer === 'null' || buffer === 'NULL') {
-      segments.push(buffer)
-      buffer = ''
+  let start = 0
+  for (let index = 0; index < source.length; index += 1) {
+    if (source[index] !== ',') continue
+    const next = source[index + 1]
+    if (next !== undefined && next !== ' ' && next !== '\t' && next !== '\n') continue
+    const candidate = source.slice(start, index)
+    if (looksLikeLogParam(candidate)) {
+      segments.push(candidate)
+      start = index + 1
     }
   }
-  if (buffer) segments.push(buffer)
-  return segments.map(toLogParam)
+  segments.push(source.slice(start))
+  return segments.map((segment) => toLogParam(segment.replace(/^\s+/, '').trim()))
 }
 
 /** 解析 MyBatis DEBUG 日志中的 Preparing / Parameters / Total 信息 */
@@ -869,12 +890,12 @@ export function renderMybatis(
     return String(value)
   }
 
-  const applyParams = (text: string, ctx: Ctx): string => {
-    const withHash = text.replace(/#\{\s*([^{}]+?)\s*\}/g, (_match, expr: string) =>
-      bindParam(expr, ctx),
+  const applyParams = (text: string, ctx: Ctx): string =>
+    text.replace(
+      /#\{\s*([^{}]+?)\s*\}|\$\{\s*([^{}]+?)\s*\}/g,
+      (_match, hashExpr: string | undefined, rawExpr: string | undefined) =>
+        hashExpr !== undefined ? bindParam(hashExpr, ctx) : bindRaw(rawExpr ?? '', ctx),
     )
-    return withHash.replace(/\$\{\s*([^{}]+?)\s*\}/g, (_match, expr: string) => bindRaw(expr, ctx))
-  }
 
   const renderNodes = (nodes: XmlNode[], ctx: Ctx): string =>
     nodes
@@ -901,6 +922,7 @@ export function renderMybatis(
       case 'set': {
         const inner = renderNodes(node.children, ctx)
           .trim()
+          .replace(/^,\s*/, '')
           .replace(/,\s*$/, '')
         return inner ? ` SET ${inner} ` : ''
       }

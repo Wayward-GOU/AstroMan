@@ -9,17 +9,27 @@
  * - 缓存数量由 KEEP_ALIVE_MAX 控制，超出按 LRU 淘汰最久未访问的页面。
  */
 export const KEEP_ALIVE_VIEWS = [
+  'Dashboard',
+  'Projects',
+  'Project',
   'RequestEditor',
   'Environment',
   'StressTest',
   'Cluster',
+  'Plans',
   'Automation',
   'Runner',
   'DataPools',
   'Capture',
+  'Reports',
+  'History',
+  'Notes',
+  'AiUsage',
+  'AiToolLogs',
+  'Settings',
   'Tools',
   'ReportDetail',
   'SystemMonitor',
 ] as const
 
-export const KEEP_ALIVE_MAX = 12
+export const KEEP_ALIVE_MAX = 24

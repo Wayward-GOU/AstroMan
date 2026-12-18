@@ -21,7 +21,12 @@ export type LooseRepair =
   | 'fullwidth'
   | 'bom'
   | 'semicolon'
-  /** 不是「已修正」，而是提醒：裸写的大整数超出安全整数范围，规范化后精度已丢失 */
+  | 'missingComma'
+  | 'nonStandardNumber'
+  | 'nonStandardLiteral'
+  | 'unquotedString'
+  | 'whitespace'
+  /** 不是「已修正」，而是提醒：裸写的大整数超出安全整数范围（格式化时会原样保留数字） */
   | 'bigNumber'
 
 export interface LooseParseResult {
@@ -30,9 +35,14 @@ export interface LooseParseResult {
   repairs: LooseRepair[]
 }
 
-const IDENT_START = /[A-Za-z_$]/
-const IDENT_PART = /[A-Za-z0-9_$-]/
-const NUMBER_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
+// 支持中文等 Unicode 属性名 / 无引号字符串（例如 {姓名:"张三"}）
+const IDENT_START = /[\p{L}\p{Nl}\p{Nd}_$]/u
+const IDENT_PART = /[\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}_$.-]/u
+const IDENT_VALUE_START = /[\p{L}\p{Nl}_$]/u
+const NUMBER_RE = /[+-]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/y
+const STANDARD_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+const LOOSE_WS_EXTRA = /[\u200b\u200c\u200d\u2060]/
+const BIGINT_PREFIX = '__ASTRO_BIGINT_'
 
 /** 结构位置上的全角字符 → 对应 ASCII。字符串内部不做这层替换 */
 const FULLWIDTH_ASCII: Record<string, string> = {
@@ -101,6 +111,17 @@ class LooseJsonParser {
         this.index += 1
         continue
       }
+      if (ch === '\uFEFF') {
+        this.repairs.add('bom')
+        this.index += 1
+        continue
+      }
+      if (/\s/.test(ch) || LOOSE_WS_EXTRA.test(ch)) {
+        // Word / 网页复制常带 NBSP、全角空格、零宽字符，严格 JSON 会直接失败
+        this.repairs.add('whitespace')
+        this.index += 1
+        continue
+      }
       const next = this.text[this.index + 1]
       if (ch === '/' && next === '/') {
         this.repairs.add('comment')
@@ -156,20 +177,40 @@ class LooseJsonParser {
     if (this.at('[')) return this.parseArray()
     const quote = QUOTE_FAMILY[ch]
     if (quote) return this.parseString(quote)
-    if (ch === '-' || (ch >= '0' && ch <= '9')) return this.parseNumber()
-    if (this.text.startsWith('true', this.index)) {
-      this.index += 4
-      return true
+    if (this.numberStart()) return this.parseNumber()
+    if (IDENT_VALUE_START.test(ch)) return this.parseBareValue()
+    throw this.error('无法识别的值')
+  }
+
+  private numberStart(): boolean {
+    const ch = this.text[this.index]
+    if (ch === undefined) return false
+    if ((ch >= '0' && ch <= '9') || ch === '-' || ch === '+') return true
+    return ch === '.' && this.text[this.index + 1] !== undefined && this.text[this.index + 1] >= '0' && this.text[this.index + 1] <= '9'
+  }
+
+  /** 无引号的值：支持 true / false / null（含 Python 的 True / False / None）与普通裸字符串 */
+  private parseBareValue(): unknown {
+    const start = this.index
+    while (this.index < this.text.length) {
+      const ch = this.text[this.index]
+      if (/\s/.test(ch) || ch === ',' || ch === '}' || ch === ']') break
+      if (ch === '/' && (this.text[this.index + 1] === '/' || this.text[this.index + 1] === '*')) break
+      this.index += 1
     }
-    if (this.text.startsWith('false', this.index)) {
-      this.index += 5
-      return false
+    const raw = this.text.slice(start, this.index)
+    if (!raw) throw this.error('无法识别的值')
+    const lower = raw.toLowerCase()
+    if (lower === 'true' || lower === 'false' || lower === 'null') {
+      if (raw !== lower) this.repairs.add('nonStandardLiteral')
+      return lower === 'true' ? true : lower === 'false' ? false : null
     }
-    if (this.text.startsWith('null', this.index)) {
-      this.index += 4
+    if (raw === 'None' || raw === 'none' || raw === 'undefined') {
+      this.repairs.add('nonStandardLiteral')
       return null
     }
-    throw this.error('无法识别的值')
+    this.repairs.add('unquotedString')
+    return raw
   }
 
   private parseObject(): Record<string, unknown> {
@@ -189,6 +230,12 @@ class LooseJsonParser {
       if (this.at(',')) {
         this.expect(',')
         this.skipTrivia()
+        // 多余的连续逗号按尾逗号处理，避免用户手写 ",," 直接失败
+        while (this.at(',')) {
+          this.repairs.add('trailingComma')
+          this.expect(',')
+          this.skipTrivia()
+        }
         // 尾逗号：逗号后面直接是右括号
         if (this.at('}')) {
           this.repairs.add('trailingComma')
@@ -201,8 +248,27 @@ class LooseJsonParser {
         this.expect('}')
         return result
       }
+      // 逗号换行漏写 / 每行一个属性：宽松补逗号，继续解析下一个属性
+      if (this.startsKey()) {
+        this.repairs.add('missingComma')
+        continue
+      }
       throw this.error('属性之间缺少逗号')
     }
+  }
+
+  private startsKey(): boolean {
+    const ch = this.text[this.index]
+    if (ch === undefined) return false
+    return Boolean(QUOTE_FAMILY[ch]) || IDENT_START.test(ch)
+  }
+
+  private startsValue(): boolean {
+    const ch = this.text[this.index]
+    if (ch === undefined) return false
+    if (this.at('{') || this.at('[') || QUOTE_FAMILY[ch]) return true
+    if (this.numberStart()) return true
+    return IDENT_VALUE_START.test(ch)
   }
 
   private parseArray(): unknown[] {
@@ -219,6 +285,11 @@ class LooseJsonParser {
       if (this.at(',')) {
         this.expect(',')
         this.skipTrivia()
+        while (this.at(',')) {
+          this.repairs.add('trailingComma')
+          this.expect(',')
+          this.skipTrivia()
+        }
         if (this.at(']')) {
           this.repairs.add('trailingComma')
           this.expect(']')
@@ -229,6 +300,10 @@ class LooseJsonParser {
       if (this.at(']')) {
         this.expect(']')
         return result
+      }
+      if (this.startsValue()) {
+        this.repairs.add('missingComma')
+        continue
       }
       throw this.error('元素之间缺少逗号')
     }
@@ -346,10 +421,19 @@ class LooseJsonParser {
     const matched = NUMBER_RE.exec(this.text)
     if (!matched) throw this.error('数字格式不正确')
     const literal = matched[0]
+    const after = this.text[this.index + literal.length]
+    if (after && /[A-Za-z_$\p{L}]/u.test(after)) throw this.error('数字格式不正确')
     this.index += literal.length
-    const value = Number(literal)
-    // 纯整数且超出安全范围：规范化后必然丢精度，只能提醒用户加引号
-    if (!/[.eE]/.test(literal) && !Number.isSafeInteger(value)) {
+    if (!STANDARD_NUMBER_RE.test(literal)) this.repairs.add('nonStandardNumber')
+    let value: number
+    if (/^[+-]?0[xX]/.test(literal)) {
+      const sign = literal.startsWith('-') ? -1 : 1
+      value = sign * Number.parseInt(literal.replace(/^[+-]?0[xX]/, ''), 16)
+    } else {
+      value = Number(literal)
+    }
+    // 纯整数且超出安全范围：提醒用户注意精度（格式化时会原样保留写法）
+    if (/^[+-]?\d+$/.test(literal) && !Number.isSafeInteger(value)) {
       this.repairs.add('bigNumber')
     }
     return value
@@ -401,7 +485,91 @@ export function describeLooseRepairs(repairs: LooseRepair[]): string {
     fullwidth: '全角标点',
     bom: 'BOM 头',
     semicolon: '尾随分号',
+    missingComma: '缺少逗号',
+    nonStandardNumber: '非标准数字',
+    nonStandardLiteral: '非标准字面量',
+    unquotedString: '无引号字符串',
+    whitespace: '特殊空白字符',
     bigNumber: '大整数精度',
   }
   return repairs.map((item) => labels[item]).join('、')
+}
+
+/** 从解析错误信息里提取行列位置（兼容宽松解析的中文提示与浏览器原生 JSON 报错） */
+export function extractJsonErrorLocation(message: string): { line: number; column: number } | null {
+  const chinese = /第\s*(\d+)\s*行第\s*(\d+)\s*列/.exec(message)
+  if (chinese) return { line: Number(chinese[1]), column: Number(chinese[2]) }
+  const english = /\(line\s+(\d+)\s+column\s+(\d+)\)/i.exec(message)
+  if (english) return { line: Number(english[1]), column: Number(english[2]) }
+  return null
+}
+
+export interface BigNumberMask {
+  text: string
+  literals: string[]
+}
+
+/**
+ * 把超出安全整数范围的整数字面量临时替换为字符串占位符。
+ *
+ * 严格 JSON.parse 能接受 19 位整数，但会静默丢精度；格式化时先保护起来，
+ * 输出 JSON 后再还原成原始数字写法，避免「格式化一下 ID 就变了」。
+ */
+export function maskBigNumbers(text: string): BigNumberMask {
+  const literals: string[] = []
+  let out = ''
+  let quote: string | null = null
+  let escaped = false
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (quote) {
+      out += ch
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === quote) quote = null
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '“' || ch === '‘') {
+      quote = ch === '“' ? '”' : '’'
+      out += ch
+      i += 1
+      continue
+    }
+    const prev = text[i - 1]
+    if ((ch === '-' || (ch >= '0' && ch <= '9')) && !(prev && /[A-Za-z0-9_$.]/.test(prev))) {
+      const match = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i))
+      if (match) {
+        const literal = match[0]
+        if (/^-?\d+$/.test(literal) && !Number.isSafeInteger(Number(literal))) {
+          const placeholder = `"${BIGINT_PREFIX}${literals.length}__"`
+          literals.push(literal)
+          out += placeholder
+        } else {
+          out += literal
+        }
+        i += literal.length
+        continue
+      }
+    }
+    out += ch
+    i += 1
+  }
+  return { text: out, literals }
+}
+
+export function restoreBigNumbers(formatted: string, mask: BigNumberMask): string {
+  if (!mask.literals.length) return formatted
+  let out = formatted
+  mask.literals.forEach((literal, index) => {
+    out = out.split(`"${BIGINT_PREFIX}${index}__"`).join(literal)
+  })
+  return out
 }

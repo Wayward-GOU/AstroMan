@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { usePageActive } from '@/composables/usePageActive'
 import { message } from 'ant-design-vue'
 import type { Dayjs } from 'dayjs'
 import { ClockCircleOutlined, DeleteOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
@@ -15,6 +16,8 @@ import { historyDiagnosePrompt } from '@/utils/aiScenarios'
 import * as api from '@/api'
 import type { CleanupResult, HistoryItem, HistoryStats, RequestTimings } from '@/types/models'
 
+defineOptions({ name: 'History' })
+
 const router = useRouter()
 const tabs = useTabsStore()
 
@@ -24,7 +27,9 @@ const loading = ref(true)
 const keyword = usePageState('history.keyword', '')
 const displayLimit = usePageState('history.limit', 500)
 
-onMounted(load)
+usePageActive(() => {
+  void load()
+})
 
 watch(displayLimit, () => {
   void load()
@@ -37,8 +42,8 @@ async function load() {
       api.historyList(displayLimit.value),
       api.historyStats(),
     ])
-    items.value = list
-    stats.value = overview
+    items.value = Array.isArray(list) ? list : []
+    stats.value = overview ?? null
   } catch (e) {
     message.error(String(e))
   } finally {

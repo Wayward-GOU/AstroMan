@@ -3,13 +3,14 @@ import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { CopyOutlined } from '@ant-design/icons-vue'
 import * as api from '@/api'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { formatDateTime } from '@/utils/datetime'
 import type { IpLookupInfo } from '@/types/models'
 import { copyToClipboard } from '@/utils/clipboard'
 
 const presets = ['8.8.8.8', '1.1.1.1', '114.114.114.114', '223.5.5.5']
 
-const queryIp = ref('')
+const queryIp = useToolDraft('ip-lookup', 'query', '')
 const loading = ref(false)
 const error = ref('')
 const info = ref<IpLookupInfo | null>(null)

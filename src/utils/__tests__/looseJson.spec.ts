@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { checkJsonBody, describeLooseRepairs, parseLooseJson } from '@/utils/looseJson'
+import {
+  checkJsonBody,
+  describeLooseRepairs,
+  extractJsonErrorLocation,
+  parseLooseJson,
+} from '@/utils/looseJson'
 
 describe('parseLooseJson', () => {
   it('严格 JSON 原样解析且不产生修复项', () => {
@@ -89,6 +94,49 @@ describe('parseLooseJson', () => {
   it('裸写的大整数标记为 bigNumber，安全整数不标记', () => {
     expect(parseLooseJson('{"id":1067132549934354559}').repairs).toEqual(['bigNumber'])
     expect(parseLooseJson('{"id":1234567890}').repairs).toEqual([])
+  })
+
+  it('逗号写在下一行属于合法 JSON，不产生修复项', () => {
+    const out = parseLooseJson('{\n  "a": 1\n  ,\n  "b": 2\n}')
+    expect(out.value).toEqual({ a: 1, b: 2 })
+    expect(out.repairs).toEqual([])
+  })
+
+  it('漏写逗号 / 每行一个属性时自动补逗号并提示', () => {
+    const obj = parseLooseJson('{\n  "a": 1\n  "b": 2\n  "c": {\n    "d": 3\n    "e": 4\n  }\n}')
+    expect(obj.value).toEqual({ a: 1, b: 2, c: { d: 3, e: 4 } })
+    expect(obj.repairs).toEqual(['missingComma'])
+    expect(parseLooseJson('[1\n2\n3]').value).toEqual([1, 2, 3])
+    expect(parseLooseJson('[1\n2]').repairs).toEqual(['missingComma'])
+  })
+
+  it('连续多余逗号也能按尾逗号处理', () => {
+    expect(parseLooseJson('{"a":1,,}').value).toEqual({ a: 1 })
+    expect(parseLooseJson('[1,,]').value).toEqual([1])
+  })
+
+  it('支持中文无引号属性名与无引号字符串值', () => {
+    const out = parseLooseJson('{姓名:张三, 年龄:18, active:True, memo:null}')
+    expect(out.value).toEqual({ 姓名: '张三', 年龄:18, active:true, memo:null })
+    expect(out.repairs).toEqual(['bareKey', 'unquotedString', 'nonStandardLiteral'])
+  })
+
+  it('支持 .5 / +1 / 1. / 0x10 / 前导零等非标准数字写法', () => {
+    const out = parseLooseJson('{a:.5,b:+2,c:1.,d:0x10,e:007}')
+    expect(out.value).toEqual({ a:0.5, b:2, c:1, d:16, e:7 })
+    expect(out.repairs).toEqual(['bareKey', 'nonStandardNumber'])
+  })
+
+  it('NBSP 等特殊空白字符也能正常解析', () => {
+    const out = parseLooseJson('{"a":1\u00a0,\u200b"b":2}')
+    expect(out.value).toEqual({ a: 1, b: 2 })
+    expect(out.repairs).toEqual(['whitespace'])
+  })
+
+  it('从报错信息提取行列位置', () => {
+    expect(extractJsonErrorLocation('缺少「:」（第 2 行第 5 列）')).toEqual({ line: 2, column: 5 })
+    expect(extractJsonErrorLocation("Expected ':' (line 3 column 7)")).toEqual({ line: 3, column: 7 })
+    expect(extractJsonErrorLocation('普通错误')).toBeNull()
   })
 })
 

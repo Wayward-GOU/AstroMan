@@ -482,11 +482,15 @@ function clearDecoded() {
               :style="{ width: '70px' }"
             />
           </label>
-          <label class="qr-control">
+          <label
+            class="qr-control"
+            :title="logoImage ? '已添加 Logo，容错级别固定为 H 以保证可识别率' : undefined"
+          >
             <span>容错</span>
             <a-select
               v-model:value="style.level"
               size="small"
+              :disabled="Boolean(logoImage)"
               :options="levelOptions"
               :style="{ width: '86px' }"
             />

@@ -46,21 +46,23 @@ export function subnetInfo(input: string): SubnetInfo {
   const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
   const network = (ipLong & mask) >>> 0
   const broadcast = (network | (~mask >>> 0)) >>> 0
-  const hostCount = prefix >= 31 ? Math.max(1, 2 ** (32 - prefix) - 2 + (prefix === 32 ? 1 : 0)) : 2 ** (32 - prefix) - 2
+  const hostCount = prefix === 32 ? 1 : prefix === 31 ? 2 : 2 ** (32 - prefix) - 2
   const firstHost = prefix >= 31 ? network : (network + 1) >>> 0
   const lastHost = prefix >= 31 ? broadcast : (broadcast - 1) >>> 0
 
-  const firstOctet = network >>> 24
+  const firstOctet = (ipLong >>> 24) & 0xff
+  const secondOctet = (ipLong >>> 16) & 0xff
   const ipClass =
     firstOctet < 128 ? 'A 类' : firstOctet < 192 ? 'B 类' : firstOctet < 224 ? 'C 类' : firstOctet < 240 ? 'D 类（组播）' : 'E 类（保留）'
 
   let scope = '公网地址'
   if (firstOctet === 10) scope = '私有地址（10.0.0.0/8）'
-  else if (firstOctet === 172 && (network >>> 16 & 0xff) >= 16 && (network >>> 16 & 0xff) <= 31) scope = '私有地址（172.16.0.0/12）'
-  else if (firstOctet === 192 && (network >>> 16 & 0xff) === 168) scope = '私有地址（192.168.0.0/16）'
-  else if (network === 0x7f000000) scope = '回环地址'
-  else if (network === 0xa9fe0000) scope = '链路本地地址（169.254.0.0/16）'
-  else if ((network >>> 24) === 100 && ((network >>> 16) & 0xff) >= 64 && ((network >>> 16) & 0xff) <= 127) scope = '运营商级 NAT'
+  else if (firstOctet === 172 && secondOctet >= 16 && secondOctet <= 31) scope = '私有地址（172.16.0.0/12）'
+  else if (firstOctet === 192 && secondOctet === 168) scope = '私有地址（192.168.0.0/16）'
+  else if (firstOctet === 127) scope = '回环地址'
+  else if (firstOctet === 169 && secondOctet === 254) scope = '链路本地地址（169.254.0.0/16）'
+  else if (firstOctet === 100 && secondOctet >= 64 && secondOctet <= 127) scope = '运营商级 NAT'
+  else if (firstOctet === 0) scope = '本网络 / 保留地址'
 
   return {
     cidr: `${longToIp(network)}/${prefix}`,

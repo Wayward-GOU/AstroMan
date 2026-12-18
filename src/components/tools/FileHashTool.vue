@@ -65,7 +65,9 @@ function crc32OfBytes(bytes: Uint8Array): string {
   return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0').toUpperCase()
 }
 
+let hashSeq = 0
 async function handleFile(file: File) {
+  const seq = ++hashSeq
   error.value = ''
   rows.value = []
   fileName.value = file.name
@@ -74,27 +76,30 @@ async function handleFile(file: File) {
   running.value = true
   try {
     const buffer = await file.arrayBuffer()
+    if (seq !== hashSeq) return
     const bytes = new Uint8Array(buffer)
     const [sha1, sha256, sha512] = await Promise.all([
       crypto.subtle.digest('SHA-1', buffer),
       crypto.subtle.digest('SHA-256', buffer),
       crypto.subtle.digest('SHA-512', buffer),
     ])
+    const md5 = await md5OfFile(file)
+    if (seq !== hashSeq) return
     const hex = (value: ArrayBuffer) =>
       Array.from(new Uint8Array(value))
         .map((byte) => byte.toString(16).padStart(2, '0'))
         .join('')
     rows.value = [
-      { label: 'MD5', value: await md5OfFile(file) },
+      { label: 'MD5', value: md5 },
       { label: 'SHA-1', value: hex(sha1) },
       { label: 'SHA-256', value: hex(sha256) },
       { label: 'SHA-512', value: hex(sha512) },
       { label: 'CRC32', value: crc32OfBytes(bytes) },
     ]
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err)
+    if (seq === hashSeq) error.value = err instanceof Error ? err.message : String(err)
   } finally {
-    running.value = false
+    if (seq === hashSeq) running.value = false
   }
 }
 

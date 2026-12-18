@@ -17,6 +17,29 @@ md.renderer.rules.link_open = (tokens, index, options, env, self) => {
   return self.renderToken(tokens, index, options)
 }
 
+// 任务列表：把列表项开头的 [ ] / [x] 渲染为只读复选框
+md.core.ruler.after('inline', 'task-list', (state) => {
+  const tokens = state.tokens
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]
+    if (token.type !== 'inline' || !token.children?.length) continue
+    const paragraph = tokens[index - 1]
+    const listItem = tokens[index - 2]
+    if (!paragraph || paragraph.type !== 'paragraph_open') continue
+    if (!listItem || listItem.type !== 'list_item_open') continue
+    const first = token.children[0]
+    if (!first || first.type !== 'text') continue
+    const match = /^\[([ xX])\]\s/.exec(first.content)
+    if (!match) continue
+    const checked = match[1].toLowerCase() === 'x'
+    first.content = first.content.slice(match[0].length)
+    const box = new state.Token('html_inline', '', 0)
+    box.content = `<input type="checkbox" class="md-task-box" disabled${checked ? ' checked' : ''}> `
+    token.children.unshift(box)
+    listItem.attrJoin('class', 'task-list-item')
+  }
+})
+
 /**
  * 渲染结果 LRU 缓存。
  *

@@ -6,16 +6,17 @@ import CodeArea from '@/components/CodeArea.vue'
 import SplitLayoutSwitch from '@/components/split/SplitLayoutSwitch.vue'
 import SplitPane from '@/components/split/SplitPane.vue'
 import { useSplitLayout } from '@/composables/useSplitLayout'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { formatCodeByLanguage, type CodeLanguage, type FormatMode } from '@/tools/formatters'
 import { copyToClipboard } from '@/utils/clipboard'
 
 const { direction, isVertical, setDirection, ratioKey } = useSplitLayout('astroman:tools:codefmt')
 
-const language = ref<CodeLanguage>('js')
-const mode = ref<FormatMode>('pretty')
-const indent = ref(2)
-const input = ref('')
-const output = ref('')
+const language = useToolDraft<CodeLanguage>('code-format', 'language', 'js')
+const mode = useToolDraft<FormatMode>('code-format', 'mode', 'pretty')
+const indent = useToolDraft<number>('code-format', 'indent', 2)
+const input = useToolDraft('code-format', 'input', '')
+const output = useToolDraft('code-format', 'output', '')
 const error = ref('')
 
 const LANGUAGE_OPTIONS: Array<{ label: string; value: CodeLanguage }> = [

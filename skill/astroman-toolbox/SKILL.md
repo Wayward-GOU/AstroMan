@@ -1,30 +1,30 @@
 ---
 name: astroman-toolbox
-description: AstroMan 离线工具箱（9 分类 / 92 个工具）的开发规范。新增或修改工具、调整注册表与搜索、改收藏与最近使用、同步工具清单文档时使用。触发词：工具箱、离线工具、registry、ToolDef、ToolWorkbench、JSONPath、JWT 验签、TOTP、造数、脱敏、二维码。
+description: AstroMan 离线工具箱（9 分类 / 98 个工具）的开发规范。新增或修改工具、调整注册表与搜索、改收藏与最近使用、同步工具清单文档时使用。触发词：工具箱、离线工具、registry、ToolDef、ToolWorkbench、JSONPath、JWT 验签、TOTP、造数、数据工厂、脱敏、二维码、cURL、chmod。
 ---
 
 # 离线工具箱
 
-92 个工具、9 个分类，全部本机计算，不联网（IP 查询是唯一例外，走用户配置的网络）。所有实现必须有纯函数层，页面只负责交互。
+98 个工具、9 个分类，全部本机计算，不联网（IP 查询是唯一例外，走用户配置的网络）。所有实现必须有纯函数层，页面只负责交互。工具输入草稿用 `composables/useToolDraft.ts`（sessionStorage）按工具缓存，`ToolWorkbench` 与主要组件工具都已接入。
 
 ## 规模与分类（改数量先改这里，再改 `docs/guides/toolbox.md`）
 
 | 分类 id | 名称 | 数量 |
 |---|---|---|
-| `json` | JSON | 21 |
+| `json` | JSON | 24 |
 | `format` | 格式化转换 | 2 |
 | `crypto` | 加密编码 | 22 |
 | `text` | 文本处理 | 14 |
 | `calc` | 计算换算 | 10 |
-| `dev` | 开发辅助 | 7 |
+| `dev` | 开发辅助 | 10 |
 | `network` | 网络工具 | 7 |
 | `qr` | 二维码 | 2 |
 | `reference` | 查询手册 | 7 |
 
-合计 **92**。核对方法（`id:` 同时匹配分类与工具，别被 101 这个数骗到）：
+合计 **98**。核对方法（`id:` 同时匹配分类与工具，别被 107 这个数骗到）：
 
 ```bash
-grep -o "id: '[a-z0-9-]*'" src/tools/registry.ts | sort -u | wc -l      # 101 = 92 工具 + 9 分类
+grep -o "id: '[a-z0-9-]*'" src/tools/registry.ts | sort -u | wc -l      # 107 = 98 工具 + 9 分类
 grep -o "category: '[a-z]*'" src/tools/registry.ts | sort | uniq -c     # 每个分类的工具数
 ```
 
@@ -34,16 +34,18 @@ grep -o "category: '[a-z]*'" src/tools/registry.ts | sort | uniq -c     # 每个
 |---|---|
 | `src/tools/types.ts` | 契约：`ToolDef` / `ToolCategory` / `SimpleTool` / `ToolOption` |
 | `src/tools/registry.ts` | `TOOLS` 数组、`TOOL_CATEGORIES`、`TOOL_MAP`、`searchTools()`、`toolsByCategory()` |
-| `src/tools/<域>.ts` | 纯函数实现：`transforms` / `converters` / `crypto` / `encoding` / `calc` / `entity` / `devtools` / `network` / `netparse` / `jsonpath` / `jsondiff` / `schema` / `jwtverify` / `otp` / `mask` / `datagen` / `idgen` / `qrcode` / `formatters` / `textbox` / `reference` |
-| `src/components/tools/` | 20 个复杂工具组件 + `ToolWorkbench.vue`（纯函数工具的通用外壳） |
+| `src/tools/<域>.ts` | 纯函数实现：`transforms` / `converters` / `crypto` / `encoding` / `calc` / `entity` / `devtools` / `network` / `netparse` / `jsonpath` / `jsondiff` / `schema` / `jwtverify` / `otp` / `mask` / `datagen` / `datafactory` / `idgen` / `qrcode` / `formatters` / `textbox` / `reference` / `curlcode` / `chmod` |
+| `src/components/tools/` | 21 个复杂工具组件 + `ToolWorkbench.vue`（纯函数工具的通用外壳） |
 | `src/views/Tools.vue` | 搜索、分类导航、收藏 / 最近使用、`?tool=<id>` 深链 |
 | `src/stores/toolPrefs.ts` | 收藏（上限 20）与最近使用（上限 10），键 `astroman.tool.favorites` / `astroman.tool.recent` |
-| `src/tools/__tests__/toolbox.spec.ts` | 40 条单测：JSONPath、diff、Schema、编码往返、脱敏、造数校验位、ULID、UA / HTTP 解析、TOTP 向量、JWT 验签 |
+| `src/tools/__tests__/toolbox.spec.ts` | 73 条单测：JSONPath、diff、Schema、编码往返、脱敏、造数校验位、ULID、UA / HTTP 解析、TOTP 向量、JWT 验签、cURL 转代码、chmod，以及转换器 / 格式化 / MyBatis / Markdown 任务列表等回归 |
+| `src/tools/__tests__/datafactory.spec.ts` | 12 条单测：数据工厂预设模板、固定字段保留、字段名自动填充、扩展占位符、批量手机号 / 身份证 / 银行卡、数组占位符、JSONL / CSV 与错误提示 |
+| `src/tools/__tests__/jwt-sign.spec.ts` | 3 条单测：JWT 签发时保留显式 exp、自动补全 iat / exp 与错误提示 |
 | `docs/guides/toolbox.md` | 面向用户的清单，按分类逐条列能力 |
 
 ## 两种接入方式
 
-**纯函数工具**（当前 64 个）——`simple.run` 同步或异步返回字符串，由 `ToolWorkbench` 统一渲染：
+**纯函数工具**（当前 69 个）——`simple.run` 同步或异步返回字符串，由 `ToolWorkbench` 统一渲染：
 
 ```ts
 {
@@ -63,9 +65,17 @@ grep -o "category: '[a-z]*'" src/tools/registry.ts | sort | uniq -c     # 每个
 }
 ```
 
-需要多个输入框时用 `simple.options`（`select` / `input` / `switch` / `number`，每项有 `key` / `label` / `default`，可给 `options` 枚举）；`run(input, options)` 第二参即当前选项值。
+需要多个输入框时用 `simple.options`（`select` / `input` / `switch` / `number`，每项有 `key` / `label` / `default`，可给 `options` 枚举；`number` 可用 `min` / `max` / `step` 覆盖默认 1..4096）；`run(input, options)` 第二参即当前选项值。`ToolWorkbench` 自带输入 / 输出 / 选项按工具 id 的草稿缓存与 `Ctrl / ⌘ + Enter` 执行。
 
-**组件工具**（当前 28 个）——需要文件、画布、多栏联动或自定义排版时用 `component: () => import('@/components/tools/XxxTool.vue')` 懒加载，`props` 传初始值。组件里也**不要**写业务算法，调 `src/tools/*.ts`。
+**组件工具**（当前 29 个）——需要文件、画布、多栏联动或自定义排版时用 `component: () => import('@/components/tools/XxxTool.vue')` 懒加载，`props` 传初始值。组件里也**不要**写业务算法，调 `src/tools/*.ts`。组件内用 `useToolDraft('<tool-id>', '<field>', 默认值)` 单独缓存每个输入（密钥 / Token 等敏感字段不落盘）。
+
+### 数据工厂（`src/tools/datafactory.ts` + `components/tools/DataFactoryTool.vue`）
+
+- 模板是 JSON；字符串外直接写占位符会被 `quoteBarePlaceholders()` 自动包引号，字符串内整串只有一个占位符时保留类型（`{{int:1,10}}` → 数字、`{{bool}}` → 布尔），混排时按字符串拼接
+- 按字段名自动填充（默认开启，`FactoryOptions.autoFill` / UI 勾选「按字段名自动填充」）：空字符串或 `null` 字段会按字段名推断，如 `mobile` / `userPhone` → 手机号、`idCard` / `idCardNo` → 身份证、`bankCard` / `bankAccount` → 银行卡、`name` / `email` / `address` / `age` / `price` / `birthday` 等；规则表 `FIELD_TOKEN_RULES` 同时兼容中文与复数形式（`phones` 数组元素自动填手机号）；关闭时保持空字段原样
+- 占位符：`name` / `phone` / `idcard` / `bankcard` / `email` / `address` / `province` / `city` / `region` / `company` / `uscc` / `ip` / `uuid` / `bool` / `int` / `float` / `string` / `enum` / `date` / `datetime` / `qq` / `postcode` / `mac` / `url` / `color` / `password` / `token` / `lat` / `lng` / `phones` / `idcards` / `bankcards` / `names` / `emails` / `array`；未知占位符必须抛错，不要静默返回空串；`{{float}}` 非法区间参数也要抛错
+- 固定字段原样保留；证书 / 卡号 / 手机号复用 `datagen.ts` 的生成器，保证校验位真实有效（银行卡 19 位通过 Luhn）；批量数组用 `uniqueValues` 去重
+- 输出 `json` / `jsonl` / `csv` 三种格式；预设（用户资料、订单固定字段、按字段名自动生成、批量手机号 / 身份证 / 银行卡等）定义在 `DATA_FACTORY_PRESETS`，占位符速查表在 `DATA_FACTORY_TOKENS`
 
 ## 新增一个工具
 

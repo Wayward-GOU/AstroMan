@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { CopyOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import CodeArea from '@/components/CodeArea.vue'
@@ -9,9 +9,25 @@ import { copyToClipboard } from '@/utils/clipboard'
 
 const token = ref('')
 const error = ref('')
+// 过期状态随当前时间刷新，避免页面挂着时一直显示旧的「有效」
+const now = ref(Math.floor(Date.now() / 1000))
+let timer: ReturnType<typeof setInterval> | undefined
+
+onMounted(() => {
+  timer = setInterval(() => {
+    now.value = Math.floor(Date.now() / 1000)
+  }, 30000)
+})
+
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+})
 
 const parts = computed<JwtParts | null>(() => {
-  if (!token.value.trim()) return null
+  if (!token.value.trim()) {
+    error.value = ''
+    return null
+  }
   try {
     error.value = ''
     return decodeJwt(token.value)
@@ -35,7 +51,7 @@ const claims = computed(() => {
     if (payload.nbf !== undefined) rows.push({ key: 'nbf 生效时间', value: formatTime(payload.nbf) })
     if (payload.exp !== undefined) {
       const exp = Number(payload.exp)
-      const left = exp - Math.floor(Date.now() / 1000)
+      const left = exp - now.value
       rows.push({
         key: 'exp 过期时间',
         value: `${formatTime(payload.exp)} ${left > 0 ? `（剩余 ${Math.ceil(left / 60)} 分钟）` : '（已过期）'}`,
@@ -56,7 +72,7 @@ const status = computed(() => {
   try {
     const payload = JSON.parse(parts.value.payload) as Record<string, unknown>
     if (typeof payload.exp !== 'number') return { ok: true, text: '未设置过期时间' }
-    const left = Number(payload.exp) - Math.floor(Date.now() / 1000)
+    const left = Number(payload.exp) - now.value
     if (left <= 0) return { ok: false, text: `已过期 ${Math.ceil(-left / 60)} 分钟` }
     if (left < 300) return { ok: false, text: `即将过期（剩余 ${left} 秒）` }
     return { ok: true, text: `有效，剩余 ${Math.ceil(left / 60)} 分钟` }

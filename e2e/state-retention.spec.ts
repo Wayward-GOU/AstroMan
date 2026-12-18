@@ -24,6 +24,38 @@ test.describe('页面状态保留', () => {
     expect(after).toBe(before)
   })
 
+  test('工具箱：切换工具与切页返回后输入草稿仍在', async ({ app, page }) => {
+    await app.goto('/tools')
+    await page.locator('.tool-card', { hasText: 'JSON 格式化' }).click()
+    const editor = page.locator('.cm-content').first()
+    await editor.click()
+    await page.keyboard.insertText('{"name":"astro"}')
+    await expect(editor).toContainText('"astro"')
+    await page.waitForTimeout(260)
+
+    // 返回工具列表再进入同一工具，草稿从 sessionStorage 恢复
+    await page.locator('.tools-back').click()
+    await page.locator('.tool-card', { hasText: 'JSON 格式化' }).click()
+    await expect(page.locator('.cm-content').first()).toContainText('"astro"')
+
+    // 切到其他页面再回来，仍停留在该工具且内容还在
+    await page.locator('.nav-item', { hasText: '设置' }).click()
+    await page.locator('.nav-item', { hasText: '工具箱' }).click()
+    await expect(page.locator('.cm-content').first()).toContainText('"astro"')
+  })
+
+  test('工具箱：数据工厂可用并按模板生成', async ({ app, page }) => {
+    await app.goto('/tools?tool=data-factory')
+    await expect(page.locator('.tools-detail-title h2')).toContainText('数据工厂')
+    const editors = page.locator('.cm-content')
+    await expect(editors).toHaveCount(2)
+    await expect(editors.nth(1)).toContainText('"phone"')
+    await page.getByRole('button', { name: /批量手机号/ }).click()
+    await page.waitForTimeout(200)
+    const output = (await editors.nth(1).innerText()).trim()
+    expect(output).toMatch(/1[3-9]\d{9}/)
+  })
+
   test('自动化测试：切页返回仍停留在原套件', async ({ app, page }) => {
     await app.goto('/automation')
     await page.locator('.suite-item', { hasText: '冒烟套件' }).click()

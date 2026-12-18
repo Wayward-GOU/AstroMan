@@ -4,10 +4,11 @@ import { message } from 'ant-design-vue'
 import { CopyOutlined } from '@ant-design/icons-vue'
 import { ipRange, subnetInfo, type SubnetInfo } from '@/tools/network'
 import { ipToBin } from '@/tools/network'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { copyToClipboard } from '@/utils/clipboard'
 
-const input = ref('192.168.1.10/24')
-const showRange = ref(false)
+const input = useToolDraft('subnet', 'input', '192.168.1.10/24')
+const showRange = useToolDraft('subnet', 'show-range', false)
 const error = ref('')
 
 const info = computed<SubnetInfo | null>(() => {

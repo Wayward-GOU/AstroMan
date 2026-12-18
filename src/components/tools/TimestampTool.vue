@@ -1,22 +1,42 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { CopyOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { timestampInfo } from '@/tools/calc'
 import { copyToClipboard } from '@/utils/clipboard'
 
-const input = ref('')
-const dateInput = ref('')
+const input = useToolDraft('timestamp', 'input', '')
+const dateInput = useToolDraft('timestamp', 'date-input', '')
 const error = ref('')
+// 留空时展示当前时间，按秒刷新
+const tick = ref(Date.now())
+let timer: ReturnType<typeof setInterval> | undefined
 
-const rows = computed<Array<{ label: string; value: string }>>(() => {
+onMounted(() => {
+  timer = setInterval(() => {
+    if (!input.value.trim()) tick.value = Date.now()
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+})
+
+const rows = computed<Array<{ label: string; value: string; clickable: boolean }>>(() => {
+  void tick.value
   error.value = ''
   try {
     return timestampInfo(input.value)
       .split('\n')
       .map((line) => {
         const index = line.indexOf('：')
-        return { label: line.slice(0, index), value: line.slice(index + 1) }
+        const label = line.slice(0, index)
+        return {
+          label,
+          value: line.slice(index + 1),
+          clickable: label.includes('时间戳'),
+        }
       })
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -45,10 +65,11 @@ function fromDate() {
   input.value = String(Math.floor(date.getTime() / 1000))
 }
 
-function useValue(value: string) {
+function useValue(value: string, clickable: boolean) {
+  if (!clickable) return
   const digits = value.replace(/[^\d]/g, '')
   if (!digits) return
-  input.value = digits.length >= 13 ? digits.slice(0, 13) : digits
+  input.value = digits
 }
 
 async function copy(value: string) {
@@ -83,12 +104,18 @@ async function copy(value: string) {
     <div class="ts-list">
       <div v-for="row in rows" :key="row.label" class="ts-row">
         <span class="ts-label">{{ row.label }}</span>
-        <span class="ts-value mono" @click="useValue(row.value)">{{ row.value }}</span>
+        <span
+          class="ts-value mono"
+          :class="{ clickable: row.clickable }"
+          @click="useValue(row.value, row.clickable)"
+        >
+          {{ row.value }}
+        </span>
         <a-button type="link" size="small" @click="copy(row.value)"><CopyOutlined /></a-button>
       </div>
     </div>
 
-    <p class="ts-tip">点击任意时间值可将其填入输入框继续换算；时区跟随本机（当前为 Asia/Shanghai）。</p>
+    <p class="ts-tip">点击时间戳可将其填入输入框继续换算；留空时展示当前时间，时区跟随本机。</p>
   </div>
 </template>
 
@@ -147,11 +174,14 @@ async function copy(value: string) {
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  cursor: pointer;
   word-break: break-all;
 }
 
-.ts-value:hover {
+.ts-value.clickable {
+  cursor: pointer;
+}
+
+.ts-value.clickable:hover {
   color: var(--fm-primary);
 }
 

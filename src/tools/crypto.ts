@@ -73,7 +73,8 @@ export async function signJwt(
   }
   const now = Math.floor(Date.now() / 1000)
   if (!payload.iat) payload.iat = now
-  if (expireMinutes > 0) payload.exp = now + Math.round(expireMinutes * 60)
+  // 用户显式写了 exp 时尊重原值，不再用有效期覆盖
+  if (payload.exp === undefined && expireMinutes > 0) payload.exp = now + Math.round(expireMinutes * 60)
   const header = base64UrlEncode(JSON.stringify({ alg: algorithm, typ: 'JWT' }))
   const body = base64UrlEncode(JSON.stringify(payload))
   const signingInput = `${header}.${body}`
@@ -115,21 +116,35 @@ export interface RegexResult {
 
 export function runRegex(pattern: string, flags: string, text: string): RegexResult {
   if (!pattern) throw new Error('请填写正则表达式')
-  const uniqueFlags = Array.from(new Set((flags || 'g').replace(/[^gimsuy]/g, '') + 'g')).join('')
+  const cleaned = (flags || '').replace(/[^gimsuy]/g, '')
+  const uniqueFlags = Array.from(new Set(cleaned)).join('')
   const regex = new RegExp(pattern, uniqueFlags)
   const matches: RegexMatch[] = []
   let match: RegExpExecArray | null
   let guard = 0
-  while ((match = regex.exec(text)) !== null) {
-    matches.push({
-      index: match.index,
-      text: match[0],
-      groups: match.slice(1).map((item) => item ?? ''),
-      named: { ...(match.groups ?? {}) },
-    })
-    if (match[0] === '') regex.lastIndex += 1
-    guard += 1
-    if (guard > 5000) break
+  // 未开启 g 时只取第一处，避免非全局正则无限重复同一匹配
+  if (uniqueFlags.includes('g')) {
+    while ((match = regex.exec(text)) !== null) {
+      matches.push({
+        index: match.index,
+        text: match[0],
+        groups: match.slice(1).map((item) => item ?? ''),
+        named: { ...(match.groups ?? {}) },
+      })
+      if (match[0] === '') regex.lastIndex += 1
+      guard += 1
+      if (guard > 5000) break
+    }
+  } else {
+    match = regex.exec(text)
+    if (match) {
+      matches.push({
+        index: match.index,
+        text: match[0],
+        groups: match.slice(1).map((item) => item ?? ''),
+        named: { ...(match.groups ?? {}) },
+      })
+    }
   }
   if (!matches.length) {
     return { matches, text: '没有匹配到内容' }

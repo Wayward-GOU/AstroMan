@@ -1,6 +1,6 @@
 /* JSON / SQL 生成实体类：Java、C#、Go、TypeScript */
 
-export type EntityTarget = 'java' | 'csharp' | 'go' | 'ts'
+export type EntityTarget = 'java' | 'csharp' | 'go' | 'ts' | 'python' | 'kotlin' | 'swift'
 
 interface FieldType {
   kind: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array' | 'any'
@@ -11,6 +11,8 @@ interface FieldType {
 
 interface ModelField {
   name: string
+  /** 原始 JSON 字段名，用于 Go 的 json tag 等需要保留原键名的场景 */
+  rawName: string
   type: FieldType
 }
 
@@ -69,7 +71,7 @@ function inferType(value: unknown, fieldName: string, classes: ModelClass[], use
     const innerUsed = new Set<string>()
     Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
       const name = uniqueName(camelCase(key), innerUsed)
-      model.fields.push({ name, type: inferType(item, key, classes, used) })
+      model.fields.push({ name, rawName: key, type: inferType(item, key, classes, used) })
     })
     classes.push(model)
     return { kind: 'object', className }
@@ -84,33 +86,34 @@ function inferType(value: unknown, fieldName: string, classes: ModelClass[], use
 
 function buildModel(value: unknown, rootName: string): { root: ModelClass; classes: ModelClass[] } {
   const classes: ModelClass[] = []
-  const used = new Set<string>()
-  const root: ModelClass = { name: pascalCase(rootName), fields: [] }
+  const rootClassName = pascalCase(rootName)
+  const used = new Set<string>([rootClassName])
+  const root: ModelClass = { name: rootClassName, fields: [] }
 
   if (Array.isArray(value)) {
     const first = value.find((item) => item !== null && typeof item === 'object')
     if (first) {
-      const itemType = inferType(first, rootName, classes, used)
+      const itemType = inferType(first, `${rootName}Item`, classes, used)
       if (itemType.kind === 'array') {
-        root.fields.push({ name: 'items', type: itemType })
+        root.fields.push({ name: 'items', rawName: 'items', type: itemType })
       } else {
-        root.fields.push({ name: 'items', type: { kind: 'array', item: itemType } })
+        root.fields.push({ name: 'items', rawName: 'items', type: { kind: 'array', item: itemType } })
       }
     } else {
-      root.fields.push({ name: 'items', type: { kind: 'array', item: { kind: 'any' } } })
+      root.fields.push({ name: 'items', rawName: 'items', type: { kind: 'array', item: { kind: 'any' } } })
     }
     return { root, classes }
   }
 
   if (value === null || typeof value !== 'object') {
-    root.fields.push({ name: 'value', type: inferType(value, 'value', classes, used) })
+    root.fields.push({ name: 'value', rawName: 'value', type: inferType(value, 'value', classes, used) })
     return { root, classes }
   }
 
   const innerUsed = new Set<string>()
   Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
     const name = uniqueName(camelCase(key), innerUsed)
-    root.fields.push({ name, type: inferType(item, key, classes, used) })
+    root.fields.push({ name, rawName: key, type: inferType(item, key, classes, used) })
   })
   return { root, classes }
 }
@@ -215,7 +218,7 @@ export function jsonToCsharp(
   if (options.namespace) {
     lines.push(`namespace ${options.namespace};`, '')
   }
-  if (classes.some((model) => model.fields.some((field) => field.type.kind === 'array'))) {
+  if ([root, ...classes].some((model) => model.fields.some((field) => field.type.kind === 'array'))) {
     lines.push('using System.Collections.Generic;', '')
   }
   const render = (model: ModelClass) => {
@@ -255,7 +258,7 @@ export function jsonToGo(text: string, options: { rootName?: string; packageName
   const render = (model: ModelClass) => {
     lines.push(`type ${model.name} struct {`)
     model.fields.forEach((field) => {
-      const jsonName = field.name
+      const jsonName = field.rawName || field.name
       lines.push(`\t${pascalCase(field.name)} ${goType(field.type)} \`json:"${jsonName}"\``)
     })
     lines.push('}', '')
@@ -298,6 +301,119 @@ export function jsonToTs(text: string, options: { rootName?: string }): string {
   return lines.join('\n').trim()
 }
 
+function pythonType(type: FieldType): string {
+  switch (type.kind) {
+    case 'string':
+      return 'str'
+    case 'integer':
+      return 'int'
+    case 'number':
+      return 'float'
+    case 'boolean':
+      return 'bool'
+    case 'object':
+      return type.className ?? 'Any'
+    case 'array':
+      return `List[${pythonType(type.item ?? { kind: 'any' })}]`
+    default:
+      return 'Any'
+  }
+}
+
+export function jsonToPython(text: string, options: { rootName?: string }): string {
+  const { root, classes } = buildModel(JSON.parse(text || '{}'), options.rootName || 'Root')
+  const lines: string[] = [
+    'from __future__ import annotations',
+    '',
+    'from dataclasses import dataclass',
+    'from typing import Any, List',
+    '',
+  ]
+  const render = (model: ModelClass) => {
+    lines.push('@dataclass', `class ${model.name}:`)
+    if (!model.fields.length) {
+      lines.push('    pass')
+    } else {
+      model.fields.forEach((field) => {
+        lines.push(`    ${snakeCase(field.rawName || field.name)}: ${pythonType(field.type)}`)
+      })
+    }
+    lines.push('')
+  }
+  render(root)
+  classes.forEach(render)
+  return lines.join('\n').trim()
+}
+
+function kotlinType(type: FieldType): string {
+  switch (type.kind) {
+    case 'string':
+      return 'String'
+    case 'integer':
+      return 'Long'
+    case 'number':
+      return 'Double'
+    case 'boolean':
+      return 'Boolean'
+    case 'object':
+      return type.className ?? 'Any'
+    case 'array':
+      return `List<${kotlinType(type.item ?? { kind: 'any' })}>`
+    default:
+      return 'Any?'
+  }
+}
+
+export function jsonToKotlin(text: string, options: { rootName?: string }): string {
+  const { root, classes } = buildModel(JSON.parse(text || '{}'), options.rootName || 'Root')
+  const lines: string[] = []
+  const render = (model: ModelClass) => {
+    lines.push(`data class ${model.name}(`)
+    model.fields.forEach((field, index) => {
+      const comma = index === model.fields.length - 1 ? '' : ','
+      lines.push(`    val ${field.name}: ${kotlinType(field.type)}${comma}`)
+    })
+    lines.push(')', '')
+  }
+  render(root)
+  classes.forEach(render)
+  return lines.join('\n').trim()
+}
+
+function swiftType(type: FieldType): string {
+  switch (type.kind) {
+    case 'string':
+      return 'String'
+    case 'integer':
+      return 'Int'
+    case 'number':
+      return 'Double'
+    case 'boolean':
+      return 'Bool'
+    case 'object':
+      return type.className ?? 'String'
+    case 'array':
+      return `[${swiftType(type.item ?? { kind: 'any' })}]`
+    default:
+      return 'String?'
+  }
+}
+
+export function jsonToSwift(text: string, options: { rootName?: string }): string {
+  const { root, classes } = buildModel(JSON.parse(text || '{}'), options.rootName || 'Root')
+  const lines: string[] = []
+  const render = (model: ModelClass) => {
+    lines.push(`struct ${model.name}: Codable {`)
+    model.fields.forEach((field) => {
+      lines.push(`    let ${field.name}: ${swiftType(field.type)}`)
+    })
+    lines.push('}', '')
+  }
+  render(root)
+  classes.forEach(render)
+  return lines.join('\n').trim()
+}
+
 export function jsonToEntity(
   target: EntityTarget,
   text: string,
@@ -322,6 +438,12 @@ export function jsonToEntity(
       return jsonToCsharp(text, options)
     case 'go':
       return jsonToGo(text, options)
+    case 'python':
+      return jsonToPython(text, options)
+    case 'kotlin':
+      return jsonToKotlin(text, options)
+    case 'swift':
+      return jsonToSwift(text, options)
     default:
       return jsonToTs(text, options)
   }

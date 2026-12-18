@@ -3,7 +3,7 @@
 > 版本：v1.0（方案已落地，随 v2.0.2 交付）
 > 日期：2026-12-15
 > 设计基线：AstroMan v2.0.1 / 主从协议 v3 / relay 控制协议 v1
-> 当前实现：AstroMan v2.0.2 / 主从协议 v4 / relay 控制协议 v1（池数据分块下发、单节点切片 16 MB）；现行使用说明以 [agent-deployment.md](../deployment/agent-deployment.md) 为准
+> 当前实现：AstroMan v2.0.3 / 主从协议 v4 / relay 控制协议 v1（池数据分块下发、单节点切片 16 MB）；现行使用说明以 [agent-deployment.md](../deployment/agent-deployment.md) 为准
 > 关联文档：[load-testing.md](../guides/load-testing.md)、[relay-deployment.md](../deployment/relay-deployment.md)、[relay-security.md](../deployment/relay-security.md)、[relay-online-operation-guide.md](../deployment/relay-online-operation-guide.md)、[relay-protocol.md](../deployment/relay-protocol.md)
 
 ---

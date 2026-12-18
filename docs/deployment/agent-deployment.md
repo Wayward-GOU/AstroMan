@@ -1,7 +1,7 @@
 # AstroMan 通用压测包（astroman-agent）使用与部署说明
 
 > 配套设计：[agent-universal-package-tech-plan.md](../design/agent-universal-package-tech-plan.md)
-> 适用版本：v2.0.2+（主从协议 v4，主从必须同版本）
+> 适用版本：v2.0.3+（主从协议 v4，主从必须同版本）
 
 通用包是**不需要安装桌面客户端**的施压节点：下载解压后执行 `./start.sh`（Windows 为 `start.bat`）即可启动，复用主控同一套主从协议 v4、压测引擎、加密下发与报告口径。
 
@@ -167,14 +167,14 @@ mkdir -p ~/astroman-agent && cd ~/astroman-agent && curl -fL "http://<服务器I
 
 ### 指定版本 / 校验完整性
 
-文件名带版本号可固定版本，例如当前 `2.0.2`：
+文件名带版本号可固定版本，例如当前 `2.0.3`：
 
 ```bash
 # Linux 示例，macOS 把平台换成 macos-universal，Windows 换成 windows-x86_64.zip
-wget http://<服务器IP>:18765/api/version/download/astroman-agent-2.0.2-linux-x86_64.tar.gz
-wget http://<服务器IP>:18765/api/version/download/astroman-agent-2.0.2-linux-x86_64.tar.gz.sha256
-sha256sum -c astroman-agent-2.0.2-linux-x86_64.tar.gz.sha256
-tar -xzf astroman-agent-2.0.2-linux-x86_64.tar.gz
+wget http://<服务器IP>:18765/api/version/download/astroman-agent-2.0.3-linux-x86_64.tar.gz
+wget http://<服务器IP>:18765/api/version/download/astroman-agent-2.0.3-linux-x86_64.tar.gz.sha256
+sha256sum -c astroman-agent-2.0.3-linux-x86_64.tar.gz.sha256
+tar -xzf astroman-agent-2.0.3-linux-x86_64.tar.gz
 ./start.sh
 ```
 
@@ -262,7 +262,7 @@ sudo bash install.sh --lan --auto-accept --name web-01 \
 ```
 
 - `--mirror` 指向静态分发目录（含 `manifest.json` 与包）；
-- 离线安装：`sudo bash install.sh --offline ./astroman-agent-2.0.2-linux-x86_64.tar.gz --lan --auto-accept`；
+- 离线安装：`sudo bash install.sh --offline ./astroman-agent-2.0.3-linux-x86_64.tar.gz --lan --auto-accept`；
 - 一次性加入任务：`sudo bash install.sh --master 192.168.1.10:17801 --code 123456 --mirror ...`。
 - 手动放宽本机预算：`sudo bash install.sh --lan --budget-mode manual --budget-max 8000 --mirror ...`（写入 systemd `Environment=`）。
 - systemd 单元会写入 `LimitNOFILE=100000`，agent 启动时也会把 `RLIMIT_NOFILE` 软上限抬到硬上限（最多 100000），避免自动并发预算被服务默认的 1024 句柄压在 768 并发；macOS launchd 与 Docker 示例同样放宽了句柄上限。
@@ -338,7 +338,7 @@ Windows 把 `./astroman-agent` 换成 `.\astroman-agent.exe`。前台运行模�
 ### 5.2 发布流水线
 
 ```text
-push tag v2.0.2
+push tag v2.0.3
   → preflight（版本号一致 + relay 测试）
   → create_release
   → agent_linux / agent_macos / agent_windows（编译、ad-hoc 签名、打包、自检 start.sh --help）

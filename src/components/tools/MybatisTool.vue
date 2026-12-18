@@ -6,6 +6,7 @@ import CodeArea from '@/components/CodeArea.vue'
 import SplitLayoutSwitch from '@/components/split/SplitLayoutSwitch.vue'
 import SplitPane from '@/components/split/SplitPane.vue'
 import { useSplitLayout } from '@/composables/useSplitLayout'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { copyToClipboard } from '@/utils/clipboard'
 import {
   fillLogSql,
@@ -16,17 +17,17 @@ import {
   type SqlParam,
 } from '@/utils/mybatis'
 
-const source = ref<'template' | 'log'>('template')
+const source = useToolDraft<'template' | 'log'>('mybatis', 'source', 'template')
 const { direction, isVertical, setDirection, ratioKey } = useSplitLayout('astroman:tools:mybatis')
-const logText = ref('')
+const logText = useToolDraft('mybatis', 'log-text', '')
 const logStatements = ref<LogStatement[]>([])
 const logIndex = ref(0)
 const logWarnings = ref<string[]>([])
 
-const template = ref('')
-const params = ref('')
-const mode = ref<SqlMode>('literal')
-const pretty = ref(true)
+const template = useToolDraft('mybatis', 'template', '')
+const params = useToolDraft('mybatis', 'params', '')
+const mode = useToolDraft<SqlMode>('mybatis', 'mode', 'literal')
+const pretty = useToolDraft('mybatis', 'pretty', true)
 const sql = ref('')
 const usedParams = ref<SqlParam[]>([])
 const warnings = ref<string[]>([])
@@ -82,8 +83,15 @@ function displayParam(value: unknown): string {
   return String(value)
 }
 
+function resetResult() {
+  sql.value = ''
+  usedParams.value = []
+  warnings.value = []
+}
+
 function run() {
   error.value = ''
+  resetResult()
   if (source.value === 'log') {
     runLog()
     return

@@ -3,10 +3,11 @@ import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { CopyOutlined } from '@ant-design/icons-vue'
 import { baseConvert } from '@/tools/calc'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { copyToClipboard } from '@/utils/clipboard'
 
-const input = ref('255')
-const from = ref(10)
+const input = useToolDraft('base-convert', 'input', '255')
+const from = useToolDraft<number>('base-convert', 'from', 10)
 const error = ref('')
 
 const results = computed<Array<{ base: number; label: string; value: string }>>(() => {

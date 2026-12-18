@@ -1,6 +1,6 @@
 [package]
 name = "astroman-cluster"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 description = "AstroMan 分布式压测集群与 relay 客户端（不依赖 GUI/Tauri）"
 

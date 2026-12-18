@@ -13,7 +13,7 @@ description: AstroMan 的打包、图标、托盘与发布流程。需要构建 
 | Windows 安装包 | `npm run build:win` | `AstroMan_<版本>_x64-setup.exe`（NSIS） |
 | macOS 安装包 | `npm run build:mac` | `AstroMan_<版本>_universal.dmg` |
 | 仅校验 Rust | `cd src-tauri && cargo check` | — |
-| 前端单测 | `npm run test` | vitest：39 spec / 391 条 |
+| 前端单测 | `npm run test` | vitest：50 spec / 555 条 |
 | Rust 单测 | `cd src-tauri && cargo test --lib` | 475 条（8 ignored） |
 | 覆盖率（本地） | `cd src-tauri && cargo tarpaulin --config tarpaulin.toml --engine llvm` | `target/coverage/` |
 | 版本号 | `npm run version:check` / `npm run version:set 1.0.9` | 三处版本一致 |
@@ -61,7 +61,7 @@ Windows 下 `cargo check` 若报 `hit restricted ... D:\Software\Rust\cargo\.glo
 1. 同步版本号：`npm run version:set 1.0.9` 一次写入 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `crates/astroman-{proto,engine,cluster,agent}/Cargo.toml`（`sync-version.mjs` 统一校验）；脚本**不动** lock 文件——`package-lock.json` 用 `npm install --package-lock-only` 跟上，`Cargo.lock` 跑一次 `cargo check` 会自动同步。`npm run version:check` 必须通过（CI 的 `frontend` job 第一步就是它）
 2. 提交前跑一遍与 CI 同源的门禁：`npm run test`、`npm run ui:check`（硬编码样式 + 24 套主题对比度）、`npm run build`、`cargo fmt --check --all`、`cargo clippy --lib --all-targets -- -D warnings`、`cargo test --lib`；覆盖率由 `src-tauri/tarpaulin.toml` 的 `fail-under`（当前 25%）判定，报告在 `target/coverage/`。覆盖率 job 会重试一次以吸收 tarpaulin 插桩抖动，真实用例失败由 Windows / macOS Rust job 拦截
 2.1 改了部署（`deploy/`、relay 文档、安装路径 / 运行用户）时，按 skill `astroman-relay-ops` 的「部署相关变更流程」同步脚本、四篇文档、CHANGELOG 与发布说明，并跑一次 `bash deploy/local-sim.sh up` + `curl -ks https://127.0.0.1:9443/healthz` 实装验证
-3. 提交后打 tag：`git tag -a v2.0.1 <提交> && git push origin v2.0.1`。发布说明统一写在 **`.github/release-body.md`**：`release.yml` 的 `preflight` 校验 tag 与版本号一致，`create_release` job 用 `gh release create/edit --notes-file .github/release-body.md` 创建或更新 Release；`release.yml` 里不再内联 `releaseBody`。文件只保留本次版本的新增与改动，历史版本只留一行发布说明 / CHANGELOG 链接
+3. 提交后打 tag：`git tag -a v2.0.3 <提交> && git push origin v2.0.3`。发布说明统一写在 **`.github/release-body.md`**：`release.yml` 的 `preflight` 校验 tag 与版本号一致、并确认 release-body 包含当前 tag，`create_release` job 用 `gh release create/edit --title ... --notes-file .github/release-body.md --latest` 创建或更新 Release；`release.yml` 里不再内联 `releaseBody`。文件只保留本次版本的新增与改动，历史版本只留一行发布说明 / CHANGELOG 链接
 4. 说明文件不再受 workflow 表达式 21000 字节上限约束（v1.1.5 曾因 `releaseBody` 越界导致整份工作流 invalid、`total_count: 0`），但 GitHub Release body 本身仍有长度上限，建议单份控制在 60000 字符以内；每次发版整体替换，不要累积历史
 5. `.github/workflows/release.yml` 在 tag 推送时按 `preflight → create_release → 三平台矩阵` 执行：矩阵通过 `releaseId` 只上传资产，**不要**让多个平台各自调用 tauri-action 创建 Release——并发创建同一个 Release 会返回 403「Resource not accessible by integration」（v2.0.1 踩过，Windows 包因此失败）
 6. 应用内更新检查走 `commands/update.rs` 的 `RELEASE_API`（`https://api.github.com/repos/Wayward-GOU/AstroMan/releases/latest`），仓库地址已改为 AstroMan

@@ -6,15 +6,17 @@ import CodeArea from '@/components/CodeArea.vue'
 import SplitLayoutSwitch from '@/components/split/SplitLayoutSwitch.vue'
 import SplitPane from '@/components/split/SplitPane.vue'
 import { useSplitLayout } from '@/composables/useSplitLayout'
+import { useToolDraft } from '@/composables/useToolDraft'
 import { aesDecrypt, aesEncrypt } from '@/tools/crypto'
 import { copyToClipboard } from '@/utils/clipboard'
 
 const { direction, isVertical, setDirection, ratioKey } = useSplitLayout('astroman:tools:aes')
 
+// 密钥属于敏感信息，不落盘；只缓存正文与模式
 const key = ref('')
-const mode = ref<'encrypt' | 'decrypt'>('encrypt')
-const input = ref('')
-const output = ref('')
+const mode = useToolDraft<'encrypt' | 'decrypt'>('aes', 'mode', 'encrypt')
+const input = useToolDraft('aes', 'input', '')
+const output = useToolDraft('aes', 'output', '')
 const error = ref('')
 const running = ref(false)
 

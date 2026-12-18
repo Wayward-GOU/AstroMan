@@ -1,6 +1,6 @@
 [package]
 name = "astroman-proto"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 description = "AstroMan 共享数据模型、集群协议与基础存储"
 

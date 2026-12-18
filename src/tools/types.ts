@@ -28,6 +28,9 @@ export interface ToolOption {
   placeholder?: string
   width?: number
   hint?: string
+  min?: number
+  max?: number
+  step?: number
 }
 
 export interface SimpleTool {

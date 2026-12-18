@@ -1,4 +1,5 @@
-import { checkJsonBody, parseLooseJson, type JsonBodyIssue, type LooseRepair } from './looseJson'
+import { checkJsonBody, type JsonBodyIssue, type LooseRepair } from './looseJson'
+import { formatJsonText } from './formatJsonCore'
 
 /** JSON 格式化放到 Worker 里执行，避免大文本解析 + 重新序列化阻塞输入 */
 export interface JsonFormatResult {
@@ -10,15 +11,22 @@ export interface JsonFormatResult {
 interface PendingTask {
   resolve: (value: JsonFormatResult) => void
   reject: (error: Error) => void
+  timer?: ReturnType<typeof setTimeout>
 }
+
+const FORMAT_TIMEOUT_MS = 15_000
 
 let worker: Worker | null = null
 let workerBroken = false
 let seq = 0
 const pending = new Map<number, PendingTask>()
 
+/** Worker 基础设施异常（加载失败 / 超时 / 线程崩溃）：调用方应自动退回主线程，而不是让用户重试 */
+class WorkerFailureError extends Error {}
+
 function failAll(error: Error) {
-  for (const task of pending.values()) task.reject(error)
+  const failure = error instanceof WorkerFailureError ? error : new WorkerFailureError(error.message)
+  for (const task of pending.values()) task.reject(failure)
   pending.clear()
   worker?.terminate()
   worker = null
@@ -50,7 +58,7 @@ function getWorker(): Worker | null {
         task.reject(new Error(data.error || 'JSON 解析失败'))
       }
     }
-    worker.onerror = () => failAll(new Error('格式化线程异常，请重试'))
+    worker.onerror = () => failAll(new WorkerFailureError('格式化线程异常'))
     return worker
   } catch {
     workerBroken = true
@@ -58,37 +66,40 @@ function getWorker(): Worker | null {
   }
 }
 
-/** 主线程兜底：严格解析失败时按宽松规则再试一次（单引号 / 尾逗号 / 无引号 key / 注释） */
+/** 主线程兜底：与 Worker 共用同一套核心解析与错误提示 */
 function formatSync(text: string): Promise<JsonFormatResult> {
-  return new Promise((resolve, reject) => {
-    try {
-      resolve({ text: JSON.stringify(JSON.parse(text), null, 2), repairs: [] })
-      return
-    } catch (strictError) {
-      try {
-        const loose = parseLooseJson(text)
-        resolve({ text: JSON.stringify(loose.value, null, 2), repairs: loose.repairs })
-      } catch {
-        reject(strictError instanceof Error ? strictError : new Error(String(strictError)))
-      }
-    }
-  })
+  return Promise.resolve().then(() => formatJsonText(text))
 }
 
-/** 异步格式化 JSON，同时返回命中过的宽松处理项；Worker 不可用时退回主线程同步实现 */
+/** 异步格式化 JSON，同时返回命中过的宽松处理项；Worker 异常时自动退回主线程 */
 export function formatJsonLooseAsync(text: string): Promise<JsonFormatResult> {
   const target = getWorker()
   if (!target) return formatSync(text)
 
   const id = ++seq
   return new Promise<JsonFormatResult>((resolve, reject) => {
-    pending.set(id, { resolve, reject })
+    const timer = setTimeout(() => {
+      failAll(new WorkerFailureError('JSON 格式化超时'))
+    }, FORMAT_TIMEOUT_MS)
+    pending.set(id, {
+      resolve: (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      reject: (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+      timer,
+    })
     try {
       target.postMessage({ id, text })
-    } catch (error) {
-      pending.delete(id)
-      reject(error instanceof Error ? error : new Error(String(error)))
+    } catch {
+      failAll(new WorkerFailureError('格式化线程不可用'))
     }
+  }).catch((error) => {
+    if (error instanceof WorkerFailureError) return formatSync(text)
+    throw error
   })
 }
 

@@ -135,12 +135,14 @@ function epochMs(text: string): number {
   if (!raw) return 1288834974657
   if (/^\d{13}$/.test(raw)) return Number(raw)
   if (/^\d{10}$/.test(raw)) return Number(raw) * 1000
-  const date = new Date(raw.replace(/-/g, '/'))
+  const date = /^\d{4}-\d{2}-\d{2}T/.test(raw) || /(?:Z|[+-]\d{2}:?\d{2})$/.test(raw)
+    ? new Date(raw)
+    : new Date(raw.replace(/-/g, '/'))
   if (Number.isNaN(date.getTime())) throw new Error(`无法识别起始时间：${text}`)
   return date.getTime()
 }
 
-export function snowflakeInfo(input: string, epoch = '2010-11-04 16:35:00', workerBits = 10): string {
+export function snowflakeInfo(input: string, epoch = '', workerBits = 10): string {
   const raw = input.trim()
   if (!/^\d+$/.test(raw)) throw new Error('请输入纯数字的雪花 ID')
   const bits = workerBits >= 10 ? 10 : 5

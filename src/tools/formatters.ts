@@ -79,12 +79,14 @@ export function formatMarkup(text: string, mode: FormatMode, indentSize = 2): st
       return
     }
     // 文本节点
-    const content = token.replace(/\s+/g, ' ').trim()
-    if (!content) return
     if (rawTag) {
-      lines.push(content)
+      // script / style / pre / textarea 内的空白与换行有语义，原样保留
+      const raw = token.replace(/^\r?\n+|\r?\n+$/g, '')
+      if (raw.trim()) lines.push(raw)
       return
     }
+    const content = token.replace(/\s+/g, ' ').trim()
+    if (!content) return
     const last = lines[lines.length - 1]
     if (
       last &&
@@ -240,6 +242,7 @@ export function formatCode(text: string, mode: FormatMode, indentSize = 2): stri
   const lines: string[] = []
   let current = ''
   let depth = 0
+  let parenDepth = 0
   let quote: string | null = null
   let regex = false
   let prevSignificant = ''
@@ -285,6 +288,18 @@ export function formatCode(text: string, mode: FormatMode, indentSize = 2): stri
       if (current && !current.endsWith(' ')) current += ' '
       continue
     }
+    if (char === '(') {
+      parenDepth += 1
+      current += char
+      prevSignificant = char
+      continue
+    }
+    if (char === ')') {
+      parenDepth = Math.max(0, parenDepth - 1)
+      current += char
+      prevSignificant = char
+      continue
+    }
     if (char === '{') {
       current = current.trimEnd()
       if (current) lines.push(indentOf(depth * indentSize) + current)
@@ -303,7 +318,8 @@ export function formatCode(text: string, mode: FormatMode, indentSize = 2): stri
     }
     if (char === ';') {
       current += ';'
-      flush()
+      // for (let i = 0; i < n; i++) 里的分号不能在括号内断行
+      if (parenDepth === 0) flush()
       prevSignificant = char
       continue
     }
@@ -326,7 +342,15 @@ const SQL_BREAK_KEYWORDS = [
 export function formatSql(text: string, mode: FormatMode, indentSize = 2): string {
   if (!text.trim()) return ''
   if (mode === 'minify') {
-    return text.trim().replace(/\s+/g, ' ')
+    const slots: string[] = []
+    const protectedText = text.replace(/('(?:[^'\\]|\\.)*'|`[^`]*`|"[^"]*")/g, (match) => {
+      slots.push(match)
+      return `\u0000${slots.length - 1}\u0000`
+    })
+    return protectedText
+      .trim()
+      .replace(/\s+/g, ' ')
+      .replace(/\u0000(\d+)\u0000/g, (_m, index: string) => slots[Number(index)] ?? '')
   }
 
   // 保护字符串与反引号内容

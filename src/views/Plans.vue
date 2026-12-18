@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+
+defineOptions({ name: 'Plans' })
 import { message, Modal } from 'ant-design-vue'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import {

@@ -37,6 +37,17 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} 与 package.json ${version} 不一致"
             exit 1
           fi
+      # 发布说明只保留当前版本的新增与改动；历史版本统一看 CHANGELOG.md / docs/release/
+      - name: 校验发布说明
+        run: |
+          test -s .github/release-body.md || {
+            echo "::error::缺少 .github/release-body.md"
+            exit 1
+          }
+          grep -q "${GITHUB_REF_NAME}" .github/release-body.md || {
+            echo "::error::.github/release-body.md 未包含当前版本 ${GITHUB_REF_NAME} 的发布说明"
+            exit 1
+          }
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -66,9 +77,9 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release edit "$tag" --title "AstroMan $tag" --notes-file .github/release-body.md
+            gh release edit "$tag" --title "AstroMan $tag" --notes-file .github/release-body.md --latest
           else
-            gh release create "$tag" --title "AstroMan $tag" --notes-file .github/release-body.md
+            gh release create "$tag" --title "AstroMan $tag" --notes-file .github/release-body.md --latest
           fi
           id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"

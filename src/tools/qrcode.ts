@@ -431,6 +431,7 @@ export function describeQrPayload(data: string): QrSummary {
   if (text.startsWith('BEGIN:VCARD')) {
     const fields: QrSummary['fields'] = []
     let hasName = false
+    let nameIndex = -1
     for (const line of text.split(/\r?\n/)) {
       const [rawKey, ...rest] = line.split(':')
       const value = rest.join(':').trim()
@@ -438,9 +439,17 @@ export function describeQrPayload(data: string): QrSummary {
       const key = rawKey.split(';')[0].toUpperCase()
       if (key === 'FN') {
         hasName = true
-        fields.push({ key: '姓名', value })
+        if (nameIndex >= 0) {
+          fields[nameIndex] = { key: '姓名', value }
+          nameIndex = -1
+        } else {
+          fields.push({ key: '姓名', value })
+        }
       } else if (key === 'N') {
-        if (!hasName) fields.push({ key: '姓名', value: value.replace(/;+/g, ' ').trim() })
+        if (!hasName && nameIndex < 0) {
+          nameIndex = fields.length
+          fields.push({ key: '姓名', value: value.replace(/;+/g, ' ').trim() })
+        }
       } else if (key === 'TEL') fields.push({ key: '电话', value })
       else if (key === 'EMAIL') fields.push({ key: '邮箱', value })
       else if (key === 'ORG') fields.push({ key: '公司', value })
@@ -456,7 +465,8 @@ export function describeQrPayload(data: string): QrSummary {
   if (text.startsWith('mailto:')) {
     try {
       const url = new URL(text)
-      const fields: QrSummary['fields'] = [{ key: '收件人', value: url.pathname }]
+      const recipient = decodeURIComponent(url.pathname).replace(/^\/+/, '')
+      const fields: QrSummary['fields'] = [{ key: '收件人', value: recipient }]
       if (url.searchParams.get('subject')) fields.push({ key: '主题', value: url.searchParams.get('subject') || '' })
       if (url.searchParams.get('body')) fields.push({ key: '正文', value: url.searchParams.get('body') || '' })
       return { label: '邮件', fields }

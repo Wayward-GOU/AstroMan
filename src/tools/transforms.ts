@@ -260,7 +260,8 @@ export function replaceText(
     return text.replace(new RegExp(find, flags), replacement)
   }
   const escaped = find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return text.replace(new RegExp(escaped, flags), replacement)
+  // 普通文本替换按字面量处理，避免替换内容里的 $& / $1 被当成特殊模式
+  return text.replace(new RegExp(escaped, flags), () => replacement)
 }
 
 const CN_DIGITS = '零壹贰叁肆伍陆柒捌玖'
@@ -276,26 +277,23 @@ export function rmbUpper(input: string): string {
   if (decRaw.length > 2) throw new Error('小数最多两位')
   const jiao = Number(decRaw[0] ?? 0)
   const fen = Number(decRaw[1] ?? 0)
-  let intStr = intRaw.replace(/^0+/, '')
+  const intStr = intRaw.replace(/^0+/, '')
   if (!intStr && jiao === 0 && fen === 0) return '零元整'
 
   let out = ''
   if (intStr) {
     const groups: string[] = []
-    while (intStr.length > 0) {
-      groups.unshift(intStr.slice(-4))
-      intStr = intStr.slice(0, -4)
+    let rest = intStr
+    while (rest.length > 0) {
+      groups.unshift(rest.slice(-4))
+      rest = rest.slice(0, -4)
     }
-    let zeroPending = false
     groups.forEach((group, index) => {
       const value = Number(group)
       const bigIndex = groups.length - 1 - index
-      if (value === 0) {
-        if (out) zeroPending = true
-        return
-      }
-      if (zeroPending && !out.endsWith('零')) out += '零'
-      zeroPending = false
+      if (value === 0) return
+      // 当前组不足 4 位（高组有值且本组有前导零），或中间跨过全是 0 的组时补一个零
+      if (out && value < 1000 && !out.endsWith('零')) out += '零'
       let groupOut = ''
       for (let i = 0; i < group.length; i += 1) {
         const digit = Number(group[i])
@@ -308,11 +306,19 @@ export function rmbUpper(input: string): string {
       }
       groupOut = groupOut.replace(/零+$/, '')
       out += groupOut + CN_BIG[bigIndex]
-      if (group.length < 4) zeroPending = true
     })
   }
 
-  if (jiao === 0 && fen === 0) {
+  if (!intStr) {
+    // 整数部分为 0：伍角整 / 伍角伍分 / 伍分
+    if (jiao > 0) {
+      out = `${CN_DIGITS[jiao]}角`
+      if (fen > 0) out += `${CN_DIGITS[fen]}分`
+      else out += '整'
+    } else {
+      out = `${CN_DIGITS[fen]}分`
+    }
+  } else if (jiao === 0 && fen === 0) {
     out += '元整'
   } else {
     out += '元'
@@ -407,9 +413,7 @@ export function longToIp(long: number): string {
   return [24, 16, 8, 0].map((shift) => Math.floor(long / 2 ** shift) % 256).join('.')
 }
 
-export function rc4(text: string, key: string): string {
-  if (!key) throw new Error('请填写密钥')
-  const input = Array.from(new TextEncoder().encode(text))
+function rc4Bytes(input: Uint8Array, key: string): Uint8Array {
   const keyBytes = Array.from(new TextEncoder().encode(key))
   const s = Array.from({ length: 256 }, (_, i) => i)
   let j = 0
@@ -419,13 +423,31 @@ export function rc4(text: string, key: string): string {
   }
   let i = 0
   j = 0
-  const output = input.map((byte) => {
+  const output = new Uint8Array(input.length)
+  for (let index = 0; index < input.length; index += 1) {
     i = (i + 1) % 256
     j = (j + s[i]) % 256
     ;[s[i], s[j]] = [s[j], s[i]]
-    return byte ^ s[(s[i] + s[j]) % 256]
-  })
-  return bytesToBase64(new Uint8Array(output))
+    output[index] = input[index] ^ s[(s[i] + s[j]) % 256]
+  }
+  return output
+}
+
+export function rc4(text: string, key: string): string {
+  if (!key) throw new Error('请填写密钥')
+  const bytes = rc4Bytes(new TextEncoder().encode(text), key)
+  return bytesToBase64(bytes)
+}
+
+export function rc4Decode(cipher: string, key: string): string {
+  if (!key) throw new Error('请填写密钥')
+  let bytes: Uint8Array
+  try {
+    bytes = base64ToBytes(cipher.trim())
+  } catch {
+    throw new Error('密文不是有效的 Base64 内容')
+  }
+  return new TextDecoder().decode(rc4Bytes(bytes, key))
 }
 
 export function bytesText(bytes: Uint8Array): string {

@@ -1,6 +1,7 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { usePageActive } from '@/composables/usePageActive'
 import { message, Modal } from 'ant-design-vue'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -970,7 +971,9 @@ const faqs = [
   },
 ]
 
-onMounted(async () => {
+defineOptions({ name: 'Dashboard' })
+
+async function loadAll() {
   try {
     await store.loadProjects()
   } catch (e) {
@@ -1007,9 +1010,24 @@ onMounted(async () => {
   await loadRecentProjects()
   await loadNotes()
   await loadStressJobs()
-  stressTimer = window.setInterval(() => {
-    if (!document.hidden) void loadStressJobs()
-  }, 3000)
+}
+
+usePageActive(
+  () => {
+    void loadAll()
+    if (!stressTimer) {
+      stressTimer = window.setInterval(() => {
+        if (!document.hidden) void loadStressJobs()
+      }, 3000)
+    }
+  },
+  () => {
+    if (stressTimer) window.clearInterval(stressTimer)
+    stressTimer = null
+  },
+)
+
+onMounted(async () => {
   document.addEventListener('visibilitychange', onNotesVisible)
   try {
     unlistenNotes = await listen('notes:changed', () => {

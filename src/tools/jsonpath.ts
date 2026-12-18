@@ -126,7 +126,7 @@ export function jsonPathHits(input: string, path: string): JsonPathHit[] {
     const next: PathNode[] = []
     for (const node of nodes) {
       if (step.type === 'child') {
-        if (!isPlainObject(node.value) || !(step.key in node.value)) continue
+        if (!isPlainObject(node.value) || !Object.hasOwn(node.value, step.key)) continue
         next.push({ path: formatPath(node.path, step.key), value: node.value[step.key] })
         continue
       }
@@ -154,7 +154,7 @@ export function jsonPathHits(input: string, path: string): JsonPathHit[] {
         continue
       }
       all.forEach((item) => {
-        if (isPlainObject(item.value) && step.key in item.value) {
+        if (isPlainObject(item.value) && Object.hasOwn(item.value, step.key)) {
           next.push({ path: formatPath(item.path, step.key), value: item.value[step.key] })
         }
       })

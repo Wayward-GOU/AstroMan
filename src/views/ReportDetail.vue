@@ -1444,7 +1444,6 @@ function remove() {
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="Report Detail"
       title="压测报告详情"
       subtitle="吞吐、延迟分位、状态码与错误分布的完整记录"
     >

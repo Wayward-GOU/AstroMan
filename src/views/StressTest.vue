@@ -1958,7 +1958,6 @@ function backToRequest() {
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="Stress Test"
       title="接口压测"
       subtitle="选择项目与接口、配置压测参数，在本地发起真实并发请求"
     >
@@ -2000,7 +1999,7 @@ function backToRequest() {
         <div class="welcome-top">
           <div class="empty-icon-wrap"><ThunderboltOutlined /></div>
           <div class="welcome-copy">
-            <div class="welcome-eyebrow">STRESS TEST · LOCAL ENGINE</div>
+            <div class="welcome-eyebrow">压测 · 本地引擎</div>
             <div class="empty-title">选择一个接口开始压测</div>
             <div class="empty-desc">
               点击「新建压测」，先选择项目与接口，再填写并发、时长、限速与 SLA 阈值，

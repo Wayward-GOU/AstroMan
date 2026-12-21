@@ -10,7 +10,8 @@ const router = createRouter({
   routes: [
     { path: '/', name: 'dashboard', component: () => import('@/views/Dashboard.vue') },
     { path: '/projects', name: 'projects', component: () => import('@/views/Projects.vue') },
-    { path: '/project/:id', name: 'project', component: () => import('@/views/Project.vue') },
+    // 项目详情已并入请求工作区：/project/:id 打开同一个工作区（未打开接口时显示空态）
+    { path: '/project/:id', name: 'project', component: () => import('@/views/RequestEditor.vue') },
     { path: '/request/:id', name: 'request', component: () => import('@/views/RequestEditor.vue') },
     { path: '/environment/:projectId', name: 'environment', component: () => import('@/views/Environment.vue') },
     { path: '/stress', name: 'stress', component: () => import('@/views/StressTest.vue') },

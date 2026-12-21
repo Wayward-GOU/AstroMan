@@ -2,11 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
+import { flyDroplet } from '@/design/droplet'
 import { open, save as saveFile } from '@tauri-apps/plugin-dialog'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import {
-  ArrowLeftOutlined,
   ThunderboltOutlined,
   SendOutlined,
   SaveOutlined,
@@ -27,6 +27,13 @@ import {
   WarningOutlined,
   ExclamationCircleOutlined,
   AimOutlined,
+  DownOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  FolderOutlined,
+  FolderOpenOutlined,
+  ImportOutlined,
+  MoreOutlined,
 } from '@ant-design/icons-vue'
 import AiSparkIcon from '@/components/AiSparkIcon.vue'
 import KeyValueEditor from '@/components/KeyValueEditor.vue'
@@ -38,6 +45,7 @@ import DocsPreviewDrawer from '@/components/DocsPreviewDrawer.vue'
 import RequestEntityEditor from '@/components/RequestEntityEditor.vue'
 import RequestHistoryDrawer from '@/components/RequestHistoryDrawer.vue'
 import PaneDivider from '@/components/split/PaneDivider.vue'
+import ProjectToolbar from '@/components/ProjectToolbar.vue'
 import { useAiAssistStore } from '@/stores/aiAssist'
 import {
   requestAssertionPrompt,
@@ -46,7 +54,6 @@ import {
   requestPostScriptPrompt,
 } from '@/utils/aiScenarios'
 import { useProjectStore } from '@/stores/project'
-import { backOr, previousEntry } from '@/stores/navHistory'
 import { MAX_REQUEST_TABS, useTabsStore } from '@/stores/tabs'
 import { useErrorDialogStore } from '@/stores/errorDialog'
 import { useWorkspaceStore, type RequestTurnState, type RequestWorkspaceSnapshot } from '@/stores/workspace'
@@ -73,7 +80,7 @@ import {
   UPLOAD_FILE_MAX_BYTES,
 } from '@/utils/bodySize'
 import { diffLines, diffStats, type DiffLine } from '@/utils/diff'
-import { readLastRequest, rememberLastRequest } from '@/utils/lastRequest'
+import { forgetLastRequest, readLastRequest, rememberLastRequest } from '@/utils/lastRequest'
 import {
   countEntityFields,
   mergeEntityEdits,
@@ -82,6 +89,7 @@ import {
 } from '@/utils/entitySchema'
 import * as api from '@/api'
 import type {
+  CollectionNode,
   CookieItem,
   Environment,
   FormField,
@@ -120,8 +128,34 @@ const tabStore = useTabsStore()
 const errorDialog = useErrorDialogStore()
 const workspace = useWorkspaceStore()
 
-const requestId = computed(() => Number(route.params.id))
-const projectId = computed(() => Number(route.query.projectId || 0))
+function resolveRouteProjectId(): number {
+  if (route.name === 'project') return Number(route.params.id) || 0
+  if (route.name === 'request') return Number(route.query.projectId || 0)
+  return 0
+}
+
+function resolveRouteRequestId(): number {
+  if (route.name === 'request') return Number(route.params.id) || 0
+  return 0
+}
+
+// 项目页与请求编辑页已经合并成同一个工作区：/project/:id 与 /request/:id?projectId= 共用本组件。
+// 组件被 keep-alive 缓存，离开到其它页面时保留上次的项目 / 接口，回来时现场不丢。
+const projectId = ref(resolveRouteProjectId())
+const requestId = ref(resolveRouteRequestId())
+
+watch(
+  () => [route.name, route.params.id, route.query.projectId] as const,
+  () => {
+    if (route.name === 'project') {
+      projectId.value = Number(route.params.id) || 0
+      requestId.value = 0
+    } else if (route.name === 'request') {
+      projectId.value = Number(route.query.projectId || 0) || projectId.value
+      requestId.value = Number(route.params.id) || 0
+    }
+  },
+)
 
 function emptyAuth(): RequestAuth {
   return {
@@ -1348,6 +1382,7 @@ async function loadRequest(id: number) {
       bodyDrafts.value = { ...bodyDrafts.value, [detail.bodyType]: detail.body ?? '' }
     }
     form.value = detail
+    revealActiveCollection()
     if (detail.bodyType === 'graphql') loadGraphqlBody()
     if (detail.protocol === 'graphql') void loadCachedGraphqlSchema()
     formVersion = 0
@@ -1401,27 +1436,676 @@ async function loadRequest(id: number) {
   }
 }
 
-/* ---------- 快速切换到本项目其他接口 ---------- */
+/* ---------- 左侧接口文件树：按集合层级嵌套，可折叠；只展示当前项目 ---------- */
 const quickOptions = ref<RequestSearchHit[]>([])
-const quickValue = ref<number | undefined>(undefined)
+const sideTree = ref<CollectionNode[]>([])
+/** 当前侧栏数据所属项目，项目切换时用来作废旧数据 */
+const sideProjectId = ref(0)
+const apiSideOpen = ref(localStorage.getItem('astroman:request:side') !== '0')
+const apiSideQuery = ref('')
+/** 展开的集合 id（按项目持久化） */
+const sideExpanded = reactive(new Set<number>())
+let sideDataToken = 0
 
-async function loadQuickOptions() {
-  if (!projectId.value) return
+interface SideRow {
+  key: string
+  kind: 'collection' | 'request'
+  id: number
+  depth: number
+  name: string
+  expanded?: boolean
+  count?: number
+  method?: string
+  request?: RequestSearchHit
+}
+
+const sideExpandedKey = (pid: number) => `astroman:request:side-expanded:${pid}`
+
+function persistSideExpanded() {
+  if (!sideProjectId.value) return
   try {
-    quickOptions.value = await api.requestOptions(projectId.value)
+    localStorage.setItem(sideExpandedKey(sideProjectId.value), JSON.stringify([...sideExpanded]))
   } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+function restoreSideExpanded(pid: number) {
+  sideExpanded.clear()
+  try {
+    const raw = localStorage.getItem(sideExpandedKey(pid))
+    if (raw) {
+      for (const id of JSON.parse(raw) as unknown[]) {
+        if (typeof id === 'number') sideExpanded.add(id)
+      }
+    }
+  } catch {
+    /* 损坏的缓存忽略 */
+  }
+}
+
+function toggleApiSide() {
+  apiSideOpen.value = !apiSideOpen.value
+  localStorage.setItem('astroman:request:side', apiSideOpen.value ? '1' : '0')
+}
+
+function toggleSideCollection(id: number) {
+  if (sideExpanded.has(id)) sideExpanded.delete(id)
+  else sideExpanded.add(id)
+  persistSideExpanded()
+}
+
+/** 在集合树里找从根到目标集合的路径 */
+function findCollectionPath(
+  nodes: CollectionNode[],
+  id: number,
+  trail: CollectionNode[] = [],
+): CollectionNode[] | null {
+  for (const node of nodes) {
+    const next = [...trail, node]
+    if (node.id === id) return next
+    const hit = findCollectionPath(node.children ?? [], id, next)
+    if (hit) return hit
+  }
+  return null
+}
+
+function countRequestsInCollection(
+  node: CollectionNode,
+  reqsByCol: Map<number, RequestSearchHit[]>,
+): number {
+  let total = reqsByCol.get(node.id)?.length ?? 0
+  for (const child of node.children ?? []) total += countRequestsInCollection(child, reqsByCol)
+  return total
+}
+
+/** 展开当前接口所在的集合及其所有上级目录 */
+function revealActiveCollection() {
+  const collectionId = form.value.collectionId
+  if (!collectionId || !sideTree.value.length) return
+  const path = findCollectionPath(sideTree.value, collectionId)
+  if (!path) return
+  let changed = false
+  for (const node of path) {
+    if (!sideExpanded.has(node.id)) {
+      sideExpanded.add(node.id)
+      changed = true
+    }
+  }
+  if (changed) persistSideExpanded()
+}
+
+function revealCollection(collectionId: number) {
+  const path = findCollectionPath(sideTree.value, collectionId)
+  if (!path) return
+  let changed = false
+  for (const node of path) {
+    if (!sideExpanded.has(node.id)) {
+      sideExpanded.add(node.id)
+      changed = true
+    }
+  }
+  if (changed) persistSideExpanded()
+}
+
+const sideRows = computed<SideRow[]>(() => {
+  const keyword = apiSideQuery.value.trim().toLowerCase()
+  const reqsByCol = new Map<number, RequestSearchHit[]>()
+  for (const item of quickOptions.value) {
+    const list = reqsByCol.get(item.collectionId)
+    if (list) list.push(item)
+    else reqsByCol.set(item.collectionId, [item])
+  }
+
+  interface FilteredNode {
+    node: CollectionNode
+    children: FilteredNode[]
+    requests: RequestSearchHit[]
+  }
+
+  const matchesRequest = (item: RequestSearchHit) =>
+    item.name.toLowerCase().includes(keyword) ||
+    item.url.toLowerCase().includes(keyword) ||
+    item.method.toLowerCase().includes(keyword)
+
+  const build = (node: CollectionNode, showAll: boolean): FilteredNode | null => {
+    const allRequests = reqsByCol.get(node.id) ?? []
+    const children = node.children ?? []
+    if (!keyword || showAll) {
+      return {
+        node,
+        children: children
+          .map((child) => build(child, true))
+          .filter((child): child is FilteredNode => child !== null),
+        requests: allRequests,
+      }
+    }
+    if (node.name.toLowerCase().includes(keyword)) {
+      // 目录名命中：整个目录（含子目录与接口）都展示
+      return {
+        node,
+        children: children
+          .map((child) => build(child, true))
+          .filter((child): child is FilteredNode => child !== null),
+        requests: allRequests,
+      }
+    }
+    const matchedRequests = allRequests.filter(matchesRequest)
+    const matchedChildren = children
+      .map((child) => build(child, false))
+      .filter((child): child is FilteredNode => child !== null)
+    if (!matchedRequests.length && !matchedChildren.length) return null
+    return { node, children: matchedChildren, requests: matchedRequests }
+  }
+
+  const rows: SideRow[] = []
+  const walk = (entry: FilteredNode, depth: number) => {
+    const expanded = keyword ? true : sideExpanded.has(entry.node.id)
+    rows.push({
+      key: `c-${entry.node.id}`,
+      kind: 'collection',
+      id: entry.node.id,
+      depth,
+      name: entry.node.name,
+      expanded,
+      count: countRequestsInCollection(entry.node, reqsByCol),
+    })
+    if (!expanded) return
+    for (const child of entry.children) walk(child, depth + 1)
+    for (const req of entry.requests) {
+      rows.push({
+        key: `r-${req.id}`,
+        kind: 'request',
+        id: req.id,
+        depth: depth + 1,
+        name: req.name,
+        method: req.method,
+        request: req,
+      })
+    }
+  }
+  for (const node of sideTree.value) {
+    const entry = build(node, false)
+    if (entry) walk(entry, 0)
+  }
+  return rows
+})
+
+/** 新建 / 导入弹窗里的集合下拉选项（带缩进） */
+const collectionOptionList = computed(() => {
+  const options: { id: number; label: string; name: string }[] = []
+  const walk = (nodes: CollectionNode[], depth: number) => {
+    for (const node of nodes) {
+      options.push({ id: node.id, label: `${'　'.repeat(depth)}${node.name}`, name: node.name })
+      walk(node.children ?? [], depth + 1)
+    }
+  }
+  walk(sideTree.value, 0)
+  return options
+})
+
+const sideCollectionCount = computed(() => {
+  let count = 0
+  const walk = (nodes: CollectionNode[]) => {
+    for (const node of nodes) {
+      count += 1
+      walk(node.children ?? [])
+    }
+  }
+  walk(sideTree.value)
+  return count
+})
+
+/** 同步项目 store：项目名称、当前项目、集合树（供工具栏 / AI 体检 / 环境抽屉使用） */
+async function syncProjectStore(pid: number, tree: CollectionNode[]) {
+  try {
+    if (!store.projects.some((p) => p.id === pid)) await store.loadProjects()
+  } catch {
+    /* 项目列表拉取失败不阻塞工作区 */
+  }
+  if (pid !== projectId.value) return
+  store.tree = tree
+  const found = store.projects.find((p) => p.id === pid)
+  if (found && store.currentProject?.id !== pid) store.currentProject = found
+}
+
+/** 打开 /project/:id 时：若该项目已有打开的标签页，直接恢复到上次的接口 */
+function maybeOpenProjectTab(pid: number) {
+  if (route.name !== 'project' || pid !== projectId.value) return
+  tabStore.ensureProject(pid)
+  const exists = (id: number) => quickOptions.value.some((item) => item.id === id)
+  const preferred = tabStore.tabs.find((tab) => tab.id === tabStore.activeId && exists(tab.id))
+  const candidate = preferred ?? tabStore.tabs.find((tab) => exists(tab.id))
+  if (!candidate) return
+  if (!tabStore.canOpen(candidate.id)) return
+  router.replace({ name: 'request', params: { id: candidate.id }, query: { projectId: pid } })
+}
+
+async function loadSidebarData() {
+  const pid = projectId.value
+  const token = ++sideDataToken
+  if (!pid) {
+    sideTree.value = []
+    quickOptions.value = []
+    sideProjectId.value = 0
+    sideExpanded.clear()
+    return
+  }
+  // 切换到另一个项目时先从画面上清掉上一个项目的接口，避免张冠李戴
+  const projectChanged = sideProjectId.value !== pid
+  if (projectChanged) {
+    quickOptions.value = []
+    sideTree.value = []
+    apiSideQuery.value = ''
+    sideExpanded.clear()
+    sideProjectId.value = pid
+  }
+  try {
+    const [tree, options] = await Promise.all([
+      api.collectionTree(pid),
+      api.requestOptions(pid),
+    ])
+    if (token !== sideDataToken) return
+    // 请求发出期间可能已经切到别的项目，旧响应直接丢弃
+    if (pid !== projectId.value) return
+    sideTree.value = tree
+    quickOptions.value = options
+    sideProjectId.value = pid
+    if (projectChanged) restoreSideExpanded(pid)
+    revealActiveCollection()
+    await syncProjectStore(pid, tree)
+    if (token !== sideDataToken) return
+    maybeOpenProjectTab(pid)
+  } catch {
+    if (token !== sideDataToken) return
+    sideTree.value = []
     quickOptions.value = []
   }
 }
 
-function quickOpen(value: number) {
-  quickValue.value = undefined
-  if (value === requestId.value) return
-  if (!tabStore.canOpen(value)) {
+function sideOpenRequest(id: number) {
+  if (id === requestId.value) return
+  if (!tabStore.canOpen(id)) {
     message.warning(`最多同时打开 ${MAX_REQUEST_TABS} 个接口，请先关闭部分标签`)
     return
   }
-  switchTab(value)
+  switchTab(id)
+}
+
+/* ---------- 侧栏：新建接口 / 集合 / 导入 ---------- */
+const sideModalOpen = ref(false)
+const sideModalMode = ref<'request' | 'collection'>('request')
+const sideModalName = ref('')
+const sideModalMethod = ref('GET')
+const sideModalCollectionId = ref<number | undefined>(undefined)
+const sideModalParentId = ref(0)
+const sideSaving = ref(false)
+
+const sideCurlOpen = ref(false)
+const sideCurlText = ref('')
+const sideCurlCollectionId = ref<number | undefined>(undefined)
+
+const sideImporting = ref(false)
+
+function openCreateRequest(collectionId?: number) {
+  sideModalMode.value = 'request'
+  sideModalName.value = '新建请求'
+  sideModalMethod.value = 'GET'
+  sideModalCollectionId.value = collectionId ?? form.value.collectionId ?? collectionOptionList.value[0]?.id
+  sideModalOpen.value = true
+  nextTick(() => {
+    const input = document.querySelector<HTMLInputElement>('.side-modal-form .side-name-input input')
+    input?.focus()
+    input?.select()
+  })
+}
+
+function openCreateCollection(parentId = 0) {
+  sideModalMode.value = 'collection'
+  sideModalName.value = ''
+  sideModalParentId.value = parentId
+  sideModalOpen.value = true
+}
+
+function onSideCreateMenu({ key }: { key: string | number }) {
+  if (key === 'collection') openCreateCollection(0)
+  else if (key === 'curl') openSideCurl()
+  else openCreateRequest()
+}
+
+async function submitSideCreate() {
+  const name = sideModalName.value.trim()
+  if (!name) {
+    message.warning('请输入名称')
+    return
+  }
+  sideSaving.value = true
+  try {
+    if (sideModalMode.value === 'collection') {
+      const created = await api.collectionCreate(projectId.value, sideModalParentId.value || null, name)
+      sideModalOpen.value = false
+      await loadSidebarData()
+      revealCollection(created.id)
+      void store.refreshTree(projectId.value).catch(() => {})
+      message.success('已创建集合')
+      return
+    }
+    if (!sideModalCollectionId.value) {
+      message.warning('请先选择所属集合')
+      return
+    }
+    const collectionId = sideModalCollectionId.value
+    const payload = {
+      collectionId,
+      name,
+      method: sideModalMethod.value,
+      url: '{{base_url}}/',
+      headers: [],
+      params: [],
+      bodyType: 'none',
+      body: '',
+      preScript: '',
+      postScript: '',
+      assertions: '',
+    }
+    const saved = await api.requestSave(payload)
+    sideModalOpen.value = false
+    await loadSidebarData()
+    revealCollection(collectionId)
+    void store.refreshTree(projectId.value).catch(() => {})
+    message.success('已创建接口')
+    if (saved.id) sideOpenRequest(saved.id)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    sideSaving.value = false
+  }
+}
+
+function openSideCurl() {
+  sideCurlText.value = ''
+  sideCurlCollectionId.value = form.value.collectionId ?? collectionOptionList.value[0]?.id
+  sideCurlOpen.value = true
+}
+
+async function submitSideCurl() {
+  if (!sideCurlText.value.trim()) {
+    message.warning('请先粘贴 cURL 命令')
+    return
+  }
+  sideSaving.value = true
+  try {
+    const parsed = await api.curlParse(sideCurlText.value)
+    let collectionId = sideCurlCollectionId.value
+    if (!collectionId) {
+      const created = await api.collectionCreate(projectId.value, null, 'cURL 导入')
+      collectionId = created.id
+    }
+    const saved = await api.requestSave({
+      collectionId,
+      name: parsed.name,
+      method: parsed.method,
+      url: parsed.url,
+      headers: parsed.headers,
+      params: parsed.params,
+      bodyType: parsed.bodyType,
+      body: parsed.body,
+      preScript: '',
+      postScript: '',
+      assertions: '',
+    })
+    sideCurlOpen.value = false
+    await loadSidebarData()
+    revealCollection(collectionId)
+    void store.refreshTree(projectId.value).catch(() => {})
+    if (parsed.warnings?.length) message.warning(parsed.warnings.join('；'))
+    message.success('已导入请求')
+    if (saved.id) sideOpenRequest(saved.id)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    sideSaving.value = false
+  }
+}
+
+/** 记住导入前已有的集合，导入后自动展开新出现的目录 */
+function collectCollectionIds(nodes: CollectionNode[], out = new Set<number>()): Set<number> {
+  for (const node of nodes) {
+    out.add(node.id)
+    collectCollectionIds(node.children ?? [], out)
+  }
+  return out
+}
+
+async function refreshAfterSideImport(hadIds: Set<number>, extra?: () => Promise<void> | void) {
+  if (extra) await extra()
+  await loadSidebarData()
+  let expandedNew = false
+  for (const id of collectCollectionIds(sideTree.value)) {
+    if (!hadIds.has(id)) {
+      sideExpanded.add(id)
+      expandedNew = true
+    }
+  }
+  if (expandedNew) persistSideExpanded()
+  void store.refreshTree(projectId.value).catch(() => {})
+}
+
+async function importSideInterfaceFile() {
+  try {
+    const path = await open({
+      title: '导入 Postman / Apifox / HAR 接口文件',
+      multiple: false,
+      filters: [{ name: 'JSON / HAR 文件', extensions: ['json', 'har'] }],
+    })
+    if (!path) return
+    sideImporting.value = true
+    const hadIds = collectCollectionIds(sideTree.value)
+    await refreshAfterSideImport(hadIds, async () => {
+      await api.apiImport(path, projectId.value)
+      await store.refreshEnvironments(projectId.value)
+      store.syncActiveEnvironment()
+    })
+    message.success('接口已导入到当前项目')
+    if (String(path).toLowerCase().endsWith('.har')) {
+      message.info('HAR 中 Authorization / Cookie 已默认停用，上传文件字段与 base64 请求体未导入', 6)
+    }
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    sideImporting.value = false
+  }
+}
+
+async function importSideOpenapiFile() {
+  try {
+    const path = await open({
+      title: '导入 OpenAPI / Swagger 文档',
+      multiple: false,
+      filters: [{ name: 'OpenAPI JSON', extensions: ['json'] }],
+    })
+    if (!path) return
+    sideImporting.value = true
+    const hadIds = collectCollectionIds(sideTree.value)
+    await refreshAfterSideImport(hadIds, async () => {
+      await api.openapiImport(path, projectId.value)
+    })
+    message.success('已按 tag 导入到当前项目')
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    sideImporting.value = false
+  }
+}
+
+async function importSideBrunoDir() {
+  try {
+    const path = await open({
+      title: '选择 Bruno 集合目录',
+      directory: true,
+      multiple: false,
+    })
+    if (!path) return
+    sideImporting.value = true
+    const hadIds = collectCollectionIds(sideTree.value)
+    await refreshAfterSideImport(hadIds, async () => {
+      await api.brunoImport(String(path), projectId.value)
+    })
+    message.success('已从 Bruno 目录导入到当前项目')
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    sideImporting.value = false
+  }
+}
+
+function onSideImportMenu({ key }: { key: string | number }) {
+  if (sideImporting.value) return
+  if (key === 'openapi') void importSideOpenapiFile()
+  else if (key === 'bruno') void importSideBrunoDir()
+  else if (key === 'curl') openSideCurl()
+  else void importSideInterfaceFile()
+}
+
+/** 项目工具栏导入完成后刷新侧栏、环境与项目 store */
+async function onProjectToolbarChanged() {
+  const hadIds = collectCollectionIds(sideTree.value)
+  await refreshAfterSideImport(hadIds, async () => {
+    try {
+      await store.refreshEnvironments(projectId.value)
+      store.syncActiveEnvironment()
+    } catch {
+      /* 环境刷新失败不影响接口树 */
+    }
+  })
+}
+
+/* ---------- 集合 / 接口的更多操作（原项目详情页能力并入侧栏） ---------- */
+const sideRenameOpen = ref(false)
+const sideRenameTarget = ref<CollectionNode | null>(null)
+const sideRenameName = ref('')
+
+function findCollectionNode(nodes: CollectionNode[], id: number): CollectionNode | null {
+  for (const node of nodes) {
+    if (node.id === id) return node
+    const hit = findCollectionNode(node.children ?? [], id)
+    if (hit) return hit
+  }
+  return null
+}
+
+function subtreeCollectionIds(node: CollectionNode, out = new Set<number>()): Set<number> {
+  out.add(node.id)
+  for (const child of node.children ?? []) subtreeCollectionIds(child, out)
+  return out
+}
+
+function requestsUnderCollection(node: CollectionNode): RequestSearchHit[] {
+  const ids = subtreeCollectionIds(node)
+  return quickOptions.value.filter((item) => ids.has(item.collectionId))
+}
+
+function onSideCollectionMenu(key: string | number, collectionId: number) {
+  const node = findCollectionNode(sideTree.value, collectionId)
+  if (!node) return
+  if (key === 'child') openCreateCollection(node.id)
+  else if (key === 'rename') {
+    sideRenameTarget.value = node
+    sideRenameName.value = node.name
+    sideRenameOpen.value = true
+    nextTick(() => {
+      const input = document.querySelector<HTMLInputElement>('.ant-modal .side-name-input input, .ant-modal .side-name-input')
+      input?.focus()
+      if (input instanceof HTMLInputElement) input.select()
+    })
+  } else if (key === 'delete') confirmDeleteCollection(node)
+}
+
+async function submitSideRename() {
+  const target = sideRenameTarget.value
+  const name = sideRenameName.value.trim()
+  if (!target) return
+  if (!name) {
+    message.warning('名称不能为空')
+    return
+  }
+  sideSaving.value = true
+  try {
+    await api.collectionRename(target.id, name)
+    sideRenameOpen.value = false
+    await loadSidebarData()
+    void store.refreshTree(projectId.value).catch(() => {})
+    message.success('已重命名')
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    sideSaving.value = false
+  }
+}
+
+function goAfterRequestRemoved(removedCurrent: boolean) {
+  if (!removedCurrent) return
+  const next = tabStore.activeId
+  if (next) {
+    router.push({
+      name: 'request',
+      params: { id: next },
+      query: projectId.value ? { projectId: projectId.value } : {},
+    })
+  } else {
+    router.push(projectId.value ? `/project/${projectId.value}` : '/')
+  }
+}
+
+function confirmDeleteCollection(node: CollectionNode) {
+  Modal.confirm({
+    title: `删除集合「${node.name}」？`,
+    content: '集合下的子集合和接口会一并删除，无法恢复。',
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    async onOk() {
+      const pid = projectId.value
+      const affected = requestsUnderCollection(node)
+      const removedCurrent = affected.some((item) => item.id === requestId.value)
+      await api.collectionDelete(node.id)
+      for (const item of affected) {
+        tabStore.close(item.id)
+        workspace.forget(item.id)
+        forgetLastRequest(pid, item.id)
+      }
+      sideExpanded.delete(node.id)
+      persistSideExpanded()
+      await loadSidebarData()
+      void store.refreshTree(pid).catch(() => {})
+      message.success('已删除集合')
+      goAfterRequestRemoved(removedCurrent)
+    },
+  })
+}
+
+function onSideRequestMenu(key: string | number, id: number) {
+  if (key !== 'delete') return
+  const item = quickOptions.value.find((entry) => entry.id === id)
+  if (!item) return
+  Modal.confirm({
+    title: `删除请求「${item.name}」？`,
+    content: '该请求及其参数、请求头、Body 将被永久删除，无法恢复。',
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    async onOk() {
+      const pid = projectId.value
+      const removedCurrent = id === requestId.value
+      await api.requestDelete(id)
+      workspace.forget(id)
+      tabStore.close(id)
+      forgetLastRequest(pid, id)
+      await loadSidebarData()
+      message.success('已删除请求')
+      goAfterRequestRemoved(removedCurrent)
+    },
+  })
 }
 
 onMounted(async () => {
@@ -1437,17 +2121,50 @@ onMounted(async () => {
     /* 非 Tauri 环境（如单测）没有事件系统，忽略 */
   }
   try {
-    if (projectId.value && !store.environments.length) {
-      store.environments = await api.envList(projectId.value)
+    if (projectId.value) {
+      const pid = projectId.value
+      const envs = await api.envList(pid)
+      if (pid === projectId.value) {
+        store.environments = envs
+        const active = envs.find((e) => e.isActive) ?? envs[0]
+        envId.value = active?.id ?? null
+      }
     }
-    const active = store.environments.find((e) => e.isActive) ?? store.environments[0]
-    envId.value = active?.id ?? null
   } catch (e) {
     message.error(String(e))
   }
   await loadRequest(requestId.value)
-  await loadQuickOptions()
+  await loadSidebarData()
 })
+
+// 组件被 keep-alive 缓存：切到另一个项目下的接口时 projectId(query) 会变化，
+// 必须重新拉当前项目的集合树与接口列表，不能沿用上一个项目的缓存
+watch(projectId, async (pid) => {
+  void loadSidebarData()
+  if (!pid) return
+  try {
+    const envs = await api.envList(pid)
+    if (pid !== projectId.value) return
+    store.environments = envs
+    const active = envs.find((e) => e.isActive) ?? envs[0]
+    envId.value = active?.id ?? null
+  } catch {
+    /* 环境加载失败不影响接口树 */
+  }
+})
+
+// 同一项目内从请求页回到 /project/:id（或从其他页面再次进入项目工作区）时 projectId 不会变化，
+// 需要在这里单独触发侧栏刷新与「恢复上次打开的标签」
+watch(
+  () => route.name,
+  async (name) => {
+    if (name !== 'project') return
+    const pid = Number(route.params.id) || 0
+    if (!pid) return
+    if (sideProjectId.value === pid) maybeOpenProjectTab(pid)
+    else await loadSidebarData()
+  },
+)
 
 // 页面被 keep-alive 缓存：切到其他页面时 route.params 会变成 undefined，
 // 只在当前确实停留在请求页且请求 id 变化时才重新加载，返回原请求时保留现场
@@ -1455,7 +2172,12 @@ let loadedRequestId = requestId.value
 watch(
   () => (route.name === 'request' ? requestId.value : null),
   async (id) => {
-    if (!id || id === loadedRequestId) return
+    if (!id) {
+      // 关闭最后一个标签回到 /project/:id 时重置，再次打开同一个接口也会重新加载并恢复标签
+      if (route.name === 'project') loadedRequestId = 0
+      return
+    }
+    if (id === loadedRequestId) return
     loadedRequestId = id
     // 路由已被其他入口（关闭标签、返回）带走了，作废还在排队的 switchTab
     switchToken++
@@ -1545,6 +2267,13 @@ async function persist(showToast: boolean): Promise<boolean> {
       scheduleAutoSave()
     }
     syncTabMeta()
+    // 左侧接口列表同步改名/方法/URL（不重新拉取，避免列表闪烁）
+    const sideItem = quickOptions.value.find((item) => item.id === form.value.id)
+    if (sideItem) {
+      sideItem.name = form.value.name?.trim() || '未命名请求'
+      sideItem.method = form.value.method
+      sideItem.url = form.value.url || ''
+    }
     if (showToast) message.success('已保存')
     return true
   } catch (e) {
@@ -1563,15 +2292,6 @@ function save(showToast = true): Promise<boolean> {
     () => persist(showToast),
   )
   return saveQueue
-}
-
-async function goBack() {
-  await flushSave()
-  // 优先回到真正来源页（例如从历史记录点进来就回历史记录）；
-  // 若上一页只是另一个请求标签页，则按原逻辑回项目
-  const prev = previousEntry.value
-  const fromHistory = prev && !prev.path.startsWith('/request/')
-  router.push(fromHistory ? backOr(`/project/${projectId.value}`) : `/project/${projectId.value}`)
 }
 
 /** 标签过多出现横向滚动时，把当前激活标签滚进视野 */
@@ -1631,8 +2351,10 @@ function deleteRequest() {
     async onOk() {
       await api.requestDelete(id)
       workspace.forget(id)
+      forgetLastRequest(projectId.value, id)
       form.value.id = undefined
       tabStore.close(id)
+      await loadSidebarData()
       message.success('已删除请求')
       const next = tabStore.activeId
       if (next) {
@@ -1732,6 +2454,18 @@ async function onRevisionRestored(detail: HttpRequestDetail) {
     hydrating = false
   }
   autoState.value = 'saved'
+}
+
+/** 点发送：水滴从发送按钮飞到右侧响应面板，给跨区域动作一个落点 */
+function onSendClick(event: MouseEvent) {
+  if (isRealtime.value) {
+    void connectRealtime()
+    return
+  }
+  const source = event.currentTarget instanceof Element ? event.currentTarget : null
+  const target = document.querySelector('.res-pane') ?? document.querySelector('.panes')
+  if (source && target) flyDroplet(source, target)
+  void send()
 }
 
 async function send() {
@@ -3054,16 +3788,165 @@ function copyResponseHeaders() {
   <div class="editor-root">
     <a-spin :spinning="loading">
     <div class="editor-page">
+      <aside class="api-side" :class="{ collapsed: !apiSideOpen }">
+        <div class="side-head">
+          <template v-if="apiSideOpen">
+            <span class="side-title">接口</span>
+            <span class="side-total">{{ quickOptions.length }}</span>
+          </template>
+          <div class="side-head-actions">
+            <a-dropdown v-if="apiSideOpen" :trigger="['click']" placement="bottomLeft">
+              <button type="button" class="side-action" title="新建接口 / 集合" aria-label="新建接口或集合">
+                <PlusOutlined />
+              </button>
+              <template #overlay>
+                <a-menu @click="onSideCreateMenu">
+                  <a-menu-item key="request">新建接口</a-menu-item>
+                  <a-menu-item key="collection">新建集合</a-menu-item>
+                  <a-menu-item key="curl">从 cURL 导入</a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
+            <a-dropdown v-if="apiSideOpen" :trigger="['click']" placement="bottomLeft" :disabled="sideImporting">
+              <button
+                type="button"
+                class="side-action"
+                :disabled="sideImporting"
+                title="导入接口文件"
+                aria-label="导入接口文件"
+              >
+                <ImportOutlined />
+              </button>
+              <template #overlay>
+                <a-menu @click="onSideImportMenu">
+                  <a-menu-item key="file">Postman / Apifox / HAR 文件</a-menu-item>
+                  <a-menu-item key="openapi">OpenAPI / Swagger 文件</a-menu-item>
+                  <a-menu-item key="bruno">Bruno 目录</a-menu-item>
+                  <a-menu-item key="curl">cURL 命令</a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
+            <a-tooltip :title="apiSideOpen ? '收起接口列表' : '展开接口列表'" placement="right">
+              <button type="button" class="side-toggle" @click="toggleApiSide">
+                <MenuUnfoldOutlined v-if="!apiSideOpen" />
+                <MenuFoldOutlined v-else />
+              </button>
+            </a-tooltip>
+          </div>
+        </div>
+        <template v-if="apiSideOpen">
+          <div class="side-search">
+            <a-input
+              v-model:value="apiSideQuery"
+              size="small"
+              allow-clear
+              placeholder="搜索接口 / 集合"
+              class="side-search-input"
+            >
+              <template #prefix><SearchOutlined /></template>
+            </a-input>
+          </div>
+          <div class="side-tree">
+            <div v-if="!sideRows.length" class="side-empty">
+              <div>{{ apiSideQuery.trim() ? '没有匹配的接口' : '当前项目还没有接口' }}</div>
+              <button
+                v-if="apiSideQuery.trim()"
+                type="button"
+                class="side-empty-link"
+                @click="apiSideQuery = ''"
+              >
+                清空搜索
+              </button>
+              <button v-else type="button" class="side-empty-link" @click="openCreateRequest()">
+                新建接口
+              </button>
+            </div>
+            <template v-for="row in sideRows" :key="row.key">
+              <div
+                v-if="row.kind === 'collection'"
+                class="side-col"
+                :style="{ paddingLeft: `${6 + row.depth * 12}px` }"
+                @click="toggleSideCollection(row.id)"
+              >
+                <DownOutlined class="side-caret" :class="{ closed: !row.expanded }" />
+                <FolderOpenOutlined v-if="row.expanded" class="side-folder" />
+                <FolderOutlined v-else class="side-folder" />
+                <span class="side-col-name" :title="row.name">{{ row.name }}</span>
+                <span v-if="row.count" class="side-count">{{ row.count }}</span>
+                <button
+                  type="button"
+                  class="side-col-plus"
+                  :title="`在「${row.name}」中新建接口`"
+                  :aria-label="`在 ${row.name} 中新建接口`"
+                  @click.stop="openCreateRequest(row.id)"
+                >
+                  <PlusOutlined />
+                </button>
+                <span class="side-more-wrap" @click.stop>
+                  <a-dropdown :trigger="['click']" placement="bottomRight">
+                    <button
+                      type="button"
+                      class="side-col-more"
+                      :title="`「${row.name}」更多操作`"
+                      :aria-label="`${row.name} 更多操作`"
+                    >
+                      <MoreOutlined />
+                    </button>
+                    <template #overlay>
+                      <a-menu @click="(e: any) => onSideCollectionMenu(e.key, row.id)">
+                        <a-menu-item key="child">新建子集合</a-menu-item>
+                        <a-menu-item key="rename">重命名</a-menu-item>
+                        <a-menu-item key="delete" danger>删除集合</a-menu-item>
+                      </a-menu>
+                    </template>
+                  </a-dropdown>
+                </span>
+              </div>
+              <div
+                v-else
+                class="side-req"
+                :class="{ active: row.id === requestId }"
+                :style="{ paddingLeft: `${12 + row.depth * 12}px` }"
+                :title="`${row.method} ${row.name}`"
+                @click="sideOpenRequest(row.id)"
+              >
+                <span class="side-method" :class="`m-${row.method}`">{{ row.method }}</span>
+                <span class="side-req-name">{{ row.name }}</span>
+                <span class="side-more-wrap" @click.stop>
+                  <a-dropdown :trigger="['click']" placement="bottomRight">
+                    <button
+                      type="button"
+                      class="side-col-more"
+                      :title="`「${row.name}」更多操作`"
+                      :aria-label="`${row.name} 更多操作`"
+                    >
+                      <MoreOutlined />
+                    </button>
+                    <template #overlay>
+                      <a-menu @click="(e: any) => onSideRequestMenu(e.key, row.id)">
+                        <a-menu-item key="delete" danger>删除接口</a-menu-item>
+                      </a-menu>
+                    </template>
+                  </a-dropdown>
+                </span>
+              </div>
+            </template>
+          </div>
+        </template>
+      </aside>
+      <div class="editor-main">
+      <ProjectToolbar
+        :project-id="projectId"
+        :collection-count="sideCollectionCount"
+        :request-count="quickOptions.length"
+        :environment-id="envId"
+        @changed="onProjectToolbarChanged"
+        @import-curl="openSideCurl"
+      />
+      <template v-if="requestId">
       <div class="topbar">
         <div class="left">
-          <a-button type="text" size="small" class="back-btn" @click="goBack">
-            <template #icon><ArrowLeftOutlined /></template>
-            返回
-          </a-button>
-          <span class="divider" />
           <span class="crumb">
-            <span class="crumb-project">{{ projectName || '项目' }}</span>
-            <span class="crumb-sep">/</span>
             <a-input
               v-model:value="form.name"
               class="name-input"
@@ -3245,26 +4128,6 @@ function copyResponseHeaders() {
           </div>
         </div>
         <div class="tabs-tools">
-          <a-select
-            v-if="quickOptions.length"
-            v-model:value="quickValue"
-            class="quick-open"
-            size="small"
-            show-search
-            placeholder="打开其他接口"
-            :options="
-              quickOptions
-                .filter((item) => item.id !== requestId)
-                .map((item) => ({ value: item.id, label: `${item.method} ${item.name}` }))
-            "
-            :filter-option="
-              (input: string, option: any) =>
-                String(option?.label ?? '')
-                  .toLowerCase()
-                  .includes(input.toLowerCase())
-            "
-            @change="quickOpen"
-          />
           <span class="tabs-count">{{ tabStore.tabs.length }} / {{ MAX_REQUEST_TABS }}</span>
           <a-button v-if="tabStore.tabs.length > 1" type="text" size="small" @click="closeAllTabs">
             关闭全部
@@ -3279,10 +4142,11 @@ function copyResponseHeaders() {
               {{ item.label }}
             </a-select-option>
           </a-select>
+          <span class="bar-sep" />
           <a-select v-model:value="form.method" class="method-select" :class="`m-${form.method}`" :bordered="false">
             <a-select-option v-for="m in methods" :key="m" :value="m">{{ m }}</a-select-option>
           </a-select>
-          <span class="bar-divider" />
+          <span class="bar-sep" />
           <a-input
             v-model:value="form.url"
             class="url-input mono"
@@ -3296,6 +4160,7 @@ function copyResponseHeaders() {
             "
             @press-enter="isRealtime ? connectRealtime() : send()"
           />
+          <span class="bar-sep soft" />
           <a-select
             v-model:value="envId"
             class="env-select"
@@ -3322,7 +4187,7 @@ function copyResponseHeaders() {
             type="primary"
             class="send-btn"
             :loading="isRealtime ? rtBusy : sending"
-            @click="isRealtime ? connectRealtime() : send()"
+            @click="onSendClick"
           >
             <template #icon><SendOutlined /></template>
             {{ isRealtime ? (rtConnected ? '重连' : '连接') : '发送' }}
@@ -3339,7 +4204,7 @@ function copyResponseHeaders() {
             </a-button>
           </a-tooltip>
         </div>
-        <span class="url-tip">
+        <div class="url-tip">
           <a-popover trigger="click" placement="bottomRight">
             <template #content>
               <div class="faker-panel">
@@ -3358,7 +4223,7 @@ function copyResponseHeaders() {
           </a-popover>
           <span v-if="fakerCount" class="faker-count">· 将生成 {{ fakerCount }} 个随机值</span>
           <span class="url-hint">Enter 发送 · 支持环境变量</span>
-        </span>
+        </div>
       </div>
 
       <div class="panes">
@@ -3367,7 +4232,7 @@ function copyResponseHeaders() {
           <div class="pane-head">
             <span class="pane-title">
               <span class="pane-dot req" />
-              Request
+              请求
             </span>
             <span class="pane-meta mono">
               {{ form.method }} · {{ enabledParams }} Params · {{ enabledHeaders }} Headers
@@ -3906,7 +4771,7 @@ function copyResponseHeaders() {
           <div class="res-head">
             <span class="pane-title">
               <span class="pane-dot res" />
-              Response
+              响应
             </span>
             <a-tooltip v-if="result && resultSource === 'run'" :title="runSourceHint">
               <span class="proto-pill run-source mono">
@@ -4475,6 +5340,43 @@ function copyResponseHeaders() {
           </template>
         </div>
       </section>
+      </template>
+      <div v-else class="workspace-empty">
+        <div class="empty-icon"><FolderOpenOutlined /></div>
+        <div class="empty-title">
+          {{ quickOptions.length ? '选择接口开始调试' : '这个项目还没有接口' }}
+        </div>
+        <div class="empty-desc">
+          {{
+            quickOptions.length
+              ? '从左侧接口树里选择要调试的接口，或继续新建、导入接口。'
+              : '先新建一个接口，或导入 Postman / Apifox / OpenAPI 文件开始。'
+          }}
+        </div>
+        <div class="empty-actions">
+          <a-button type="primary" @click="openCreateRequest()">
+            <template #icon><PlusOutlined /></template>
+            新建接口
+          </a-button>
+          <a-dropdown :trigger="['click']">
+            <a-button>
+              <template #icon><ImportOutlined /></template>
+              导入接口文件
+              <DownOutlined class="empty-caret" />
+            </a-button>
+            <template #overlay>
+              <a-menu @click="onSideImportMenu">
+                <a-menu-item key="file">Postman / Apifox / HAR 文件</a-menu-item>
+                <a-menu-item key="openapi">OpenAPI / Swagger 文件</a-menu-item>
+                <a-menu-item key="bruno">Bruno 目录</a-menu-item>
+                <a-menu-item key="curl">cURL 命令</a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+        </div>
+        <div class="empty-stats">{{ sideCollectionCount }} 个集合 · {{ quickOptions.length }} 个接口</div>
+      </div>
+      </div>
     </div>
 
     <a-drawer
@@ -4609,6 +5511,104 @@ function copyResponseHeaders() {
       </div>
     </a-modal>
 
+    <a-modal
+      v-model:open="sideModalOpen"
+      :title="sideModalMode === 'collection' ? '新建集合' : '新建接口'"
+      :confirm-loading="sideSaving"
+      :width="400"
+      ok-text="创建"
+      cancel-text="取消"
+      destroy-on-close
+      @ok="submitSideCreate"
+    >
+      <div class="side-modal-form">
+        <label class="side-modal-label">名称</label>
+        <a-input
+          v-model:value="sideModalName"
+          class="side-name-input"
+          placeholder="请输入名称"
+          @press-enter="submitSideCreate"
+        />
+        <template v-if="sideModalMode === 'request'">
+          <label class="side-modal-label">请求方法</label>
+          <a-select v-model:value="sideModalMethod" class="side-modal-select">
+            <a-select-option v-for="m in methods" :key="m" :value="m">{{ m }}</a-select-option>
+          </a-select>
+          <label class="side-modal-label">所属集合</label>
+          <a-select
+            v-model:value="sideModalCollectionId"
+            class="side-modal-select"
+            placeholder="选择集合"
+          >
+            <a-select-option v-for="c in collectionOptionList" :key="c.id" :value="c.id">
+              {{ c.label }}
+            </a-select-option>
+          </a-select>
+        </template>
+        <template v-else>
+          <label class="side-modal-label">上级集合</label>
+          <a-select v-model:value="sideModalParentId" class="side-modal-select">
+            <a-select-option :value="0">根目录（无上级）</a-select-option>
+            <a-select-option v-for="c in collectionOptionList" :key="c.id" :value="c.id">
+              {{ c.label }}
+            </a-select-option>
+          </a-select>
+        </template>
+      </div>
+    </a-modal>
+
+    <a-modal
+      v-model:open="sideRenameOpen"
+      title="重命名集合"
+      :confirm-loading="sideSaving"
+      :width="380"
+      ok-text="保存"
+      cancel-text="取消"
+      destroy-on-close
+      @ok="submitSideRename"
+    >
+      <div class="side-modal-form">
+        <label class="side-modal-label">集合名称</label>
+        <a-input
+          v-model:value="sideRenameName"
+          class="side-name-input"
+          placeholder="请输入集合名称"
+          @press-enter="submitSideRename"
+        />
+      </div>
+    </a-modal>
+
+    <a-modal
+      v-model:open="sideCurlOpen"
+      title="从 cURL 导入接口"
+      :confirm-loading="sideSaving"
+      :width="520"
+      ok-text="导入"
+      cancel-text="取消"
+      destroy-on-close
+      @ok="submitSideCurl"
+    >
+      <div class="side-modal-form">
+        <label class="side-modal-label">cURL 命令</label>
+        <a-textarea
+          v-model:value="sideCurlText"
+          :rows="6"
+          class="side-curl-input"
+          placeholder="curl 'https://api.example.com/users' -H 'Accept: application/json'"
+        />
+        <label class="side-modal-label">导入到集合</label>
+        <a-select
+          v-model:value="sideCurlCollectionId"
+          class="side-modal-select"
+          placeholder="不选则自动创建「cURL 导入」集合"
+        >
+          <a-select-option v-for="c in collectionOptionList" :key="c.id" :value="c.id">
+            {{ c.label }}
+          </a-select-option>
+        </a-select>
+      </div>
+    </a-modal>
+
     <EnvironmentDrawer
       v-model:open="envDrawerOpen"
       :project-id="projectId"
@@ -4651,7 +5651,416 @@ function copyResponseHeaders() {
 .editor-page {
   min-height: 100%;
   display: flex;
+  flex-direction: row;
+  align-items: stretch;
+}
+
+.editor-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
   flex-direction: column;
+}
+
+/* ---------- 左侧接口文件树（集合嵌套 + 折叠 + 新建/导入） ---------- */
+.api-side {
+  width: 236px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  align-self: stretch;
+  background: var(--fm-surface);
+  border-right: 1px solid var(--fm-border);
+  transition: width 0.18s ease;
+}
+
+.api-side.collapsed {
+  width: 42px;
+}
+
+.side-head {
+  height: 46px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--fm-border);
+}
+
+.side-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fm-text);
+}
+
+.side-total {
+  font-size: 10.5px;
+  color: var(--fm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.side-action,
+.side-toggle {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--fm-radius-sm);
+  background: transparent;
+  color: var(--fm-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.side-action:hover,
+.side-toggle:hover {
+  background: var(--glass-btn-bg-hover, var(--fm-surface-alt));
+  color: var(--fm-text);
+}
+
+.side-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.api-side.collapsed .side-head {
+  padding: 0;
+  justify-content: center;
+}
+
+.api-side.collapsed .side-head-actions {
+  margin-left: 0;
+}
+
+.side-search {
+  padding: 8px 8px 4px;
+  flex-shrink: 0;
+}
+
+.side-search-input :deep(.ant-input-affix-wrapper),
+.side-search-input.ant-input-affix-wrapper {
+  height: 28px;
+  font-size: 12px;
+  border-radius: var(--fm-radius-sm);
+  background: var(--fm-surface-alt);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.side-search-input :deep(.ant-input-prefix) {
+  color: var(--fm-muted);
+  font-size: 11px;
+  margin-inline-end: 5px;
+}
+
+.side-tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 6px 10px;
+}
+
+.side-empty {
+  padding: 22px 8px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--fm-muted);
+}
+
+.side-empty-link {
+  margin-top: 6px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--fm-radius-sm);
+  background: transparent;
+  color: var(--fm-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.side-empty-link:hover {
+  background: var(--fm-primary-soft);
+}
+
+.side-col {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding-right: 4px;
+  border-radius: var(--fm-radius-sm);
+  color: var(--fm-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.side-col:hover {
+  background: var(--glass-btn-bg-hover, var(--fm-surface-alt));
+  color: var(--fm-text);
+}
+
+.side-caret {
+  flex-shrink: 0;
+  width: 10px;
+  font-size: 8.5px;
+  color: var(--fm-muted);
+  transition: transform 0.14s ease;
+}
+
+.side-caret.closed {
+  transform: rotate(-90deg);
+}
+
+.side-folder {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  color: var(--fm-muted);
+}
+
+.side-col:hover .side-folder {
+  color: var(--fm-text-2);
+}
+
+.side-col-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.side-count {
+  flex-shrink: 0;
+  margin-left: 2px;
+  font-size: 10px;
+  color: var(--fm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-col-plus {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--fm-radius-sm);
+  background: transparent;
+  color: var(--fm-muted);
+  font-size: 10px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.side-col:hover .side-col-plus,
+.side-col-plus:focus-visible,
+.side-col:hover .side-col-more,
+.side-req:hover .side-col-more,
+.side-req.active .side-col-more,
+.side-col-more:focus-visible {
+  opacity: 1;
+}
+
+.side-col-plus:hover {
+  background: var(--fm-border);
+  color: var(--fm-primary);
+}
+
+.side-more-wrap {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.side-col-more {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--fm-radius-sm);
+  background: transparent;
+  color: var(--fm-muted);
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.side-col-more:hover {
+  background: var(--fm-border);
+  color: var(--fm-text);
+}
+
+.side-req {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 27px;
+  margin: 1px 0;
+  padding: 0 6px;
+  border-radius: var(--fm-radius-sm);
+  color: var(--fm-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.side-req:hover {
+  background: var(--glass-btn-bg-hover, var(--fm-surface-alt));
+  color: var(--fm-text);
+}
+
+.side-req.active {
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-weight: 600;
+}
+
+.side-method {
+  flex-shrink: 0;
+  width: 36px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1px;
+}
+
+.side-method.m-GET {
+  color: var(--fm-success);
+}
+.side-method.m-POST {
+  color: var(--fm-warning);
+}
+.side-method.m-PUT {
+  color: var(--fm-primary);
+}
+.side-method.m-PATCH {
+  color: var(--fm-purple);
+}
+.side-method.m-DELETE {
+  color: var(--fm-danger);
+}
+.side-method.m-HEAD,
+.side-method.m-OPTIONS {
+  color: var(--fm-muted);
+}
+
+.side-req-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.side-modal-label {
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fm-text-2);
+}
+
+.side-modal-label:first-child {
+  margin-top: 0;
+}
+
+.side-modal-select {
+  width: 100%;
+}
+
+.side-curl-input {
+  font-family: var(--fm-font-mono);
+  font-size: 12px;
+}
+
+/* ---------- 项目工作区空态（未打开任何接口时） ---------- */
+.workspace-empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 24px 90px;
+  text-align: center;
+}
+
+.empty-icon {
+  width: 52px;
+  height: 52px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 6px;
+  border-radius: var(--glass-radius, var(--fm-radius-lg));
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-size: 22px;
+}
+
+.empty-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--fm-text);
+}
+
+.empty-desc {
+  max-width: 420px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--fm-muted);
+}
+
+.empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.empty-caret {
+  margin-left: 4px;
+  font-size: 10px;
+  opacity: 0.65;
+}
+
+.empty-stats {
+  margin-top: 10px;
+  font-family: var(--fm-font-mono);
+  font-size: 11px;
+  color: var(--fm-muted);
 }
 
 /* ---------- 顶栏图标按钮：把 10 个文字按钮收成主操作 + 图标组 ---------- */
@@ -4748,7 +6157,7 @@ function copyResponseHeaders() {
   gap: 8px;
   height: 36px;
   padding: 0 10px;
-  background: var(--fm-surface-alt);
+  background: var(--fm-surface);
   border-bottom: 1px solid var(--fm-border);
   /* 双保险：即使滚动容器在 WebView2 里没有及时裁剪，也不能让标签压到右侧工具上 */
   overflow: hidden;
@@ -4783,10 +6192,11 @@ function copyResponseHeaders() {
   flex-shrink: 0;
   min-width: 118px;
   max-width: 220px;
+  height: 27px;
+  margin-bottom: 4px;
   padding: 0 8px 0 10px;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: var(--fm-radius-sm) var(--fm-radius-sm) 0 0;
+  border: none;
+  border-radius: var(--fm-radius-sm);
   color: var(--fm-muted);
   font-size: 12px;
   white-space: nowrap;
@@ -4796,15 +6206,19 @@ function copyResponseHeaders() {
 }
 
 .req-tab:hover {
-  background: var(--fm-surface-alt);
+  background: var(--glass-btn-bg-hover, var(--fm-surface-alt));
   color: var(--fm-text-2);
 }
 
 .req-tab.active {
-  background: var(--fm-surface);
-  border-color: var(--fm-border);
-  color: var(--fm-text);
-  box-shadow: inset 0 2px 0 var(--fm-primary);
+  background: var(--fm-primary-soft);
+  color: var(--fm-primary);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.req-tab.active .tab-close {
+  color: var(--fm-primary);
 }
 
 .tab-method {
@@ -4873,7 +6287,7 @@ function copyResponseHeaders() {
   flex-shrink: 0;
   padding-left: 8px;
   margin-left: -4px;
-  background: var(--fm-surface-alt);
+  background: var(--fm-surface);
 }
 
 .tabs-tools > * {
@@ -4905,13 +6319,13 @@ function copyResponseHeaders() {
 }
 
 .name-input {
-  width: clamp(160px, 24vw, 380px);
+  width: clamp(200px, 32vw, 480px);
   max-width: 100%;
   min-width: 0;
   font-weight: 600;
   border-color: transparent;
   background: transparent;
-  font-size: 13px;
+  font-size: 14px;
   text-overflow: ellipsis;
 }
 
@@ -4974,80 +6388,63 @@ function copyResponseHeaders() {
 
 .url-bar {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  background: var(--fm-surface);
-  border-bottom: 1px solid var(--fm-border);
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px 4px;
+  background: transparent;
+  border-bottom: none;
 }
 
+/* 整条请求栏是一块统一的输入区：协议、方法、环境都不再各自套框 */
 .request-bar {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
-  height: 38px;
-  padding: 2px 3px 2px 4px;
+  gap: 2px;
+  height: 42px;
+  padding: 4px;
   border: 1px solid var(--fm-border-control);
   border-radius: var(--fm-radius);
   background: var(--fm-surface);
-  transition: border-color 0.16s;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .request-bar:focus-within {
   border-color: var(--fm-primary);
+  box-shadow: 0 0 0 3px var(--fm-primary-soft);
 }
 
 .method-select {
-  width: 96px;
+  width: 92px;
   flex-shrink: 0;
   font-weight: 700;
 }
 
 .proto-select {
   /* 必须容得下最长的 GraphQL，否则会截断成 HT… */
-  width: 96px;
+  width: 80px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 
-/* 协议是次要选择：字色压一档，让方法色块与 URL 成为视觉焦点 */
+/* 协议是次要选择：字色压一档，让方法色与 URL 成为视觉焦点 */
 .proto-select :deep(.ant-select-selection-item) {
-  color: var(--fm-muted);
+  color: var(--fm-text-2);
+  font-weight: 600;
 }
 
-.proto-select :deep(.ant-select-selector) {
-  height: 32px;
-  box-shadow: none !important;
-  border-radius: var(--fm-radius-sm) !important;
-}
-
-.method-select :deep(.ant-select-selector) {
-  height: 32px;
+.proto-select :deep(.ant-select-selector),
+.method-select :deep(.ant-select-selector),
+.env-select :deep(.ant-select-selector) {
+  height: 32px !important;
   box-shadow: none !important;
   border-radius: var(--fm-radius-sm) !important;
   transition: background-color 0.14s ease;
 }
 
-/* 方法色底：让 URL 输入条左侧的方法一眼可辨（Postman / Apifox 的做法） */
-.method-select.m-GET :deep(.ant-select-selector) {
-  background: var(--fm-method-get-soft, var(--fm-success-soft));
-}
-.method-select.m-POST :deep(.ant-select-selector) {
-  background: var(--fm-method-post-soft, var(--fm-warning-soft));
-}
-.method-select.m-PUT :deep(.ant-select-selector) {
-  background: var(--fm-method-put-soft, var(--fm-primary-soft));
-}
-.method-select.m-PATCH :deep(.ant-select-selector) {
-  background: var(--fm-method-patch-soft, var(--fm-purple-soft));
-}
-.method-select.m-DELETE :deep(.ant-select-selector) {
-  background: var(--fm-method-delete-soft, var(--fm-danger-soft));
-}
-
+/* 方法只保留字色（Postman / Apifox 的做法），不再垫一层彩色底框 */
 .method-select.m-GET :deep(.ant-select-selection-item) {
   color: var(--fm-method-get, var(--fm-success));
 }
@@ -5064,11 +6461,16 @@ function copyResponseHeaders() {
   color: var(--fm-method-delete, var(--fm-danger));
 }
 
-.bar-divider {
+.bar-sep {
   width: 1px;
-  height: 20px;
+  height: 18px;
   flex-shrink: 0;
+  margin: 0 2px;
   background: var(--fm-border);
+}
+
+.bar-sep.soft {
+  opacity: 0.55;
 }
 
 .url-input {
@@ -5079,59 +6481,63 @@ function copyResponseHeaders() {
 
 .url-input :deep(.ant-input) {
   height: 32px;
+  padding-inline: 8px;
 }
 
 .env-select {
-  width: 150px;
+  width: 138px;
   flex-shrink: 0;
   font-size: 12px;
 }
 
-.env-select :deep(.ant-select-selector) {
-  height: 32px;
-  box-shadow: none !important;
+.env-select :deep(.ant-select-selection-item) {
+  color: var(--fm-text-2);
+}
+
+.env-select :deep(.ant-select-selection-placeholder) {
+  color: var(--fm-muted);
 }
 
 .env-gear {
   width: 28px;
   height: 28px;
   flex-shrink: 0;
-  color: var(--fm-text-2);
+  border-radius: var(--fm-radius-sm);
+  color: var(--fm-muted);
 }
 
 .env-gear:hover {
-  color: var(--fm-primary);
+  color: var(--fm-text);
 }
 
 .send-btn {
   height: 32px;
-  min-width: 76px;
+  min-width: 74px;
+  margin-left: 4px;
   flex-shrink: 0;
   border-radius: var(--fm-radius-sm);
   font-weight: 600;
   border: none;
-  transition: filter 0.16s ease;
 }
 
-.send-btn:not(:disabled):hover {
-  filter: brightness(1.07);
-}
-
-.send-btn:not(:disabled):active {
-  filter: brightness(0.97);
+.stop-btn {
+  height: 32px;
+  margin-left: 2px;
+  border-radius: var(--fm-radius-sm);
 }
 
 .url-tip {
   flex-shrink: 0;
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--fm-muted);
 }
 
 .faker-entry {
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--fm-primary);
   cursor: pointer;
 }
@@ -5163,13 +6569,13 @@ function copyResponseHeaders() {
   position: relative;
   flex: 1 1 auto;
   /* 固定高度：请求 / 响应各自内部滚动，长 Body 不再把整页撑长 */
-  height: clamp(380px, 58vh, 660px);
+  height: clamp(380px, 60vh, 680px);
   min-height: 0;
   display: grid;
-  /* 第一列宽度由 PaneDivider 写入 --split-first；默认等分（扣掉 12px 间距） */
-  grid-template-columns: var(--split-first, calc(50% - 6px)) minmax(0, 1fr);
-  gap: 12px;
-  padding: 12px 14px 14px;
+  /* 第一列宽度由 PaneDivider 写入 --split-first；默认等分（扣掉 10px 间距） */
+  grid-template-columns: var(--split-first, calc(50% - 5px)) minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px 14px 14px;
   overflow: hidden;
 }
 
@@ -5182,8 +6588,9 @@ function copyResponseHeaders() {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius);
+  border-radius: var(--glass-radius, var(--fm-radius-lg));
   background: var(--fm-surface);
+  box-shadow: none;
   transition: border-color 0.16s ease;
 }
 
@@ -5193,46 +6600,43 @@ function copyResponseHeaders() {
 }
 
 .pane-head {
-  height: 40px;
+  height: 38px;
   flex-shrink: 0;
-  padding: 0 14px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  background: var(--fm-surface-alt);
+  background: transparent;
   border-bottom: 1px solid var(--fm-border);
 }
 
 .pane-title {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--fm-text-2);
+  color: var(--fm-text);
 }
 
 .pane-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
 .pane-dot.req {
   background: var(--fm-primary);
-  box-shadow: 0 0 0 3px var(--fm-primary-soft);
 }
 
 .pane-dot.res {
   background: var(--fm-success);
-  box-shadow: 0 0 0 3px var(--fm-success-soft);
 }
 
 .pane-meta {
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--fm-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -5268,7 +6672,7 @@ function copyResponseHeaders() {
 }
 
 .tabs :deep(.ant-tabs-tab-active .ant-tabs-tab-btn) {
-  color: var(--fm-text);
+  color: var(--fm-primary);
   font-weight: 600;
 }
 
@@ -5703,10 +7107,10 @@ function copyResponseHeaders() {
   align-items: center;
   gap: 5px;
   height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius-pill);
-  background: var(--fm-surface-alt);
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--fm-radius-sm);
+  background: var(--glass-btn-bg-hover, var(--fm-surface-alt));
   color: var(--fm-muted);
   font-family: inherit;
   font-size: 11px;
@@ -5716,20 +7120,17 @@ function copyResponseHeaders() {
 
 .body-json-chip.is-valid {
   color: var(--fm-success);
-  border-color: color-mix(in srgb, var(--fm-success) 30%, var(--fm-border));
   background: var(--fm-success-soft);
 }
 
 .body-json-chip.is-loose {
   color: var(--fm-warning);
-  border-color: color-mix(in srgb, var(--fm-warning) 30%, var(--fm-border));
   background: var(--fm-warning-soft);
   cursor: pointer;
 }
 
 .body-json-chip.is-invalid {
   color: var(--fm-danger);
-  border-color: color-mix(in srgb, var(--fm-danger) 30%, var(--fm-border));
   background: var(--fm-danger-soft);
   cursor: pointer;
 }
@@ -6006,13 +7407,13 @@ function copyResponseHeaders() {
 }
 
 .res-head {
-  height: 40px;
+  height: 38px;
   flex-shrink: 0;
-  padding: 0 14px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   gap: 10px;
-  background: var(--fm-surface-alt);
+  background: transparent;
   border-bottom: 1px solid var(--fm-border);
   overflow: hidden;
 }

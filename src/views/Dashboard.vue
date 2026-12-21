@@ -25,6 +25,7 @@ import {
 } from '@ant-design/icons-vue'
 import AiSparkIcon from '@/components/AiSparkIcon.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import { flyDropletFromEvent } from '@/design/droplet'
 import { notesCreate, notesCounts, notesList, notesToggle } from '@/api/notes'
 import { captureStatus } from '@/api/capture'
 import { formatDueLabel, parseQuickNote } from '@/utils/notesQuickParse'
@@ -161,6 +162,7 @@ function aiInsight() {
 }
 const storage = ref<StorageInfo | null>(null)
 const appVersion = ref('')
+const buildVersion = __APP_VERSION__
 const proxyOn = ref<boolean | null>(null)
 const captureRunning = ref(false)
 const modelLabel = ref('未配置')
@@ -277,6 +279,12 @@ const kpis = computed(() => {
     },
   ]
 })
+
+/** KPI 跳转：从数字飞一颗水滴到主内容区，给跨区域跳转一个轻量的落点反馈 */
+function onKpiClick(event: MouseEvent, go: () => void) {
+  flyDropletFromEvent(event, '.main')
+  go()
+}
 
 const launches = computed(() => [
   {
@@ -1195,7 +1203,7 @@ function fmtBytes(value: number) {
 
 <template>
   <div class="page dashboard">
-    <PageHeader eyebrow="Workspace" title="工作台" :subtitle="headerSubtitle">
+    <PageHeader title="工作台" :subtitle="headerSubtitle">
       <a-dropdown trigger="click">
         <a-button :loading="importingApi">
           <template #icon><ImportOutlined /></template>
@@ -1250,7 +1258,7 @@ function fmtBytes(value: number) {
       </div>
 
       <div class="kpis">
-        <button v-for="item in kpis" :key="item.key" type="button" class="kpi" @click="item.go()">
+        <button v-for="item in kpis" :key="item.key" type="button" class="kpi" @click="onKpiClick($event, item.go)">
           <span class="kpi-label">{{ item.label }}</span>
           <b class="kpi-value">
             {{ item.value == null ? '—' : item.key === 'todo' ? pad2(item.value) : fmtInt(item.value) }}
@@ -1295,7 +1303,7 @@ function fmtBytes(value: number) {
     <div class="cols">
       <section class="panel fm-card">
         <header>
-          <h3>最近项目<span>Recent / 5</span></h3>
+          <h3>最近项目</h3>
           <a @click="router.push('/projects')">全部 →</a>
         </header>
         <table class="tbl fm-table">
@@ -1333,7 +1341,7 @@ function fmtBytes(value: number) {
 
       <section class="panel fm-card">
         <header>
-          <h3>今日待办<span>Notes</span></h3>
+          <h3>今日待办</h3>
           <a @click="router.push('/notes')">记事本 →</a>
         </header>
         <div class="todo">
@@ -1421,7 +1429,7 @@ function fmtBytes(value: number) {
     <!-- 分布式压测介绍 -->
     <section class="runner-band cluster-band fm-card">
       <div class="runner-copy">
-        <span class="runner-eyebrow"><DeploymentUnitOutlined /> 分布式压测 · Cluster</span>
+        <span class="runner-eyebrow"><DeploymentUnitOutlined /> 分布式压测</span>
         <h2 class="runner-title">一台压不够，就把多台电脑编成一组</h2>
         <p class="runner-desc">
           主节点在「集群」页用已保存的压测计划创建会话，其他电脑打开同版本客户端按配对码或审批加入。
@@ -1506,7 +1514,7 @@ function fmtBytes(value: number) {
     <!-- 测试场景介绍 -->
     <section class="runner-band suite-band fm-card">
       <div class="runner-copy">
-        <span class="runner-eyebrow"><ExperimentOutlined /> 自动化测试 · 测试场景</span>
+        <span class="runner-eyebrow"><ExperimentOutlined /> 自动化测试</span>
         <h2 class="runner-title">把回归沉淀成套件，一键跑完再出报告</h2>
         <p class="runner-desc">
           测试场景把「这次跑哪些接口」变成可保存、可反复运行的套件：用例绑定接口并声明断言，
@@ -1844,7 +1852,7 @@ function fmtBytes(value: number) {
       <span>模型 {{ modelLabel }}</span>
       <span class="d">│</span>
       <span>航仔任务 {{ hangzai.active ? hangzai.phaseText : '空闲' }}</span>
-      <span class="right">AstroMan v{{ appVersion || '1.0.0' }} · 本地工作区</span>
+      <span class="right">AstroMan v{{ appVersion || buildVersion }} · 本地工作区</span>
     </div>
 
     <a-modal

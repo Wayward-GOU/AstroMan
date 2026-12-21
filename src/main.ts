@@ -5,6 +5,8 @@ import 'ant-design-vue/dist/reset.css'
 import './styles/main.css'
 import './styles/tokens.css' // 静态令牌 + 首帧兜底（必须在 main.css 之后）
 import './styles/components.css' // 组件层：只引用令牌
+import './design/glass.css' // 棱镜玻璃层：仅在 html[data-glass='1'] 主题下生效
+import './design/motion.css' // 棱镜动效层：原位缩放 / 水滴滑块与飞行 / 呼吸弹性 / 开屏
 import App from './App.vue'
 import router from './router'
 import { initTheme, themes } from './stores/theme'

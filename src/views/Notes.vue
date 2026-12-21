@@ -47,6 +47,11 @@ import {
 } from '@/api/notes'
 import { aiProviderList } from '@/api'
 import { useNotesStore } from '@/stores/notes'
+
+/** 完成时间戳：配合微光徽标替代删除线 */
+function formatDoneStamp(ts: number): string {
+  return `完成于 ${dayjs(ts).format('MM-DD HH:mm')}`
+}
 import { formatDueLabel, parseQuickNote } from '@/utils/notesQuickParse'
 import { groupDoneNotes, groupOpenNotes, isOverdue } from '@/utils/notesGrouping'
 import { tagToneClass } from '@/utils/notesTags'
@@ -824,7 +829,6 @@ onBeforeUnmount(() => {
 <template>
   <div class="notes-page">
     <PageHeader
-      eyebrow="Notes"
       title="记事本"
       subtitle="本地待办与随手记 · 到期提醒、截图生成、图片附件"
     >
@@ -1079,6 +1083,10 @@ onBeforeUnmount(() => {
                       <span class="row-title-text">{{ item.title || '未命名' }}</span>
                     </div>
                     <div class="row-meta">
+                      <span v-if="item.status === 'done' && item.doneAt" class="done-stamp">
+                        <span class="done-dot" />
+                        {{ formatDoneStamp(item.doneAt) }}
+                      </span>
                       <span
                         v-if="item.dueAt"
                         class="due"
@@ -1910,7 +1918,8 @@ onBeforeUnmount(() => {
 }
 
 .note-row.done .row-title {
-  text-decoration: line-through;
+  /* 完成态用微光与时间戳表达，不做删除线（去冰冷感）；微光与时间戳样式在 design/motion.css */
+  text-decoration: none;
   color: var(--fm-muted);
 }
 

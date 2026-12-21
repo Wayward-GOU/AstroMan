@@ -407,7 +407,6 @@ function fmtUptime(seconds: number) {
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="System Monitor"
       title="系统监视"
       subtitle="参考 winstats 的本机资源面板：CPU 每核心占用、内存、GPU、磁盘、网络与本机 IP；进程监视可按 CPU / 内存排查并结束高占用进程"
     >

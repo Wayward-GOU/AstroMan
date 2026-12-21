@@ -255,7 +255,6 @@ function removeEnv(env: Environment) {
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="Environment"
       title="环境变量"
       subtitle="请求里的 {{变量名}} 会被替换成当前环境变量、环境脚本或内置变量的值"
     >

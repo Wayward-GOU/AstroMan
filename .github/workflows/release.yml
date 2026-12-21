@@ -25,8 +25,9 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-      # tag 与三个版本文件必须一致，避免打错 tag 发布出错误版本号
+          node-version: '22'
+          cache: npm
+      # tag 与所有版本文件必须一致，避免打错 tag 发布出错误版本号
       - name: 校验 tag 与版本号
         run: |
           node scripts/sync-version.mjs
@@ -37,6 +38,15 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} 与 package.json ${version} 不一致"
             exit 1
           fi
+      # 发布前先跑与 CI 同源的前端门禁，避免创建出空 Release 或坏包
+      - name: 安装前端依赖
+        run: npm ci
+      - name: 前端单测
+        run: npm run test
+      - name: 样式门禁（硬编码 + 全主题对比度）
+        run: npm run ui:check
+      - name: 前端类型检查与构建
+        run: npm run build
       # 发布说明只保留当前版本的新增与改动；历史版本统一看 CHANGELOG.md / docs/release/
       - name: 校验发布说明
         run: |
@@ -44,8 +54,21 @@ jobs:
             echo "::error::缺少 .github/release-body.md"
             exit 1
           }
-          grep -q "${GITHUB_REF_NAME}" .github/release-body.md || {
-            echo "::error::.github/release-body.md 未包含当前版本 ${GITHUB_REF_NAME} 的发布说明"
+          head_line=$(head -n 1 .github/release-body.md)
+          case "$head_line" in
+            "AstroMan ${GITHUB_REF_NAME}"*) ;;
+            *)
+              echo "::error::.github/release-body.md 第一行应以 AstroMan ${GITHUB_REF_NAME} 开头，当前：${head_line}"
+              exit 1
+              ;;
+          esac
+          titles=$(grep -cE '^AstroMan v[0-9]+\.[0-9]+\.[0-9]+' .github/release-body.md || true)
+          if [ "$titles" -ne 1 ]; then
+            echo "::error::.github/release-body.md 只能保留当前版本，检测到 ${titles} 个版本标题"
+            exit 1
+          fi
+          test -f "docs/release/release-${GITHUB_REF_NAME}.md" || {
+            echo "::error::缺少当前版本发布说明 docs/release/release-${GITHUB_REF_NAME}.md"
             exit 1
           }
       - name: Setup Python

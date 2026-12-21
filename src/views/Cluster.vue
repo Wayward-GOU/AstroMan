@@ -2287,7 +2287,6 @@ onBeforeUnmount(() => {
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="Cluster"
       title="分布式压测"
       subtitle="多机同压 · 时钟对齐 · 同步起跑 · 采样合并为同一份报告"
     />

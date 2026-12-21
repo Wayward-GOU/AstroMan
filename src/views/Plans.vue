@@ -355,7 +355,6 @@ onMounted(loadAll)
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="Stress Plans"
       title="压测计划"
       subtitle="跨项目统一管理压测配置：直接运行、新窗口运行、复制、导入导出"
     >

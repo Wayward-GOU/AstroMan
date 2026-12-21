@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "astroman"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "astroman-agent"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "astroman-cluster",
  "astroman-engine",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "astroman-cluster"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "aes-gcm",
  "astroman-engine",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "astroman-engine"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "astroman-proto",
  "base64 0.22.1",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "astroman-proto"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "aes-gcm",
  "argon2",

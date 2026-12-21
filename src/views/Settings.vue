@@ -925,7 +925,6 @@ async function openReleasePage() {
 <template>
   <div class="page settings-page">
     <PageHeader
-      eyebrow="Settings"
       title="设置"
       subtitle="本地版不收集任何数据，所有内容只保存在这台电脑上"
     />
@@ -975,19 +974,53 @@ async function openReleasePage() {
                   class="theme-preview"
                   :style="{ background: item.swatches[0], borderColor: item.swatches[5] }"
                 >
-                  <span class="theme-side" :style="{ background: item.swatches[2] }" />
                   <span
-                    class="theme-card"
-                    :style="{ background: item.swatches[1], borderColor: item.swatches[5] }"
+                    class="theme-side"
+                    :style="{ background: item.swatches[2], borderColor: item.swatches[5] }"
                   >
-                    <span class="theme-dot" :style="{ background: item.swatches[3] }" />
-                    <span class="theme-line" :style="{ background: item.swatches[4] }" />
-                    <span class="theme-line short" :style="{ background: item.swatches[4] }" />
+                    <span class="theme-brand" :style="{ background: item.swatches[3] }" />
+                    <span class="theme-nav" :style="{ background: item.swatches[4] }" />
+                    <span
+                      class="theme-nav short"
+                      :style="{ background: item.swatches[4] }"
+                    />
+                  </span>
+                  <span class="theme-stage">
+                    <span
+                      class="theme-topbar"
+                      :style="{ background: item.swatches[1], borderColor: item.swatches[5] }"
+                    >
+                      <span
+                        class="theme-crumb"
+                        :style="{ background: item.swatches[4] }"
+                      />
+                      <span
+                        class="theme-top-btn"
+                        :style="{ background: item.swatches[3] }"
+                      />
+                    </span>
+                    <span
+                      class="theme-card"
+                      :style="{ background: item.swatches[1], borderColor: item.swatches[5] }"
+                    >
+                      <span class="theme-line" :style="{ background: item.swatches[4] }" />
+                      <span
+                        class="theme-line short"
+                        :style="{ background: item.swatches[4] }"
+                      />
+                      <span class="theme-btn" :style="{ background: item.swatches[3] }" />
+                    </span>
+                  </span>
+                  <span
+                    v-if="currentThemeId === item.id"
+                    class="theme-check"
+                    aria-hidden="true"
+                  >
+                    <CheckOutlined />
                   </span>
                 </span>
                 <span class="theme-meta">
                   <span class="theme-name">{{ item.name }}</span>
-                  <CheckOutlined v-if="currentThemeId === item.id" class="theme-check" />
                 </span>
                 <span class="theme-desc">{{ item.desc }}</span>
               </button>
@@ -1026,8 +1059,8 @@ async function openReleasePage() {
             <div class="group-title">动效</div>
             <div class="row">
               <div class="row-label">
-                <div class="row-title">关闭界面动画</div>
-                <div class="row-desc">关闭过渡与入场动画，低端机或晕动敏感场景使用；系统开启「减少动态效果」时也会自动生效</div>
+                <div class="row-title">精简动效</div>
+                <div class="row-desc">关闭水滴飞行、呼吸弹性与 1 秒开屏等装饰动画，只保留必要的悬停与聚焦反馈；低端机或容易晕动时建议开启，系统开启「减少动态效果」时也会自动生效</div>
               </div>
               <div class="row-control">
                 <a-switch :checked="motionOff" @change="toggleMotion" />
@@ -2812,7 +2845,7 @@ kbd {
 /* ---------- 主题选择 ---------- */
 .theme-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
   gap: 12px;
 }
 
@@ -2820,78 +2853,143 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 10px;
+  padding: 8px;
   border: 1px solid var(--fm-border);
-  border-radius: var(--fm-radius);
+  border-radius: var(--fm-radius-lg);
   background: var(--fm-surface);
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.16s;
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
 }
 
 .theme-item:hover {
   border-color: var(--fm-border-strong);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--fm-text) 8%, transparent);
 }
 
 .theme-item.active {
   border-color: var(--fm-primary);
-  box-shadow: inset 0 0 0 1px var(--fm-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fm-primary) 24%, transparent);
 }
 
+/* 缩略图：模拟真实界面（左侧栏 + 顶栏 + 卡片与主按钮） */
 .theme-preview {
   position: relative;
-  display: block;
-  height: 56px;
-  margin-bottom: 6px;
+  display: flex;
+  height: 72px;
+  margin-bottom: 7px;
   border: 1px solid;
   border-radius: var(--fm-radius-sm);
   overflow: hidden;
 }
 
 .theme-side {
-  position: absolute;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  width: 16px;
+  flex: 0 0 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 5px;
+  border-right: 1px solid;
 }
 
-.theme-card {
-  position: absolute;
-  top: 9px;
-  left: 25px;
-  right: 9px;
-  bottom: 9px;
+.theme-brand {
   display: block;
-  border: 1px solid;
-}
-
-.theme-dot,
-.theme-card {
+  width: 12px;
+  height: 12px;
+  margin-bottom: 3px;
   border-radius: var(--fm-radius-sm);
 }
 
-.theme-dot {
-  position: absolute;
-  top: 7px;
-  left: 7px;
-  width: 18px;
-  height: 5px;
+.theme-nav {
+  display: block;
+  height: 4px;
+  border-radius: var(--fm-radius-sm);
+  opacity: 0.45;
 }
 
-.theme-line {
-  position: absolute;
-  top: 17px;
-  left: 7px;
-  right: 7px;
-  height: 3px;
+.theme-nav.short {
+  width: 62%;
+}
+
+.theme-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 7px;
+}
+
+.theme-topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 14px;
+  padding: 0 4px;
+  border: 1px solid;
+  border-radius: var(--fm-radius-sm);
+}
+
+.theme-crumb {
+  width: 34%;
+  height: 4px;
   border-radius: var(--fm-radius-sm);
   opacity: 0.5;
 }
 
+.theme-top-btn {
+  width: 16px;
+  height: 6px;
+  border-radius: var(--fm-radius-sm);
+}
+
+.theme-card {
+  position: relative;
+  flex: 1;
+  display: block;
+  border: 1px solid;
+  border-radius: var(--fm-radius-sm);
+}
+
+.theme-line {
+  position: absolute;
+  top: 8px;
+  left: 6px;
+  right: 6px;
+  height: 4px;
+  border-radius: var(--fm-radius-sm);
+  opacity: 0.4;
+}
+
 .theme-line.short {
-  top: 23px;
-  right: 46%;
+  top: 16px;
+  right: 45%;
+}
+
+.theme-btn {
+  position: absolute;
+  left: 6px;
+  bottom: 7px;
+  width: 26px;
+  height: 8px;
+  border-radius: var(--fm-radius-sm);
+}
+
+.theme-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--fm-primary);
+  color: var(--fm-on-accent);
+  font-size: 9px;
 }
 
 .theme-meta {
@@ -2901,19 +2999,17 @@ kbd {
 }
 
 .theme-name {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--fm-text);
 }
 
 .theme-desc {
-  font-size: 10px;
-  color: var(--fm-muted);
-}
-
-.theme-check {
   font-size: 11px;
-  color: var(--fm-primary);
+  color: var(--fm-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------- 窄窗口：导航转为横向标签 ---------- */

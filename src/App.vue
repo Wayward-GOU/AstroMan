@@ -33,6 +33,8 @@ import ErrorDialog from '@/components/ErrorDialog.vue'
 import NotesReminderHost from '@/components/notes/NotesReminderHost.vue'
 import InviteModalHost from '@/components/cluster/InviteModalHost.vue'
 import HangzaiTaskDock from '@/components/HangzaiTaskDock.vue'
+import PrismSplash from '@/components/PrismSplash.vue'
+import { flyDropletFromEvent } from '@/design/droplet'
 import { currentTheme, currentThemeId, setTheme, themes } from '@/stores/theme'
 import { staticTokens, type ColorKey } from '@/design/tokens'
 import { nightColors, paperColors } from '@/design/themes'
@@ -45,6 +47,11 @@ import { useHangzaiTaskStore } from '@/stores/hangzaiTask'
 import { KEEP_ALIVE_MAX, KEEP_ALIVE_VIEWS } from '@/router/keepAlive'
 
 const keepAliveInclude = [...KEEP_ALIVE_VIEWS, 'AiAssistant']
+
+const appVersion = __APP_VERSION__
+
+/** 1 秒棱镜开屏：只在玻璃主题（默认棱镜）下播放，动效关闭时由组件自行跳过 */
+const showSplash = ref(currentTheme.value.glass)
 
 const route = useRoute()
 const router = useRouter()
@@ -206,12 +213,31 @@ watch(
     lastScrollPath = to
     const token = ++scrollRestoreToken
     await nextTick()
+    playRouteZoom()
     requestAnimationFrame(() => {
       if (token !== scrollRestoreToken || !mainEl.value) return
       mainEl.value.scrollTop = scrollPositions.get(to) ?? 0
     })
   },
 )
+
+/* ---------- 路由切换 0.2 秒原位缩放 ---------- */
+let zoomTimer: number | undefined
+function playRouteZoom() {
+  const el = mainEl.value?.firstElementChild as HTMLElement | null
+  if (!el) return
+  el.classList.remove('route-zoom-enter')
+  // 强制回流，让同一次导航的重复触发也能重新播动画
+  void el.offsetWidth
+  el.classList.add('route-zoom-enter')
+  if (zoomTimer) window.clearTimeout(zoomTimer)
+  zoomTimer = window.setTimeout(() => el.classList.remove('route-zoom-enter'), 300)
+}
+
+/** 侧栏切换页面：从点击的导航图标飞一颗水滴到主内容区（跨区域操作反馈） */
+function onNavClick(event: MouseEvent) {
+  flyDropletFromEvent(event, '.main')
+}
 
 function toggleSidebar() {
   if (windowDrawer.value) {
@@ -696,6 +722,7 @@ const theme = computed(() => {
               <router-link
                 :to="item.to"
                 class="nav-item"
+                @click="onNavClick"
                 :class="{ active: activeKey === item.key }"
                 :aria-label="item.label"
                 :title="sidebarCollapsed ? undefined : `${item.label} · ${item.hint}`"
@@ -753,7 +780,7 @@ const theme = computed(() => {
               <div class="local-desc">数据只保存在这台电脑</div>
             </div>
           </div>
-          <div class="version">AstroMan v1.0 · Desktop</div>
+          <div class="version">AstroMan v{{ appVersion }} · Desktop</div>
         </div>
       </aside>
 
@@ -813,6 +840,7 @@ const theme = computed(() => {
         </div>
       </a-modal>
 
+      <PrismSplash v-if="showSplash" @done="showSplash = false" />
       <NotesReminderHost />
       <InviteModalHost />
       <AiAssistDrawer />

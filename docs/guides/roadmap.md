@@ -28,6 +28,7 @@
 
 | M19 | v2.0.2 通用压测包与核心拆分：`astroman-proto / engine / cluster / agent` 独立 workspace crate，Linux 二进制不链接 GTK / WebKit / Tauri（CI `ldd` 断言）；通用包解压即启动（`start.sh` / `start.bat`、首次自动生成 `agent.json`、`up` 一键启动，支持局域网在线池 / 配对码 / 审批 / relay / 一次性任务码）；Release 自动打包 Linux x86_64 / macOS universal / Windows x86_64（版本化 + 固定别名 + sha256 + manifest + 解压自检 + macOS ad-hoc 重签），`agent_dist` 校验并可选自动上传服务器 `/app/astroman`，提供 `publish-dist.sh` 内网发布；重写通用包部署文档与按终端下载命令；2026-12-16 重发补充单机施压利用率（fd 上限、静态请求快路径、原子统计、HTTP/2 协议偏好）、单机自动饱和、配对期每节点并发、从节点 2 秒整机采样、通用包预算参数与安装器透传、航仔 148 工具 / 提示词同步；再次重发移除 Windows 包内隐藏 PowerShell 监视器，修复 Defender 误报 | 已完成 |
 | M20 | v2.0.3 体验与工具箱升级：项目管理、工具箱、批量运行、自动化测试、抓包、数据池、压测计划等页面统一改版对齐 Postman / Apifox 风格；新增自动化执行流程图、用例顺序调整与统一脚本输出面板 / 日志查看器；路由级 keep-alive 与 `usePageState` / `useToolDraft` 页面状态和草稿保留；离线工具箱扩充至 9 分类 98 个工具（新增数据工厂、cURL 转代码、chmod 权限换算、JSON 生成 Python / Kotlin / Swift）并修复一批工具正确性问题；请求 Body JSON 支持宽松语法修复、大整数保真、Worker 自动降级、实时体检与错误行列定位；移除 Token 看板及其 AI 工具 / 抓包记账 / 后端命令；文档目录按用途重组并新增索引 | 已完成 |
+| M21 | v2.0.4 界面体系重构与工作区合并：落地棱镜玻璃设计令牌与动效体系（1 秒开屏、水滴滑块张力 / 飞行轨迹、详情原位缩放、数据呼吸弹性、完成微光），并按 Postman / Apifox 定位收敛为中性灰画布、纯色卡片、1px 描边与扁平控件；保留原有 24 套主题并新增 `prism` 共 25 套全量适配，设置页主题缩略图卡片；重做请求编辑页与批量运行页；项目详情页（`Project.vue`）并入请求工作区（`/project/:id` 统一渲染），新增项目工具栏、Apifox 风格嵌套接口树、集合新建子集合 / 重命名 / 删除与接口删除、空态引导、自动恢复上次标签，修复项目切换侧栏串数据与环境不同步；`release.yml` 发布前增加前端单测 / 样式门禁 / 构建与发布说明校验 | 已完成 |
 
 ## 规划中（尚未实现）
 

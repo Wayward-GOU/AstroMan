@@ -1,5 +1,5 @@
 /**
- * 24 套主题的基色表 · 颜色唯一事实源
+ * 24+1 套主题的基色表（统一压低饱和度，面向开发者/职场人） · 颜色唯一事实源
  *
  * 每套主题只维护 11 个必需基色（画布/卡片/次级底色/侧栏/描边/正文/次级文字/弱化文字/主色），
  * 其余 24 个设计令牌由 buildColorVars 派生，避免再出现「21 套主题只是换主色、
@@ -14,6 +14,7 @@ import { mix, type ColorVars } from './tokens'
 
 /** 主题 id 顺序即设置页展示顺序 */
 export const THEME_IDS = [
+  'prism',
   'paper',
   'crisp',
   'night',
@@ -73,15 +74,45 @@ export interface BasePalette {
   /** 卡片投影：纸感主题缺省为 none，需要层次的浅色主题可显式给一层极轻投影 */
   shadowSm?: string
   shadow?: string
+  /** 大面积浮层投影（弹窗 / 命令面板）；缺省按明暗给通用值 */
+  shadowLg?: string
+  /** 玻璃质感层开关：缺省开启（所有主题共用柔光玻璃设计），显式 false 可退回扁平样式 */
+  glass?: boolean
+  /** 可选：显式给定柔光背景的 5 个光斑色（左上 / 右上 / 右下 / 左下 / 中部），缺省按主色相自动派生 */
+  aurora?: [string, string, string, string, string]
   /** 圆角档位（px）：缺省沿用 tokens.css 的 2 / 3 / 3 */
   radius?: { sm: number; base: number; lg: number }
 }
 
 export const PALETTES: BasePalette[] = [
   {
+    id: 'prism',
+    name: '棱镜',
+    desc: '默认 · 清透玻璃与冷蓝柔光',
+    dark: false,
+    glass: true,
+    aurora: ['#BFD2FF', '#D2DDFF', '#C6CCFF', '#CCE0FF', '#DEE6FB'],
+    bg: '#EEF1F8',
+    surface: '#FFFFFF',
+    alt: '#F4F6FC',
+    sidebar: '#181C30',
+    sidebarText: '#B6BFD8',
+    border: '#DCE1F0',
+    borderStrong: '#C7CFE4',
+    text: '#141830',
+    text2: '#3C4560',
+    muted: '#5B6684',
+    primary: '#3B5BDB',
+    brassText: '#47548F',
+    shadowSm: '0 1px 2px rgba(38, 52, 102, 0.05)',
+    shadow: '0 2px 6px rgba(38, 52, 102, 0.04), 0 18px 40px -22px rgba(84, 100, 220, 0.32)',
+    shadowLg: '0 30px 70px -30px rgba(42, 52, 130, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.5)',
+    radius: { sm: 6, base: 8, lg: 12 },
+  },
+  {
     id: 'paper',
     name: '宣纸',
-    desc: '默认 · 暖纸墨青',
+    desc: '暖纸墨青',
     dark: false,
     bg: '#F3F1EC',
     surface: '#FBFAF7',
@@ -111,7 +142,7 @@ export const PALETTES: BasePalette[] = [
     text: '#111827',
     text2: '#44506A',
     muted: '#5F6B80',
-    primary: '#1D5EE0',
+    primary: '#2A5AD1',
     brassText: '#33538F',
     shadowSm: '0 1px 2px rgba(23, 32, 51, 0.05)',
     shadow: '0 1px 2px rgba(23, 32, 51, 0.04), 0 10px 24px -18px rgba(23, 32, 51, 0.26)',
@@ -132,7 +163,7 @@ export const PALETTES: BasePalette[] = [
     text: '#E6EDEA',
     text2: '#B6C2BE',
     muted: '#889794',
-    primary: '#4FC3A6',
+    primary: '#55AE9B',
   },
   {
     id: 'ocean',
@@ -149,7 +180,7 @@ export const PALETTES: BasePalette[] = [
     text: '#172027',
     text2: '#3A4652',
     muted: '#66737D',
-    primary: '#2A66C2',
+    primary: '#3A68A8',
   },
   {
     id: 'graphite',
@@ -217,7 +248,7 @@ export const PALETTES: BasePalette[] = [
     text: '#241E16',
     text2: '#4A4033',
     muted: '#776A58',
-    primary: '#9C5A16',
+    primary: '#96602B',
     brassText: '#7A5626',
   },
   {
@@ -235,7 +266,7 @@ export const PALETTES: BasePalette[] = [
     text: '#17211E',
     text2: '#3A4743',
     muted: '#65756F',
-    primary: '#0F7A6A',
+    primary: '#1F776B',
   },
   {
     id: 'rose',
@@ -252,7 +283,7 @@ export const PALETTES: BasePalette[] = [
     text: '#241A1D',
     text2: '#4B3B3F',
     muted: '#7A666B',
-    primary: '#A33B5C',
+    primary: '#9C4863',
   },
   {
     id: 'clay',
@@ -269,7 +300,7 @@ export const PALETTES: BasePalette[] = [
     text: '#251C17',
     text2: '#4B3E36',
     muted: '#796A5E',
-    primary: '#A24E2E',
+    primary: '#9A573D',
   },
   {
     id: 'dusk',
@@ -286,7 +317,7 @@ export const PALETTES: BasePalette[] = [
     text: '#E9E4F1',
     text2: '#BBB3CC',
     muted: '#8C849C',
-    primary: '#A08AD8',
+    primary: '#9788C4',
   },
   {
     id: 'violet',
@@ -303,12 +334,12 @@ export const PALETTES: BasePalette[] = [
     text: '#211A2B',
     text2: '#443A50',
     muted: '#746A80',
-    primary: '#7652B0',
+    primary: '#735BA6',
   },
   {
     id: 'sky',
     name: '天青',
-    desc: '明快 · 高饱和蓝',
+    desc: '明快 · 清冷蓝',
     dark: false,
     bg: '#EDF2F5',
     surface: '#FBFDFE',
@@ -320,7 +351,7 @@ export const PALETTES: BasePalette[] = [
     text: '#162029',
     text2: '#394852',
     muted: '#5F707A',
-    primary: '#2E6F9E',
+    primary: '#406F91',
   },
   {
     id: 'mint',
@@ -337,7 +368,7 @@ export const PALETTES: BasePalette[] = [
     text: '#16211C',
     text2: '#3A4A42',
     muted: '#617369',
-    primary: '#257A5D',
+    primary: '#33765F',
   },
   {
     id: 'coral',
@@ -354,7 +385,7 @@ export const PALETTES: BasePalette[] = [
     text: '#251C19',
     text2: '#4C3D38',
     muted: '#7B6A64',
-    primary: '#B1513C',
+    primary: '#9B4F3C',
   },
   {
     id: 'cocoa',
@@ -371,7 +402,7 @@ export const PALETTES: BasePalette[] = [
     text: '#2A241B',
     text2: '#4F4639',
     muted: '#756A58',
-    primary: '#8F5624',
+    primary: '#8B5D36',
     brassText: '#7A5626',
   },
   {
@@ -389,7 +420,7 @@ export const PALETTES: BasePalette[] = [
     text: '#1E2316',
     text2: '#424A35',
     muted: '#697257',
-    primary: '#56701F',
+    primary: '#5F7038',
   },
   {
     id: 'steel',
@@ -423,7 +454,7 @@ export const PALETTES: BasePalette[] = [
     text: '#E5E8F4',
     text2: '#B4BAD2',
     muted: '#878FA9',
-    primary: '#7C8FE8',
+    primary: '#7B89CC',
   },
   {
     id: 'plum',
@@ -440,7 +471,7 @@ export const PALETTES: BasePalette[] = [
     text: '#EFE4F2',
     text2: '#C2B2C9',
     muted: '#95849C',
-    primary: '#C08ACB',
+    primary: '#B48FBD',
   },
   {
     id: 'pine',
@@ -457,7 +488,7 @@ export const PALETTES: BasePalette[] = [
     text: '#E3EDE8',
     text2: '#B3C3BB',
     muted: '#83968D',
-    primary: '#6FC79E',
+    primary: '#6EB594',
   },
   {
     id: 'slate',
@@ -479,7 +510,7 @@ export const PALETTES: BasePalette[] = [
   {
     id: 'aurora',
     name: '极光青',
-    desc: '深色 · 青碧流光',
+    desc: '深色 · 青灰冷光',
     dark: true,
     bg: '#0A1215',
     surface: '#101A1E',
@@ -491,8 +522,9 @@ export const PALETTES: BasePalette[] = [
     text: '#E2F0EE',
     text2: '#B1C6C2',
     muted: '#809A96',
-    primary: '#38D2C0',
+    primary: '#4BB8AA',
   },
+
 ]
 
 const SEMANTIC_LIGHT = {
@@ -596,9 +628,9 @@ export function buildColorVars(p: BasePalette): ColorVars {
 
     'shadow-sm': p.shadowSm ?? 'none',
     shadow: p.shadow ?? 'none',
-    'shadow-lg': p.dark
-      ? '0 18px 48px rgba(0, 0, 0, 0.5)'
-      : '0 18px 48px rgba(20, 24, 27, 0.16)',
+    'shadow-lg':
+      p.shadowLg ??
+      (p.dark ? '0 18px 48px rgba(0, 0, 0, 0.5)' : '0 18px 48px rgba(20, 24, 27, 0.16)'),
 
     brass: p.dark ? '#C9A063' : '#A97C3F',
     'brass-text': p.brassText ?? (p.dark ? '#C9A063' : '#7A5626'),

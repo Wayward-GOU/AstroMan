@@ -4,29 +4,29 @@
    不要在这里写只属于某套主题的颜色。
    ============================================================ */
 :root {
-  /* ---- L1 首帧兜底：宣纸 ---- */
-  --fm-primary: #0F6B64;
-  --fm-primary-dark: #0D5C56;
-  --fm-primary-soft: #DFE9E5;
+  /* ---- L1 首帧兜底：棱镜（默认主题，与 themes.ts 的 prism 调色板一致） ---- */
+  --fm-primary: #3B5BDB;
+  --fm-primary-dark: #324FC2;
+  --fm-primary-soft: #E6EAF9;
   --fm-success: #2A7253;
-  --fm-success-soft: #E2EAE3;
+  --fm-success-soft: #E2EAE6;
   --fm-warning: #8F6118;
-  --fm-warning-soft: #EEE8DC;
+  --fm-warning-soft: #F0EADF;
   --fm-danger: #A83A2C;
-  --fm-danger-soft: #F1E3DF;
+  --fm-danger-soft: #F3E5E3;
   --fm-purple: #6A4A87;
-  --fm-purple-soft: #EAE5EA;
+  --fm-purple-soft: #EDE8EE;
 
-  --fm-bg: #F3F1EC;
-  --fm-surface: #FBFAF7;
-  --fm-surface-alt: #F0EEE8;
-  --fm-border: #DBD6CB;
-  --fm-border-strong: #C9C2B5;
-  --fm-border-control: #C9C2B5;
+  --fm-bg: #EDF0F9;
+  --fm-surface: #FFFFFF;
+  --fm-surface-alt: #F4F6FC;
+  --fm-border: #DCE1F0;
+  --fm-border-strong: #C7CFE4;
+  --fm-border-control: #C7CFE4;
 
-  --fm-text: #1C1F1B;
-  --fm-text-2: #3E4742;
-  --fm-muted: #636C65;
+  --fm-text: #141830;
+  --fm-text-2: #3C4560;
+  --fm-muted: #5B6684;
   /* 主色 / 深色实底上的文字：两套主题都近白，故不随主题切换 */
   --fm-on-accent: #FFFFFF;
 

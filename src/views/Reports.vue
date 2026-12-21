@@ -17,7 +17,6 @@ function switchTab(key: string | number) {
 <template>
   <div class="page">
     <PageHeader
-      eyebrow="Reports"
       title="压测报告"
       subtitle="每次压测结束后自动生成，包含吞吐、延迟分位与错误明细"
     >

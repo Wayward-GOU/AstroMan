@@ -176,7 +176,6 @@ usePageActive(() => {
 <template>
   <div class="page projects-page">
     <PageHeader
-      eyebrow="Projects"
       title="项目管理"
       subtitle="按项目组织接口、环境与测试场景；进入项目后可管理集合与请求"
     >
@@ -198,8 +197,6 @@ usePageActive(() => {
         <div class="hero-copy">
           <div class="hero-eyebrow">
             <span class="live-dot" />
-            <span>Workspace</span>
-            <span class="sep" />
             <span>本地工作区</span>
           </div>
           <h2>接口资产，按项目清晰组织</h2>

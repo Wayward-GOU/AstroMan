@@ -16,7 +16,7 @@
   <img alt="SQLite" src="https://img.shields.io/badge/SQLite-bundled-003B57?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4B5563?style=flat-square" />
-  <img alt="version" src="https://img.shields.io/badge/version-2.0.3-3B7DDD?style=flat-square" />
+  <img alt="version" src="https://img.shields.io/badge/version-2.0.4-3B7DDD?style=flat-square" />
 </p>
 
 AstroMan 是一款**本地优先**的 HTTP API 研发工作台：接口调试、环境与变量、脚本签名、批量回归、自动化测试、性能压测（单机 / 局域网分布式 / 公网 relay）、抓包分析、参数池、记事本与待办、离线工具箱与 AI Agent「航仔」融进同一个桌面应用。无需注册、无需后端服务，项目、历史、报告、待办与密钥全部保存在本机。
@@ -53,7 +53,7 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工作台：接口调试、
 | 离线工具箱 | 无 | 无 | 无 | — | 强（9 分类 98 个工具，纯本地计算） |
 | AI 辅助 | 中（付费，云端） | 中（以问答为主） | 无 | — | 强（自带 Key，148 个工具可直接操作软件） |
 | 文档 / 团队协作 | 强 | 强（一体化） | 无 | — | 弱（仅 OpenAPI 导出，无多人协作） |
-| 导入兼容 | — | 支持 Postman 迁移 | — | HAR / 会话文件 | cURL / Postman / Apifox / OpenAPI 3.0 / Swagger 2.0 |
+| 导入兼容 | — | 支持 Postman 迁移 | — | HAR / 会话文件 | cURL / Postman / Apifox / HAR / Bruno / OpenAPI 3.0 / Swagger 2.0 |
 | 数据存放 | 云端为主 | 云端为主 | 本地 | 本地 | 本地 SQLite，无账号、无遥测 |
 | 部署形态 | 桌面 + SaaS | 桌面 + SaaS | 桌面 / CLI | 桌面（Windows / macOS / Linux） | 桌面（Windows / macOS） |
 | 资源占用 | 高（Electron） | 高（Electron） | 偏高（JVM） | 中（Java） | 低（Tauri，标准安装包约 5MB） |
@@ -116,11 +116,12 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工作台：接口调试、
 
 ### 接口调试与脚本
 
+- **统一项目工作区**：`/project/:id` 与请求编辑页合并为同一工作区；左侧为 Apifox 风格多层嵌套接口树（目录下悬停 `+` 新建接口、集合新建子集合 / 重命名 / 删除、接口删除、搜索命中集合展示子树、展开状态按项目记忆），顶部项目工具栏集成项目统计、AI 体检、导入导出、Mock、契约与文档站；进入项目自动恢复上次打开的接口标签。
 - **请求调试**：支持 GET / POST / PUT / DELETE / PATCH / HEAD / OPTIONS，Params、Headers、Cookie、Auth、Form-Data、Binary、GraphQL、JSON 注释与语法着色；顶栏图标化，提供「实际请求」页签（最终 URL、带来源标记的请求头、未解析变量告警），大响应分块渲染与体积保护。
 - **Body JSON 智能容错**：格式化兼容单引号、尾逗号、缺少逗号、中文属性名、无引号值、注释、全角标点、特殊空白与非标准数字；19 位大整数原样保留不丢精度；编辑时实时提示「合法 / 可自动修复 / 语法错误」，错误行列一键定位并标红，Worker 异常自动降级主线程。
 - **环境与变量**：多环境切换、`{{变量}}` 替换、时间 / 随机内置变量、环境脚本生成运行时变量。
 - **脚本与加密**：同步 JS 沙箱，前后置脚本、断言、`vars` / `env` / `cipher` / `rsa`，覆盖 MD5 / HMAC / AES / DES / 3DES / RSA；响应区「脚本输出」集中展示环境 / 前置 / 后置日志、断言结果与运行时变量，请求未发出时也能看到脚本错误。
-- **导入导出**：cURL、Postman / Apifox、OpenAPI 3.0 / Swagger 2.0、HAR 1.2 导入；项目 JSON 与 OpenAPI 导出。
+- **导入导出**：cURL、Postman / Apifox、HAR 1.2、Bruno 目录、OpenAPI 3.0 / Swagger 2.0 导入；项目 JSON、OpenAPI 与 Postman 导出，侧栏顶部 `+` 与导入菜单可直接操作。
 - **相关文档**：[脚本 API 与加密示例](docs/guides/script-api.md) · [完整功能清单](docs/guides/features.md)
 
 ### 回归与自动化测试
@@ -161,7 +162,7 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工作台：接口调试、
 
 - **离线工具箱**：9 大分类 98 个工具，全部本地计算，支持收藏与最近使用；含「数据工厂」按 JSON 模板批量造数（固定字段不变，空字段可按字段名自动生成手机号 / 身份证 / 银行卡等，也支持占位符与 JSON / JSON Lines / CSV 输出）。
 - **记事本与待办**：待办 / 笔记 / 灵感 / 资料四种类型，自然语言快速记录、多标签、列表 / 卡片双视图、应用内提醒与重复、截图生成待办、`Ctrl+Alt+N` 全局快速记录。
-- **外观与体验**：24 套配色主题（16 浅 / 8 深）、可拖到窗口任意位置的宇航员挂件、64px 窄侧栏与命令面板、请求区与 8 个双栏工具左右 / 上下分屏拖拽、页面状态保留（切换页面不丢现场）。
+- **外观与体验**：25 套配色主题（新增「棱镜」玻璃主题并保留原有 24 套；统一令牌派生、亮 / 深色适配、设置页缩略图卡片切换）、1 秒棱镜开屏与水滴 / 呼吸微光动效（尊重减少动效偏好）、对标 Postman / Apifox 的扁平控件语言、可拖到窗口任意位置的宇航员挂件、64px 窄侧栏与命令面板、请求区与 8 个双栏工具左右 / 上下分屏拖拽、页面状态保留（切换页面不丢现场）。
 - **相关文档**：[离线工具箱](docs/guides/toolbox.md) · [记事本与待办](docs/design/notes-design.md)
 
 ### 本地优先与跨平台
@@ -195,7 +196,7 @@ AstroMan 是一款**本地优先**的 HTTP API 研发工作台：接口调试、
 - 下载入口：[GitHub Releases](https://github.com/Wayward-GOU/AstroMan/releases)
 - 系统下限、Gatekeeper / SmartScreen 放行、安装器报错处理：[系统兼容性与安装](docs/getting-started/compatibility.md)
 - 企业离线安装、更新渠道与灰度、诊断包：[企业部署与交付](docs/deployment/enterprise.md)
-- macOS 一键安装：`bash install-macos.sh v2.0.3`（Release 附件自带）
+- macOS 一键安装：`bash install-macos.sh v2.0.4`（Release 附件自带）
 
 ### 通用压测包（astroman-agent，无界面施压节点）
 
@@ -314,13 +315,13 @@ AstroMan/
 
 ## 路线图
 
-已交付 M1–M20，覆盖请求调试、环境变量、压测与报告、AI Agent、自动化测试与 CLI / CI、抓包分析、记事本与待办、分布式压测（局域网发现 / 审批配对 / 公网 relay）、参数池 / Token 池、通用压测包与核心 crate 拆分，以及 v2.0.3 的界面改版、页面状态保留、98 个离线工具与 Body JSON 智能容错等。近期版本动态见 [CHANGELOG](CHANGELOG.md) 与 [版本发布说明](docs/release/)，当前最新为 [v2.0.3](docs/release/release-v2.0.3.md)。
+已交付 M1–M21，覆盖请求调试、环境变量、压测与报告、AI Agent、自动化测试与 CLI / CI、抓包分析、记事本与待办、分布式压测（局域网发现 / 审批配对 / 公网 relay）、参数池 / Token 池、通用压测包与核心 crate 拆分，以及 v2.0.3 的界面改版、页面状态保留、98 个离线工具与 Body JSON 智能容错、v2.0.4 的视觉体系重构、25 套主题适配与项目 / 请求工作区合并等。近期版本动态见 [CHANGELOG](CHANGELOG.md) 与 [版本发布说明](docs/release/)，当前最新为 [v2.0.4](docs/release/release-v2.0.4.md)。
 
 规划中：链路编排 Flow、定时巡检与告警、分布式压测后续（计划级编排 / 任务级多 relay 冗余）、团队协作 / 同步、Linux 桌面端等。完整阶段与状态见 [路线图](docs/guides/roadmap.md)。
 
 ## 质量与验证
 
-CI 与本地共用同一套门禁：Rust 单测、`fmt`、`clippy`、前端 vitest 与 `vue-tsc`、relay Python 单测、Playwright 冒烟，以及 24 套主题对比度与硬编码样式检查。当前基线与完整命令见 [测试与质量门禁](docs/development/development.md#测试与质量门禁)。
+CI 与本地共用同一套门禁：Rust 单测、`fmt`、`clippy`、前端 vitest 与 `vue-tsc`、relay Python 单测、Playwright 冒烟，以及全主题对比度与硬编码样式检查。当前基线与完整命令见 [测试与质量门禁](docs/development/development.md#测试与质量门禁)。
 
 ## 参与贡献
 

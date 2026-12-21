@@ -70,7 +70,7 @@
 
 ## 版本发布说明
 
-各版本发布说明位于 [release/](release/)，当前最新为 [v2.0.3](release/release-v2.0.3.md)。
+各版本发布说明位于 [release/](release/)，当前最新为 [v2.0.4](release/release-v2.0.4.md)。
 
 ## 资源
 

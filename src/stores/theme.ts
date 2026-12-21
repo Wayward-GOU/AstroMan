@@ -23,24 +23,28 @@ export interface ThemeDefinition {
  * 25 套主题全部由 src/design/themes.ts 的基色表派生，
  * 每套都会真正改变画布、卡片、侧栏、描边与文字，不再只是换主色。
  */
-export const themes: ThemeDefinition[] = PALETTES.map((palette) => ({
-  id: palette.id,
-  name: palette.name,
-  desc: palette.desc,
-  dark: palette.dark,
-  swatches: [
-    palette.bg,
-    palette.surface,
-    palette.sidebar,
-    palette.primary,
-    palette.text,
-    palette.border,
-  ],
-  radius: palette.radius ?? { sm: 2, base: 3, lg: 3 },
-  // 所有主题共用柔光玻璃设计语言（颜色随主题派生），显式 glass: false 才退回扁平
-  glass: palette.glass ?? true,
-  vars: { ...toCssVars(buildColorVars(palette)), ...buildGlassVars(palette) },
-}))
+export const themes: ThemeDefinition[] = PALETTES.map((palette) => {
+  const vars = { ...toCssVars(buildColorVars(palette)), ...buildGlassVars(palette) }
+  return {
+    id: palette.id,
+    name: palette.name,
+    desc: palette.desc,
+    dark: palette.dark,
+    // 缩略图取色与真实界面一致：[画布, 卡片, 侧栏（亮色主题为浅栏）, 主色, 正文, 描边]
+    swatches: [
+      vars['--glass-page-bg'] ?? palette.bg,
+      palette.surface,
+      vars['--glass-sidebar'] ?? palette.sidebar,
+      palette.primary,
+      palette.text,
+      palette.border,
+    ],
+    radius: palette.radius ?? { sm: 2, base: 3, lg: 3 },
+    // 所有主题共用同一套界面层（颜色随主题派生），显式 glass: false 才退回扁平
+    glass: palette.glass ?? true,
+    vars,
+  }
+})
 
 const STORAGE_KEY = 'astroman.theme'
 const LEGACY_STORAGE_KEYS = ['fbinhttp.theme', 'finkmeter.theme']
